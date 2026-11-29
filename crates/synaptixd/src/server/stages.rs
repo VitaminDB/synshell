@@ -285,7 +285,7 @@ fn h3_sample(cx: &mut Cx) -> R {
     let m = cx.handle::<H3Model>("model")?;
     let cond = cx.handle::<h3::H3Cond>("cond")?;
     let source = cx.file("source_video").map(PathBuf::from);
-    let steps = cx.pos("steps").unwrap_or(20.0) as usize;
+    let steps = cx.pos("steps").map(|v| v as usize).unwrap_or(0);
     let cfg = cx.num("guidance").filter(|v| *v > 0.0).unwrap_or(1.0) as f32;
     let strength = cx.pos("strength").map(|v| v as f32);
     let ctx_frames = cx.pos("context_frames").map(|v| v as usize).unwrap_or(0);
