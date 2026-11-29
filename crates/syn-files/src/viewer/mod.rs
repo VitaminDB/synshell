@@ -23,6 +23,7 @@
 //! ```
 
 mod prepare;
+mod print_layout;
 mod ui;
 
 use std::cell::RefCell;
@@ -91,6 +92,8 @@ pub struct Viewer {
     /// Окно печати и что в нём печатается.
     pub print_open: RwSignal<bool>,
     pub print_doc: RwSignal<Option<PrintDoc>>,
+    /// Редактор раскладки печати нескольких картинок.
+    pub layout: print_layout::PrintLayout,
 }
 
 /// Документ окна печати; сравнивается по номеру (сигналу нужно `PartialEq`).
@@ -176,6 +179,11 @@ impl Viewer {
         self.print_open.set(true);
     }
 
+    /// Открыть редактор раскладки печати нескольких картинок.
+    pub fn open_print_layout(&self) {
+        self.layout.open_for_current();
+    }
+
     /// Сообщение вверху сцены на 3 с.
     pub fn flash(&self, text: impl Into<String>) {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -248,6 +256,7 @@ fn init(file: &Path, cfg: &synshell_common::Config) -> Viewer {
         theme: use_signal(theme_mss(cfg)),
         print_open: use_signal(false),
         print_doc: use_signal(None),
+        layout: print_layout::PrintLayout::new(),
     };
     VIEWER.with(|c| *c.borrow_mut() = Some(v));
     connect_background();

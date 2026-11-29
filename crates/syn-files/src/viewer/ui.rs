@@ -53,6 +53,7 @@ mod glyph {
     pub const INFO: &str = "\u{e88e}";
     pub const OPEN_WITH: &str = "\u{e89e}";
     pub const PRINT: &str = "\u{e8ad}";
+    pub const PRINT_LAYOUT: &str = "\u{e9b0}";
     pub const IMAGE: &str = "\u{e3f4}";
     pub const BROKEN: &str = "\u{e3ad}";
     pub const HOURGLASS: &str = "\u{e88b}";
@@ -76,7 +77,7 @@ pub fn root() -> W {
     let hook = EventHook::new()
         .on_key_down(|k, m| if on_key(k, m) { KeyReply::Handled } else { KeyReply::Ignore })
         .on_char(on_char)
-        .child(GestureDetector::new().on_back(back).child(Stack::new().fit(StackFit::Expand).child(main).child(menu_layer()).child(print_layer())));
+        .child(GestureDetector::new().on_back(back).child(Stack::new().fit(StackFit::Expand).child(main).child(menu_layer()).child(super::print_layout::layer()).child(print_layer())));
     boxed(WindowResizeRegion::new().over_content(true).inset(5.0).child(hook))
 }
 
@@ -85,6 +86,8 @@ fn back() -> bool {
     let v = v();
     if v.print_open.get_untracked() {
         v.print_open.set(false);
+    } else if v.layout.open.get_untracked() {
+        v.layout.open.set(false);
     } else if v.menu_open.get_untracked() {
         v.menu_open.set(false);
     } else if v.show_info.get_untracked() {
@@ -128,6 +131,7 @@ fn phone_titlebar() -> W {
                 MenuItem::new("folder", t!("Показать в папке")).icon(glyph::FOLDER),
                 MenuItem::new("copy", t!("Копировать")).icon(glyph::COPY),
                 MenuItem::new("print", t!("Печать")).icon(glyph::PRINT),
+                MenuItem::new("print_layout", t!("Раскладка для печати")).icon(glyph::PRINT_LAYOUT),
                 MenuItem::new("delete", t!("Удалить в корзину")).icon(glyph::DELETE),
             ];
             let apps: Vec<MenuItem> = mime::apps_for(&it.mime)
@@ -218,6 +222,7 @@ fn titlebar() -> W {
                 .child(open_with_button())
                 .child(title_button(glyph::COPY, &t!("Копировать (Ctrl+C)"), "", copy_current))
                 .child(title_button(glyph::PRINT, &t!("Печать (Ctrl+P)"), "", move || v.print()))
+                .child(title_button(glyph::PRINT_LAYOUT, &t!("Раскладка для печати (Ctrl+Shift+P)"), "", move || v.open_print_layout()))
                 .child(title_button(glyph::DELETE, &t!("Удалить (Delete)"), "", delete_current)),
         )]
     });
@@ -299,6 +304,7 @@ fn menu_layer() -> W {
                         "folder" => show_in_folder(),
                         "copy" => copy_current(),
                         "print" => v.print(),
+                        "print_layout" => v.open_print_layout(),
                         "delete" => delete_current(),
                         _ => {}
                     }
@@ -484,7 +490,7 @@ fn filmstrip(v: Viewer) -> W {
     boxed(DecoratedBox::new().class("iv-strip").child(Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center).children(thumbs)))
 }
 
-fn thumb(it: &Item) -> Option<PathBuf> {
+pub(super) fn thumb(it: &Item) -> Option<PathBuf> {
     if it.mime == "image/svg+xml" {
         return (it.size < 2 << 20).then(|| it.path.clone());
     }
@@ -648,6 +654,9 @@ fn on_key(key: Key, m: Modifiers) -> bool {
     if v.menu_open.get_untracked() || v.print_open.get_untracked() {
         return false;
     }
+    if v.layout.open.get_untracked() {
+        return super::print_layout::on_key(key, m);
+    }
     let full = v.window.get_untracked().fullscreen;
     let total = v.items.with_untracked(|i| i.len());
     // Приближенную картинку стрелки двигают, вписанную — листают.
@@ -660,6 +669,7 @@ fn on_key(key: Key, m: Modifiers) -> bool {
         Key::Escape if full => syngui::signal::toggle_fullscreen(),
         Key::Escape => std::process::exit(0),
         Key::C if m.ctrl => copy_current(),
+        Key::P if m.ctrl && m.shift => v.open_print_layout(),
         Key::P if m.ctrl => v.print(),
         Key::W | Key::Q if m.ctrl => std::process::exit(0),
         Key::Left if zoomed => v.send(C::PanBy(-PAN, 0.0)),
@@ -690,6 +700,9 @@ fn on_char(c: char) -> bool {
     use syngui::widgets::ImageViewCommand as C;
     if v().print_open.get_untracked() {
         return false;
+    }
+    if v().layout.open.get_untracked() {
+        return super::print_layout::on_char(c);
     }
     match c {
         '+' | '=' => v().send(C::ZoomIn),
