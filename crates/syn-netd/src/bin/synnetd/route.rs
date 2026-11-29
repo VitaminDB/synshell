@@ -251,8 +251,15 @@ fn plan_family(fam: Fam, gws: &[Gw], others: &[Gw], addrs: &BTreeMap<String, Vec
     // Каналы, выбранные программам.
     let chosen: BTreeSet<&str> = cfg.apps.values().filter_map(|p| if let AppPolicy::Iface(i) = p { Some(i.as_str()) } else { None }).collect();
     let closed = |i: &str| !gws.iter().any(|g| g.iface == i) && others.iter().any(|g| g.iface == i);
-    // Один канал и он же основной — всё как без службы.
-    if gws.is_empty() || (gws.len() == 1 && pri.is_some() && !chosen.iter().any(|i| closed(i))) {
+    // У этого семейства только один канал, а у другого (обычно IPv4) два и
+    // больше: в режиме «все сразу» программы иначе уходят по IPv6 целиком на
+    // единственный канал и второй канал (например USB-модем без IPv6) стоит
+    // пустой. Закрываем им это семейство — мгновенный откат на IPv4 ECMP.
+    let multi_incomplete = gws.len() == 1 && others.len() >= 2;
+    let has_both = cfg.mode == Mode::Both || cfg.apps.values().any(|p| *p == AppPolicy::Both);
+    // Один канал и он же основной — всё как без службы (если никому не нужно
+    // закрывать это семейство ради конкретного канала или режима «все сразу»).
+    if gws.is_empty() || (gws.len() == 1 && pri.is_some() && !chosen.iter().any(|i| closed(i)) && !(multi_incomplete && has_both)) {
         return;
     }
     let f = fam.flag();
@@ -276,12 +283,15 @@ fn plan_family(fam: Fam, gws: &[Gw], others: &[Gw], addrs: &BTreeMap<String, Vec
     c.extend(s(&["table", &T_PRI.to_string()]));
     out.push(c);
     // Все каналы.
-    let mut c = s(&[f, "route", "replace", "default"]);
-    if let [g] = gws {
+    let mut c = s(&[f, "route", "replace"]);
+    if multi_incomplete {
+        c.extend(s(&["unreachable", "default", "table", &T_MULTI.to_string()]));
+    } else if let [g] = gws {
+        c.push("default".into());
         c.extend(g.nexthop());
         c.extend(s(&["table", &T_MULTI.to_string()]));
     } else {
-        c.extend(s(&["table", &T_MULTI.to_string()]));
+        c.extend(s(&["default", "table", &T_MULTI.to_string()]));
         for g in gws {
             c.push("nexthop".into());
             c.extend(g.nexthop());
@@ -316,6 +326,19 @@ fn plan_family(fam: Fam, gws: &[Gw], others: &[Gw], addrs: &BTreeMap<String, Vec
             s(&[f, "rule", "add", "pref", "10005", "not", "fwmark", &both, "lookup", &t])
         } else {
             s(&[f, "rule", "add", "pref", "10005", "fwmark", &prim, "lookup", &t])
+        });
+    }
+    // Для режима «все сразу» в семействе только один канал, а в другом —
+    // несколько: закрыть это семейство раньше правил `from <адрес>`, чтобы
+    // программы в режиме «все сразу» откатывались на ECMP другого семейства.
+    if multi_incomplete && has_both {
+        let t = T_MULTI.to_string();
+        let both = format!("{MARK_BOTH:#x}");
+        let prim = format!("{MARK_PRIMARY:#x}");
+        out.push(if cfg.mode == Mode::Primary {
+            s(&[f, "rule", "add", "pref", "10006", "fwmark", &both, "lookup", &t])
+        } else {
+            s(&[f, "rule", "add", "pref", "10006", "not", "fwmark", &prim, "lookup", &t])
         });
     }
     for g in gws {
@@ -484,19 +507,40 @@ mod tests {
         let j = joined(&p);
         // Режим «основной»: IPv6 мимо Wi-Fi недоступен (программы возьмут IPv4).
         assert!(j.contains(&"-6 route replace unreachable default table 1991".to_string()), "{j:#?}");
-        assert!(j.contains(&"-6 route replace default via fe80::1 dev usb0 table 1990".to_string()));
+        // Для «все сразу» IPv6 тоже закрыт (у IPv6 лишь 1 канал против 2 у IPv4),
+        // чтобы dual-stack программы откатывались на IPv4 ECMP.
+        assert!(j.contains(&"-6 route replace unreachable default table 1990".to_string()), "{j:#?}");
         assert!(j.contains(&"-6 rule add pref 10200 lookup 1991".to_string()));
         assert!(j.contains(&"-6 rule add pref 10010 from 2a03::5 lookup 2007".to_string()));
         assert!(j.contains(&"-6 rule add pref 10005 not fwmark 0x53590001 lookup 1991".to_string()));
-        // «Оба»: IPv6 через модем, закрыт только программам «только основной».
+        // «Оба»: IPv6 закрыт всем, кроме «только этот канал» (откат на IPv4 ECMP).
         let j = joined(&plan(&s, &Config { mode: Mode::Both, ..Default::default() }));
         assert!(j.contains(&"-6 rule add pref 10200 lookup 1990".to_string()));
         assert!(j.contains(&"-6 rule add pref 10005 fwmark 0x53590002 lookup 1991".to_string()));
+        assert!(j.contains(&"-6 rule add pref 10006 not fwmark 0x53590002 lookup 1990".to_string()));
         // У IPv4 основной есть — без закрывающего правила.
         assert!(!j.iter().any(|c| c.starts_with("-4") && c.contains("10005")));
-        // Основной — модем: IPv6 как без службы.
+        // Основной — модем, без «все сразу»: IPv6 как без службы.
         let j = joined(&plan(&s, &Config { primary: "usb0".into(), ..Default::default() }));
         assert!(!j.iter().any(|c| c.starts_with("-6")), "{j:#?}");
+    }
+
+    #[test]
+    fn ipv6_only_on_primary_with_both_app() {
+        // IPv6 только у Wi-Fi (основной), у USB-модема только IPv4.
+        let mut s = snap();
+        s.v6 = vec![Gw { iface: "wlan0".into(), ifindex: 5, via: Some("fe80::1".into()), metric: 1024 }];
+        s.addrs6.insert("wlan0".into(), vec![("2a03::1".into(), 64)]);
+        let mut cfg = Config::default();
+        cfg.apps.insert("aria2c".into(), AppPolicy::Both);
+        let j = joined(&plan(&s, &cfg));
+        // Для программ «все сразу» IPv6 закрыт раньше `from <адрес>`, чтобы
+        // dual-stack загрузки не залипали на Wi-Fi и шли по IPv4 ECMP.
+        assert!(j.contains(&"-6 route replace default via fe80::1 dev wlan0 table 1991".to_string()), "{j:#?}");
+        assert!(j.contains(&"-6 route replace unreachable default table 1990".to_string()), "{j:#?}");
+        assert!(j.contains(&"-6 rule add pref 10006 fwmark 0x53590001 lookup 1990".to_string()), "{j:#?}");
+        let pos = |p: &str| j.iter().position(|c| c.contains(p)).unwrap();
+        assert!(pos("-6 rule add pref 10006") < pos("-6 rule add pref 10010 from"));
     }
 
     #[test]
