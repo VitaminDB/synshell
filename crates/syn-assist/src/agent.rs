@@ -398,6 +398,9 @@ impl Agent {
         // пропущенные повторы подряд: модель не выходит из петли и после подсказки (hexspire:
         // 25 одинаковых string_refs до лимита шагов) — после трёх ход заканчивается итогом
         let mut skipped = 0u32;
+        // для stateful-инструментов ловим только реальное зацикливание (тот же вызов подряд с тем же выводом)
+        let mut last_stateful: Option<(String, String, String)> = None;
+        let mut stateful_streak = 0u32;
         // ход, оборванный на пределе длины, продолжается один раз
         let mut retried = false;
         let mut nudge: Option<&str> = None;
@@ -468,9 +471,21 @@ impl Agent {
                 // нормализуем пробелы в аргументах: почти одинаковые команды (bash:
                 // та же команда с другими отступами/переносами) считаются повтором
                 let norm_args = call.arguments.split_whitespace().collect::<Vec<_>>().join(" ");
-                let sig = (call.name.clone(), norm_args.clone());
-                let repeats = recent.iter().filter(|s| **s == sig).count();
-                recent.push(sig);
+                let tool_ref = self.find(&call.name);
+                let stateful = tool_ref.is_some_and(|t| t.stateful());
+                let series = tool_ref.is_some_and(|t| t.numbered_series());
+                let repeats = if stateful {
+                    let stuck = last_stateful
+                        .as_ref()
+                        .is_some_and(|(n, a, _)| *n == call.name && *a == norm_args)
+                        && stateful_streak >= 3;
+                    if stuck { 2 } else { 0 }
+                } else {
+                    let sig = (call.name.clone(), norm_args.clone());
+                    let r = recent.iter().filter(|s| **s == sig).count();
+                    recent.push(sig);
+                    r
+                };
                 // форма: все числа → N (0x1F0 и 0x240 → одно и то же), ловит churn
                 let shape = {
                     let mut s = String::with_capacity(norm_args.len());
@@ -503,9 +518,13 @@ impl Agent {
                     }
                     format!("{}\u{1}{s}", call.name)
                 };
-                let series = self.find(&call.name).is_some_and(|t| t.numbered_series());
-                let churn = if series { 0 } else { recent_shapes.iter().filter(|s| **s == shape).count() };
-                recent_shapes.push(shape);
+                let churn = if stateful || series {
+                    0
+                } else {
+                    let c = recent_shapes.iter().filter(|s| **s == shape).count();
+                    recent_shapes.push(shape);
+                    c
+                };
                 // повтор того же вызова (≥2) ИЛИ пятый структурно-одинаковый приём с
                 // другими числами (churn ≥4) — не выполнять, подсказать сменить подход
                 let msg = if repeats >= 2 || churn >= 4 {
@@ -526,8 +545,26 @@ impl Agent {
                         Some(msg) => msg,
                         None => self.execute(&model, &call.name, &call.arguments, confirm, cancel, on),
                     };
-                    if repeats == 0 && msg.tool.as_ref().is_some_and(|t| t.ok) {
-                        progress += 1;
+                    let ok = msg.tool.as_ref().is_some_and(|t| t.ok);
+                    if stateful {
+                        let same_out = last_stateful
+                            .as_ref()
+                            .is_some_and(|(n, a, out)| *n == call.name && *a == norm_args && *out == msg.text);
+                        if same_out {
+                            stateful_streak += 1;
+                        } else {
+                            last_stateful = Some((call.name.clone(), norm_args, msg.text.clone()));
+                            stateful_streak = 1;
+                            if ok {
+                                progress += 1;
+                            }
+                        }
+                    } else {
+                        last_stateful = None;
+                        stateful_streak = 0;
+                        if repeats == 0 && ok {
+                            progress += 1;
+                        }
                     }
                     msg
                 };
@@ -539,6 +576,8 @@ impl Agent {
                 skipped = 0;
                 recent.clear();
                 recent_shapes.clear();
+                last_stateful = None;
+                stateful_streak = 0;
             }
             if skipped >= 3 {
                 break;
@@ -930,6 +969,55 @@ mod tests {
         let series = run(Arc::new(SeriesEcho), "secho");
         assert_eq!(&series[..6], &["СЦЕНА-1", "СЦЕНА-2", "СЦЕНА-3", "СЦЕНА-4", "СЦЕНА-5", "СЦЕНА-6"]);
         assert!(series[7] == super::REPEAT_HINT || series[7].contains("повтор"), "{series:?}");
+    }
+
+    struct StatefulStep(std::sync::atomic::AtomicUsize, usize);
+    impl Tool for StatefulStep {
+        fn name(&self) -> &'static str {
+            "step"
+        }
+        fn group(&self) -> &'static str {
+            "test"
+        }
+        fn description(&self) -> String {
+            "step".into()
+        }
+        fn parameters(&self) -> Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn danger(&self, _: &Value) -> Danger {
+            Danger::Safe
+        }
+        fn summary(&self, _: &Value) -> String {
+            "step".into()
+        }
+        fn stateful(&self) -> bool {
+            true
+        }
+        fn run(&self, _: &Value) -> ToolResult {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let capped = n.min(self.1);
+            Ok(ToolOutput::text(format!("этап {capped}")))
+        }
+    }
+
+    /// Stateful-инструмент с одинаковыми аргументами выполняется сколько угодно,
+    /// пока ответ меняется (этап 1..5), но ловит реальную петлю (3+ одинаковых ответа подряд).
+    #[test]
+    fn stateful_tool_allows_progress_but_catches_stuck_loop() {
+        let mut v: Vec<Generated> = (0..9).map(|_| calls("step", r#"{"scene":1}"#)).collect();
+        v.push(text("ok"));
+        let agent = Agent::new(
+            Arc::new(Script::new(v)),
+            vec![Arc::new(StatefulStep(std::sync::atomic::AtomicUsize::new(0), 5))],
+        );
+        let mut chat = Chat::new();
+        let yes = |_: &str, _: &str| true;
+        agent.run_turn(&mut chat, "go", &yes, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let outs: Vec<String> = chat.messages.iter().filter(|m| m.role == Role::Tool).map(|m| m.text.clone()).collect();
+        assert_eq!(&outs[..5], &["этап 1", "этап 2", "этап 3", "этап 4", "этап 5"]);
+        assert_eq!(&outs[5..7], &["этап 5", "этап 5"]);
+        assert!(outs[7] == super::REPEAT_HINT || outs[7].contains("повтор"), "{outs:?}");
     }
 
     struct Script(Mutex<Vec<Generated>>, Mutex<Vec<(usize, Vec<Message>)>>);

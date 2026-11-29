@@ -46,6 +46,13 @@ pub trait Tool: Send + Sync {
     fn numbered_series(&self) -> bool {
         false
     }
+    /// Инструмент двигает внешнее состояние или читает меняющееся состояние
+    /// (`crew_run`, `crew_status`, `crew_notes`, `crew_review`…): одинаковые
+    /// аргументы между шагами законны; петлей считается только серия подряд
+    /// идущих вызовов с тем же результатом.
+    fn stateful(&self) -> bool {
+        false
+    }
     /// Когда звать — строка каталога `autotools`.
     fn when(&self) -> String {
         String::new()
