@@ -34,14 +34,15 @@ pub fn view(active: OpenBundle) -> impl Widget {
                 .cross_axis_alignment(CrossAxisAlignment::Stretch);
             for c in layers.iter() {
                 let c = c.clone();
-                col = col.child(move || component_block(c.clone()));
+                let weight = c.groups.len().clamp(10, 80);
+                col = col.child(move || component_block(c.clone(), weight));
             }
             vec![Box::new(col)]
         },
     ))
 }
 
-fn component_block(layers: ComponentLayers) -> impl Widget {
+fn component_block(layers: ComponentLayers, flex_weight: usize) -> impl Widget {
     let title = tr!(
         "explorer.layers.component_title",
         name = layers.component.clone(),
@@ -50,9 +51,10 @@ fn component_block(layers: ComponentLayers) -> impl Widget {
     );
     let bar = role_strip(&layers);
     let table = groups_table(&layers);
+    let card_class = format!("syn-overview-card syn-layers-card syn-flex-{flex_weight}");
 
     mgui! {
-        DecoratedBox::new().class("syn-overview-card") => [
+        DecoratedBox::new().class(card_class) => [
             Column::new()
                 .gap(10.0)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch) => [
@@ -111,7 +113,7 @@ fn groups_table(layers: &ComponentLayers) -> impl Widget {
         TableColumn::flex(tr!("explorer.layers.column.group"), 3.0),
         TableColumn::fixed(tr!("explorer.layers.column.role"), 130.0),
         TableColumn::fixed(tr!("explorer.layers.column.count"), 70.0),
-        TableColumn::fixed(tr!("explorer.layers.column.dtype"), 80.0),
+        TableColumn::fixed(tr!("explorer.layers.column.dtype"), 96.0),
         TableColumn::fixed(tr!("explorer.layers.column.shape"), 150.0),
         TableColumn::fixed(tr!("explorer.layers.column.size"), 110.0),
     ];

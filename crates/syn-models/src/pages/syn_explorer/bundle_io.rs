@@ -100,12 +100,64 @@ fn snapshot(bundle: &Bundle) -> BundleSnapshot {
     BundleSnapshot { meta, files, stats, layers, dir_tree }
 }
 
+/// Преобразовать ключ формата из `quant_manifest.json` (`ggml:iq3_s128`, `mxfp8`,
+/// `nvfp4`, `ggml:ptq1_0`…) в читаемое имя столбца dtype (`IQ3_S128`, `MXFP8`…).
+fn quant_format_label(fmt: &str) -> String {
+    fmt.strip_prefix("ggml:").unwrap_or(fmt).to_ascii_uppercase()
+}
+
+/// Подставить настоящие форматы и логические формы из `quant_manifest.json`,
+/// объединив пары `*.qpacked` + `*.qscales` в один логический тензор.
+fn resolve_quant_tensors(
+    raw: Vec<inspect::TensorInfo>,
+    manifest: Option<&synaptix_bundle::quant_layout::QuantManifest>,
+) -> Vec<inspect::TensorInfo> {
+    let Some(qm) = manifest else {
+        return raw;
+    };
+    use synaptix_bundle::quant_layout::{PACKED_SUFFIX, SCALES_SUFFIX};
+    let mut scales_bytes: HashMap<&str, u64> = HashMap::new();
+    for t in &raw {
+        if let Some(base) = t.name.strip_suffix(SCALES_SUFFIX) {
+            if qm.tensors.contains_key(base) {
+                scales_bytes.insert(base, t.bytes);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for t in &raw {
+        if let Some(base) = t.name.strip_suffix(SCALES_SUFFIX) {
+            if qm.tensors.contains_key(base) {
+                continue;
+            }
+        }
+        if let Some(base) = t.name.strip_suffix(PACKED_SUFFIX) {
+            if let Some(entry) = qm.tensors.get(base) {
+                let extra = scales_bytes.get(base).copied().unwrap_or(0);
+                out.push(inspect::TensorInfo {
+                    name: base.to_string(),
+                    dtype: quant_format_label(&entry.format),
+                    shape: entry.shape.clone(),
+                    bytes: t.bytes + extra,
+                });
+                continue;
+            }
+        }
+        out.push(t.clone());
+    }
+    out
+}
+
 /// Разобрать состав каждого `tensors:*`-чанка. Читается только
 /// safetensors-заголовок внутри уже отображённого mmap — это миллисекунды
 /// даже на 77-гигабайтном бандле, поэтому делается сразу при открытии, а не
 /// лениво по клику на вкладку.
 fn collect_layers(bundle: &Bundle) -> Vec<ComponentLayers> {
     let meta = bundle.meta();
+    let quant_manifest: Option<synaptix_bundle::quant_layout::QuantManifest> = bundle
+        .read_file(synaptix_bundle::quant_layout::MANIFEST_NAME)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok());
     let names: Vec<String> = bundle
         .cdir()
         .entries
@@ -119,9 +171,10 @@ fn collect_layers(bundle: &Bundle) -> Vec<ComponentLayers> {
         let Ok(slice) = bundle.tensors_slice_named(&component) else {
             continue;
         };
-        let Ok(tensors) = inspect::read_header_slice(slice) else {
+        let Ok(raw_tensors) = inspect::read_header_slice(slice) else {
             continue;
         };
+        let tensors = resolve_quant_tensors(raw_tensors, quant_manifest.as_ref());
         // Подсказка для нераспознанных имён: у однокомпонентного
         // `acestep_vae.syn` чанк зовётся `main`, и роль читается только из
         // id/purpose самого бандла.

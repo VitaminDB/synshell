@@ -1035,8 +1035,14 @@ Tooltip {
     width: 150px;
 }
 
+.syn-layers-card {
+    min-height: 0px;
+}
+
 .syn-layers-table {
     font-size: 12px;
+    flex-grow: 1;
+    min-height: 0px;
 }
 
 /* ─── Режим эксперта ────────────────────────────────────────────────── */
