@@ -76,6 +76,9 @@ pub struct Chat {
     pub model: String,
     #[serde(default)]
     pub thinking: bool,
+    /// Подавлять отказы на лету (`.ablit` в `synaptixd`).
+    #[serde(default)]
+    pub uncensored: bool,
     #[serde(default)]
     pub messages: Vec<ChatMsg>,
     #[serde(default)]

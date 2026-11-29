@@ -1678,6 +1678,10 @@ impl Loaded {
         llm.set_mtp_depth(params.u32("mtp_depth").map(|v| v as usize).unwrap_or(0));
         let mut gen = LlmGeneration::new(llm, opts);
         gen.set_stop_tokens(tok.eos_ids().to_vec());
+        let uncensored = params.f32("uncensored").unwrap_or_else(|| if params.bool("uncensored").unwrap_or(false) { 1.0 } else { 0.0 });
+        if uncensored > 0.0 {
+            gen.set_uncensored(uncensored);
+        }
         // Бюджет размышлений: не закрытые к нему размышления фасад закрывает
         // сам, остаток предела достаётся ответу (иначе думающая модель
         // тратила на них весь ход и не доходила ни до ответа, ни до вызова).
@@ -2411,6 +2415,17 @@ impl Loaded {
 
     /// Отдать видеопамять кэшей модели (KV-сессия, резидентные эксперты MoE)
     /// до `Drop`: он может задержаться, пока жива хоть одна ссылка.
+    /// Выгрузка без удержания KV в RAM: головы ролей (`prefix:`) — на диск
+    /// (поднимутся за секунду и после перезапуска службы), прочие сессии
+    /// теряются — полный префилл всегда возможен.
+    pub fn spill_heads(&self) {
+        let Loaded::Llm(b) = self else { return };
+        let all = b.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        for e in all.iter().filter(|e| e.key.starts_with("prefix:") && e.kv.cached_tokens() > 0) {
+            spill_head(e, &b.path);
+        }
+    }
+
     pub fn release_device_caches(&self) {
         if let Loaded::Llm(b) = self {
             if let Ok(mut s) = b.sessions.lock() {

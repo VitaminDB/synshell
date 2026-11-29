@@ -360,6 +360,9 @@ impl Agent {
                 params = params.with("reasoning", chat.reasoning.clone());
             }
         }
+        if chat.uncensored {
+            params = params.with("uncensored", true);
+        }
         let out = self.backend.chat_cancellable(&chat.model, history, tools, &params, cancel, &mut |ev| match ev {
             Event::Token { text } => on(AgentEvent::Text(text)),
             Event::Thinking { text } => on(AgentEvent::Thinking(text)),
