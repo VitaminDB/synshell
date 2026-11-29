@@ -1661,20 +1661,28 @@ impl Loaded {
             anyhow::bail!("промпт ({} токенов) не помещается в контекст {window} токенов — увеличьте размер контекста модели или сократите историю", ids.len());
         }
         let max_tokens = max_tokens.min(room);
+        // Умолчания сэмплинга — из профиля самой модели (под режим thinking/instruct),
+        // без жёсткого переопределения на 0.7/0.95/20.
+        let profile = synaptix::facade::sampling::sampling_profile(&b.path);
+        let preset = profile
+            .presets
+            .iter()
+            .find(|p| p.thinking == Some(thinking))
+            .or_else(|| profile.presets.first());
         let opts = GenerationOptions {
             max_new_tokens: max_tokens,
             max_seq_len: ids.len() + max_tokens + 16,
-            temperature: params.f32("temperature").unwrap_or(0.7),
-            top_k: params.u32("top_k").unwrap_or(20) as usize,
-            top_p: params.f32("top_p").unwrap_or(0.95),
-            min_p: params.f32("min_p").unwrap_or(0.0),
+            temperature: params.f32("temperature").unwrap_or_else(|| preset.map_or(0.7, |p| p.temperature)),
+            top_k: params.u32("top_k").map(|v| v as usize).unwrap_or_else(|| preset.map_or(20, |p| p.top_k)),
+            top_p: params.f32("top_p").unwrap_or_else(|| preset.map_or(0.95, |p| p.top_p)),
+            min_p: params.f32("min_p").unwrap_or_else(|| preset.map_or(0.0, |p| p.min_p)),
             seed: match params.i64("seed") {
                 Some(s) if s >= 0 => s as u64,
                 _ => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
             },
-            repeat_penalty: params.f32("repeat_penalty").unwrap_or(1.0),
+            repeat_penalty: params.f32("repeat_penalty").unwrap_or_else(|| preset.map_or(1.0, |p| p.repetition_penalty)),
             repeat_last_n: params.u32("repeat_last_n").map(|v| v as usize).unwrap_or(64),
-            presence_penalty: params.f32("presence_penalty").unwrap_or(0.0),
+            presence_penalty: params.f32("presence_penalty").unwrap_or_else(|| preset.map_or(0.0, |p| p.presence_penalty)),
             frequency_penalty: params.f32("frequency_penalty").unwrap_or(0.0),
         };
         let prof = std::env::var_os("SYNAPTIX_LLM_PROF").is_some();
@@ -1693,7 +1701,8 @@ impl Loaded {
         // тратила на них весь ход и не доходила ни до ответа, ни до вызова).
         if thinking {
             let explicit = params.i64("thinking_budget").unwrap_or(0);
-            gen.set_thinking(synaptix::facade::params::thinking_budget(explicit, params.text("reasoning"), max_tokens));
+            let reasoning = params.text("reasoning").or_else(|| profile.reasoning.as_ref().map(|r| r.default.as_str()));
+            gen.set_thinking(synaptix::facade::params::thinking_budget(explicit, reasoning, max_tokens));
         }
         if let Some(sch) = &schema {
             let t0 = std::time::Instant::now();
