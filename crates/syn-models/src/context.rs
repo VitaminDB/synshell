@@ -18,6 +18,7 @@ pub struct PanelsCtx {
 pub enum Page {
     HuggingFace,
     Library,
+    Ablit,
     Settings,
     Training,
 }
@@ -26,6 +27,7 @@ impl Page {
     pub fn from_config(s: &str) -> Self {
         match s {
             "syn_explorer" | "library" => Page::Library,
+            "ablit" => Page::Ablit,
             "settings" => Page::Settings,
             "training" => Page::Training,
             _ => Page::HuggingFace,
@@ -36,6 +38,7 @@ impl Page {
         match self {
             Page::HuggingFace => "huggingface",
             Page::Library => "syn_explorer",
+            Page::Ablit => "ablit",
             Page::Settings => "settings",
             Page::Training => "training",
         }

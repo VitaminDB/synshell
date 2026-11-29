@@ -1152,6 +1152,12 @@ impl Loaded {
         }
     }
 
+    pub fn abliterate(&self, pairs: &[(String, String)]) -> anyhow::Result<()> {
+        let Loaded::Llm(b) = self else { anyhow::bail!("модель не языковая") };
+        let custom = if pairs.is_empty() { None } else { Some(pairs) };
+        b.llm.abliterate(&b.tok, custom).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
     pub fn cpu_fallback(&self) -> bool {
         !matches!(self, Loaded::Image(..) | Loaded::Music(..) | Loaded::Video(..))
     }

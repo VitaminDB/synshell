@@ -243,6 +243,7 @@ fn titlebar() -> W {
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .child(tab(Page::HuggingFace, crate::icons::MI_CLOUD_DOWNLOAD, "Hugging Face".into()))
                 .child(tab(Page::Library, crate::icons::MI_INVENTORY_2, syngui::tr!("models.page.library")))
+                .child(tab(Page::Ablit, crate::icons::MI_TUNE, "Отказы".into()))
                 .child(tab(Page::Settings, crate::icons::MI_SETTINGS, syngui::tr!("models.page.settings")))
                 .child(training_tab()),
         )]
@@ -287,6 +288,7 @@ fn page_view() -> W {
             match app.page.get() {
                 Page::HuggingFace => vec![Box::new(huggingface::view())],
                 Page::Library => vec![Box::new(syn_explorer::view())],
+                Page::Ablit => vec![Box::new(crate::pages::ablit::view())],
                 Page::Settings => vec![Box::new(crate::pages::settings::view())],
                 Page::Training => vec![Box::new(training::view())],
             }

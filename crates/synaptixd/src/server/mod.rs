@@ -96,6 +96,7 @@ struct Conn {
 fn work_op(req: &Request) -> Option<&'static str> {
     Some(match req {
         Request::Load { .. } => "load",
+        Request::Abliterate { .. } => "abliterate",
         Request::Ctc { .. } => "ctc",
         Request::MfaAlign { .. } => "align",
         Request::Image { .. } => "image",
@@ -193,6 +194,12 @@ impl Conn {
                 let model = mgr.resolve_any(&model)?;
                 drop(mgr.acquire(&model)?);
                 (data(mgr.entry(&model)?), none())
+            }
+            Request::Abliterate { model, pairs } => {
+                let model = mgr.resolve_any(&model)?;
+                let lease = mgr.acquire(&model)?;
+                lease.model.abliterate(&pairs).map_err(|e| Error::new(ErrorCode::Failed, format!("{e:#}")))?;
+                (Value::Null, none())
             }
             Request::Unload { model } => {
                 if !self.admin {

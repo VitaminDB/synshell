@@ -1054,6 +1054,13 @@ pub enum Request {
     DeleteModel {
         model: String,
     },
+    /// Вычислить направления отказа (`ablit.bin`) по контрастным парам и
+    /// записать прямо внутрь `.syn`-бандла. Пустой `pairs` — встроенные 24 пары.
+    Abliterate {
+        model: String,
+        #[serde(default)]
+        pairs: Vec<(String, String)>,
+    },
     Ctc {
         model: String,
         pcm: FdRef,
@@ -2012,6 +2019,11 @@ impl Client {
 
     pub fn delete_model(&mut self, model: &str) -> Result<()> {
         self.call(Request::DeleteModel { model: model.into() }, &[]).map(|_| ())
+    }
+
+    /// Вычислить и записать `ablit.bin` внутрь `.syn`-бандла языковой модели.
+    pub fn abliterate(&mut self, model: &str, pairs: Vec<(String, String)>) -> Result<()> {
+        self.call(Request::Abliterate { model: model.into(), pairs }, &[]).map(|_| ())
     }
 
     pub fn ctc(&mut self, model: &str, pcm: &[f32], sample_rate: u32, hidden: bool) -> Result<CtcOutput> {
