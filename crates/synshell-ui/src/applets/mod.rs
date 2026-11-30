@@ -272,9 +272,11 @@ fn network(_a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
             if ctx.camera.get().is_some() {
                 row = row.child(icon(mi::CAMERA));
             }
-            // Приёмник GNSS работает — кто-то читает местоположение
             if ctx.modem.get().is_some_and(|m| m.gnss) {
                 row = row.child(icon(crate::location::GLYPH));
+            }
+            if crate::airdrop::state().get().1 {
+                row = row.child(icon("\u{E80D}").class("applet-accent"));
             }
             row.child(icon(network_glyph(&n)).class(if n.online { "" } else { "muted" }))
         }))

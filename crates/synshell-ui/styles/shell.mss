@@ -209,27 +209,28 @@ Text {
 .popup-card.popup-flow-top, .popup-card.popup-flow-bottom,
 .popup-card.popup-flow-left, .popup-card.popup-flow-right {
     border-width: 0px;
+    border-color: #00000000;
     box-shadow: none;
 }
 .popup-card.popup-flow-top {
     border-top-left-radius: 0px; border-top-right-radius: 0px;
-    border-top-width: 0px;
-    flow-edge: top; flow-radius: var(--radius); flow-color: var(--panel-bg);
+    border-bottom-left-radius: 18px; border-bottom-right-radius: 18px;
+    flow-edge: top; flow-radius: 18px; flow-color: var(--panel-bg);
 }
 .popup-card.popup-flow-bottom {
     border-bottom-left-radius: 0px; border-bottom-right-radius: 0px;
-    border-bottom-width: 0px;
-    flow-edge: bottom; flow-radius: var(--radius); flow-color: var(--panel-bg);
+    border-top-left-radius: 18px; border-top-right-radius: 18px;
+    flow-edge: bottom; flow-radius: 18px; flow-color: var(--panel-bg);
 }
 .popup-card.popup-flow-left {
     border-top-left-radius: 0px; border-bottom-left-radius: 0px;
-    border-left-width: 0px;
-    flow-edge: left; flow-radius: var(--radius); flow-color: var(--panel-bg);
+    border-top-right-radius: 18px; border-bottom-right-radius: 18px;
+    flow-edge: left; flow-radius: 18px; flow-color: var(--panel-bg);
 }
 .popup-card.popup-flow-right {
     border-top-right-radius: 0px; border-bottom-right-radius: 0px;
-    border-right-width: 0px;
-    flow-edge: right; flow-radius: var(--radius); flow-color: var(--panel-bg);
+    border-top-left-radius: 18px; border-bottom-left-radius: 18px;
+    flow-edge: right; flow-radius: 18px; flow-color: var(--panel-bg);
 }
 /* Содержимое всплывающих окон перетекает: высота списка результатов,
  * смена раздела меню запуска. */
@@ -241,20 +242,26 @@ Text {
 .popup-value { font-size: 13px; color: var(--muted); min-width: 40px; }
 .popup-big-icon { icon-size: 30px; icon-color: var(--accent); }
 
-/* Окно «Сеть»: Wi-Fi. */
 .net-note { font-size: 12px; color: var(--muted); }
-.net-section { font-size: 12px; font-weight: bold; color: var(--muted); }
+.net-section { font-size: 11px; font-weight: bold; color: var(--muted); padding: 2px 4px; }
+.net-card {
+    padding: 8px 10px;
+    border-radius: 12px;
+    background-color: var(--hover);
+}
+.net-divider { height: 1px; background-color: var(--border); margin: 2px 0px; }
 .net-row {
-    padding: 6px 8px;
-    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    border-radius: 10px;
     background-color: #00000000;
     transition: background-color 100ms ease-out;
 }
 .net-row:hover { background-color: var(--hover); }
 .net-row-static:hover { background-color: #00000000; }
 .net-row-connected { background-color: var(--hover); }
-.net-icon { icon-size: 22px; icon-color: var(--muted); }
+.net-icon { icon-size: 20px; icon-color: var(--muted); }
 .net-icon-on { icon-color: var(--accent); }
+.applet-accent { icon-color: var(--accent); }
 .net-lock { icon-size: 13px; icon-color: var(--muted); }
 .net-ssid { font-size: 13px; color: var(--fg); }
 .net-hint { font-size: 11px; color: var(--muted); }

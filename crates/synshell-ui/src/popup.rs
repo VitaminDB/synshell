@@ -61,7 +61,8 @@ fn width_of(kind: &PopupKind, ctx: &ShellCtx) -> f32 {
         PopupKind::Assistant => 600.0,
         PopupKind::Calendar => 340.0,
         PopupKind::Volume => 320.0,
-        PopupKind::Network | PopupKind::Battery => 300.0,
+        PopupKind::Network => 340.0,
+        PopupKind::Battery => 300.0,
         PopupKind::WifiConnect { .. } => 380.0,
         // Меню завершения работы — по центру экрана: пять круглых кнопок в ряд.
         PopupKind::Power => 680.0,
@@ -312,13 +313,13 @@ fn frame(p: &Popup, width: f32, out: (f32, f32), fan: bool, open: RwSignal<bool>
         let leave_timer = leave_timer.clone();
         let body = content(&kind, ShellCtx::get());
         let mut card = if glass {
-            // Тон панели — слоем во весь экран над обоями, а не фоном тела:
-            // тело и обрезка карточки расходятся на пиксель при дробных
-            // координатах, и у края просвечивала полоска обоев без тона.
             let mut tint = DecoratedBox::new().class("popup-panel-glass");
+            let mut flow_override = None;
             if let Some(o) = panel_bg {
                 let c = ShellCtx::get().config.get().appearance.palette().bg.with_alpha(o);
-                tint = tint.style("background-color", syngui::core::Color::from_srgb(c.r, c.g, c.b, c.a as f32 / 255.0));
+                let col = syngui::core::Color::from_srgb(c.r, c.g, c.b, c.a as f32 / 255.0);
+                tint = tint.style("background-color", col);
+                flow_override = Some(col);
             }
             let wall = syngui::widgets::containers::Positioned::new(
                 syngui::widgets::Stack::new()
@@ -330,7 +331,13 @@ fn frame(p: &Popup, width: f32, out: (f32, f32), fan: bool, open: RwSignal<bool>
             .at(0.0, 0.0)
             .dimensions(ow0, oh0);
             let body = DecoratedBox::new().child(body).class("popup-panel-body");
-            DecoratedBox::new().child(syngui::widgets::Stack::new().child(wall).child(body)).class(&card_class).clip(true)
+            let mut box_card = DecoratedBox::new().child(syngui::widgets::Stack::new().child(wall).child(body)).class(&card_class).clip(true);
+            if let Some(col) = flow_override {
+                if attached {
+                    box_card = box_card.style("flow-color", col);
+                }
+            }
+            box_card
         } else {
             DecoratedBox::new().child(body).class(&card_class)
         };

@@ -235,7 +235,6 @@ fn signal_icon(s: u8) -> &'static str {
     }
 }
 
-/// Содержимое окна «Сеть».
 pub fn view(ctx: ShellCtx) -> impl Widget {
     crate::system::start(ctx);
     open_for().set(None);
@@ -244,48 +243,84 @@ pub fn view(ctx: ShellCtx) -> impl Widget {
     start_polling();
     let phone = ctx.is_phone();
     Column::new()
-        .gap(8.0)
+        .gap(10.0)
         .child(Text::new(t!("Сеть")).class("popup-title"))
-        .child(move || status_row(ctx))
+        .child(rx(move || status_row(ctx)))
         .child(rx(move || wifi_section(phone)))
+        .child(rx(airdrop_row))
         .child(rx(|| match toast_sig().get() {
             Some(t) => Box::new(Text::new(t).max_lines(2).class("net-toast")) as Box<dyn Widget>,
             None => Box::new(DecoratedBox::new().class("net-toast-none")),
         }))
-        .child(crate::popup::menu_item(mi::SETTINGS, t!("Параметры сети…"), move || {
-            if !phone {
-                for (bin, cmd) in [("nm-connection-editor", "nm-connection-editor"), ("kcmshell6", "kcmshell6 kcm_networkmanagement")] {
-                    if crate::actions::which(bin) {
-                        crate::actions::spawn(cmd);
-                        return;
+        .child(DecoratedBox::new().class("net-divider"))
+        .child(
+            Column::new()
+                .gap(2.0)
+                .child(crate::popup::menu_item(mi::SETTINGS, t!("Параметры сети…"), move || {
+                    if !phone {
+                        for (bin, cmd) in [("nm-connection-editor", "nm-connection-editor"), ("kcmshell6", "kcmshell6 kcm_networkmanagement")] {
+                            if crate::actions::which(bin) {
+                                crate::actions::spawn(cmd);
+                                return;
+                            }
+                        }
                     }
-                }
-            }
-            crate::actions::spawn("synsettings wifi");
-        }))
+                    crate::actions::spawn("synsettings wifi");
+                }))
+                .child(crate::popup::menu_item("\u{E80D}", t!("Параметры AirDrop…"), move || {
+                    crate::actions::spawn("synsettings airdrop");
+                })),
+        )
 }
 
-/// Текущее подключение (проводное или Wi-Fi) — из общего состояния сети.
-fn status_row(ctx: ShellCtx) -> impl Widget {
-    let n = ctx.network.get();
-    let status = if n.online {
-        let what = match n.kind.as_str() {
-            "ethernet" => t!("Проводная сеть"),
-            "wifi" => "Wi-Fi".into(),
-            _ => t!("Сеть"),
-        };
-        match n.signal {
-            Some(s) => format!("{what}: {} — {s}%", n.connection),
-            None => format!("{what}: {}", n.connection),
-        }
+fn airdrop_row() -> Box<dyn Widget> {
+    let (enabled, disc) = crate::airdrop::state().get();
+    let sub = if disc {
+        t!("Обнаружение активно — виден для iPhone и Mac")
+    } else if enabled {
+        t!("Выключено — нажмите для приёма файлов")
     } else {
-        t!("Нет подключения").into()
+        t!("Выключено — переключите для быстрого запуска")
     };
-    Row::new()
-        .gap(10.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .child(icon(crate::applets::network_glyph(&n)).class("popup-big-icon"))
-        .child(Text::new(status).max_lines(2).class("popup-text"))
+    Box::new(
+        DecoratedBox::new()
+            .class("net-card")
+            .child(
+                Row::new()
+                    .gap(10.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(icon("\u{E80D}").class(if disc { "net-icon net-icon-on" } else { "net-icon" }))
+                    .child(
+                        Column::new()
+                            .gap(1.0)
+                            .child(Text::new("AirDrop").class("net-ssid"))
+                            .child(Text::new(sub).max_lines(1).class("net-hint"))
+                            .class("grow"),
+                    )
+                    .child(Toggle::with_state(disc).on_change(move |on| {
+                        crate::airdrop::set_discoverable(on);
+                    })),
+            ),
+    )
+}
+
+fn status_row(ctx: ShellCtx) -> Box<dyn Widget> {
+    let n = ctx.network.get();
+    if n.kind != "ethernet" {
+        return Box::new(DecoratedBox::new().class("net-toast-none")) as Box<dyn Widget>;
+    }
+    let status = format!("{}: {}", t!("Проводная сеть"), n.connection);
+    Box::new(
+        DecoratedBox::new()
+            .class("net-card")
+            .child(
+                Row::new()
+                    .gap(10.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(icon(crate::applets::network_glyph(&n)).class("net-icon net-icon-on"))
+                    .child(Text::new(status).max_lines(1).class("net-ssid")),
+            ),
+    )
 }
 
 fn wifi_section(phone: bool) -> Box<dyn Widget> {
@@ -294,7 +329,6 @@ fn wifi_section(phone: bool) -> Box<dyn Widget> {
     };
     let st = match r {
         Ok(st) => st,
-        // Ни iwd, ни NetworkManager не работают: предложить запустить.
         Err(e) => return Box::new(Column::new().gap(6.0).child(Text::new(e).max_lines(3).class("net-note")).child(services_view(true))),
     };
     if !st.present {
@@ -306,8 +340,11 @@ fn wifi_section(phone: bool) -> Box<dyn Widget> {
         );
     }
     let powered = st.powered;
-    let mut col = Column::new().gap(6.0).child(services_view(false));
-    // Wi-Fi: включить/выключить.
+    let has_service_issue = services_sig().get().iter().any(|s| s.installed && (!s.active || s.no_dhcp));
+    let mut col = Column::new().gap(8.0);
+    if has_service_issue {
+        col = col.child(services_view(false));
+    }
     let sub = match &st.connected {
         Some(n) => t!("Подключено к «{n}»{v}", n = n, v = st.ip.as_ref().map(|i| format!(" · {i}")).unwrap_or_default()),
         None if powered && st.status.contains("connecting") => t!("Подключение…").to_string(),
@@ -316,13 +353,16 @@ fn wifi_section(phone: bool) -> Box<dyn Widget> {
         None => t!("Выключен").to_string(),
     };
     col = col.child(
-        Row::new()
-            .gap(10.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .child(icon(mi::WIFI).class("net-icon"))
-            .child(Column::new().gap(1.0).child(Text::new("Wi-Fi").class("net-ssid")).child(Text::new(sub).max_lines(1).class("net-hint")).class("grow"))
-            .child(Toggle::with_state(powered).on_change(move |on| wifi_do(if on { n_!("Включение Wi-Fi") } else { n_!("Выключение Wi-Fi") }, move |b| b.set_powered(on))))
-            .class("net-row net-row-static"),
+        DecoratedBox::new()
+            .class("net-card")
+            .child(
+                Row::new()
+                    .gap(10.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(icon(mi::WIFI).class(if powered && st.connected.is_some() { "net-icon net-icon-on" } else { "net-icon" }))
+                    .child(Column::new().gap(1.0).child(Text::new("Wi-Fi").class("net-ssid")).child(Text::new(sub).max_lines(1).class("net-hint")).class("grow"))
+                    .child(Toggle::with_state(powered).on_change(move |on| wifi_do(if on { n_!("Включение Wi-Fi") } else { n_!("Выключение Wi-Fi") }, move |b| b.set_powered(on)))),
+            ),
     );
     if !powered {
         return Box::new(col);
