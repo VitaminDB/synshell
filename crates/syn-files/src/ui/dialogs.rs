@@ -634,6 +634,7 @@ pub fn dialogs() -> W {
             Dialog::Connect { uri, auto } => connect(uri, auto),
             Dialog::ArchivePassword { root, wrong } => archive_password(root, wrong),
             Dialog::IphoneTarget { op, udid } => iphone_target(op, udid),
+            Dialog::AirDropSend { paths } if !paths.is_empty() => super::airdrop::send_dialog(paths),
             _ => return vec![],
         };
         vec![boxed(GestureDetector::new().cursor(CursorIcon::Default).child(content))]

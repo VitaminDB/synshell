@@ -64,6 +64,9 @@ members = [
     "crates/syn-themeeditor",
     "crates/syn-epdtest",
     "crates/syn-video-editor",
+    "crates/owly-awdl",
+    "crates/owly-airdrop",
+    "crates/owly-radio",
 ]
 
 [workspace.package]
@@ -88,6 +91,9 @@ synshell-ui = { path = "crates/synshell-ui" }
 syn-keyboard = { path = "crates/syn-keyboard" }
 syn-fsd = { path = "crates/syn-fsd", default-features = false }
 syn-netd = { path = "crates/syn-netd", default-features = false }
+owly-awdl = { path = "crates/owly-awdl", features = ["driver"] }
+owly-airdrop = { path = "crates/owly-airdrop", features = ["tokio", "mdns"] }
+owly-radio = { path = "crates/owly-radio" }
 syn-courier = { path = "crates/syn-courier", default-features = false }
 synaptixd = { path = "crates/synaptixd", default-features = false }
 synaptix-graph = { path = "crates/synaptix-graph" }

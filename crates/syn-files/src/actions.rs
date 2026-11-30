@@ -842,10 +842,10 @@ pub fn context_menu(p: Pane, on_item: bool) -> Vec<MenuItem> {
             let to = if one { t!("Извлечь в «{v}»", v = ops::archive_stem(&first.path)) } else { t!("Извлечь каждый в свою папку") };
             v.push(item("extract-sub", &to, icons::UNARCHIVE));
         }
-        // Внутри архива (только чтение) сжимать некуда.
         if loc.dir().is_some_and(|d| crate::archive::root_of(d).is_none()) {
             let zip = if one { t!("Сжать в «{v}»", v = format!("{}.zip", zip_stem(first))) } else { t!("Сжать в ZIP") };
             v.push(item("compress", &zip, icons::ARCHIVE));
+            v.push(item("airdrop-send", &t!("Отправить через AirDrop…"), "\u{E80D}"));
         }
     }
     v.push(MenuItem::separator());
@@ -1002,6 +1002,7 @@ pub fn run(p: Pane, id: &str) {
             }
         }
         "props" => ctx.dialog.set(Some(Dialog::Properties { paths })),
+        "airdrop-send" => ctx.dialog.set(Some(Dialog::AirDropSend { paths })),
         "props-here" => {
             if let Some(d) = dir {
                 ctx.dialog.set(Some(Dialog::Properties { paths: vec![d] }));

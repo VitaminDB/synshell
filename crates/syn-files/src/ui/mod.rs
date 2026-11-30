@@ -1,6 +1,7 @@
 //! Интерфейс окна.
 
 pub mod activity;
+pub mod airdrop;
 pub mod app;
 pub mod dialogs;
 pub mod items;

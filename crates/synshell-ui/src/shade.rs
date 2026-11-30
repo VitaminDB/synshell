@@ -690,7 +690,18 @@ fn tiles(ctx: ShellCtx) -> impl Widget {
                 .switch(None, bluetooth_power)
                 .settings("bluetooth")
                 .build(),
-            )
+            );
+        let (ad_enabled, ad_disc) = crate::airdrop::state().get();
+        if ad_enabled {
+            let ad_state = if ad_disc { t!("Обнаружение") } else { t!("Выключено") };
+            grid = grid.child(
+                Tile::new("\u{E80D}", "AirDrop", ad_state, ad_disc, move || crate::airdrop::set_discoverable(!ad_disc))
+                    .switch(Some(ad_disc), crate::airdrop::set_discoverable)
+                    .settings("airdrop")
+                    .build(),
+            );
+        }
+        grid = grid
             .child(
                 Tile::new(if dnd { mi::BELL_OFF } else { mi::BELL }, t!("Не беспокоить"), if dnd { t!("Включено") } else { t!("Выключено") }, dnd, move || set_dnd(!dnd))
                     .switch(Some(dnd), set_dnd)

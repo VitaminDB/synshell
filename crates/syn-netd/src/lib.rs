@@ -28,6 +28,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod airdrop;
+pub use airdrop::{
+    AirDropConfig, AirDropDirection, AirDropIncoming, AirDropPeer, AirDropStatus, AirDropTransfer,
+    AirDropTransferState,
+};
+
 /// Сокет службы.
 pub const SOCKET: &str = "/run/synnetd.sock";
 
@@ -146,10 +152,9 @@ pub struct Config {
     pub usb_devices: BTreeMap<String, UsbDecision>,
     /// Учёт трафика по программам и журнал соединений.
     pub traffic: TrafficConfig,
-    /// Ограничение скорости программ (ключ — как в [`Config::apps`]).
     pub limits: BTreeMap<String, Limit>,
-    /// Ограничение скорости каналов: имя интерфейса → общий предел для всего трафика программ через него.
     pub uplink_limits: BTreeMap<String, Limit>,
+    pub airdrop: AirDropConfig,
 }
 
 /// Ограничение скорости программы, КБ/с; 0 — без ограничения.
@@ -168,7 +173,17 @@ impl Limit {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { mode: Mode::Primary, primary: String::new(), apps: BTreeMap::new(), usb_dhcp: true, usb_devices: BTreeMap::new(), traffic: TrafficConfig::default(), limits: BTreeMap::new(), uplink_limits: BTreeMap::new() }
+        Config {
+            mode: Mode::Primary,
+            primary: String::new(),
+            apps: BTreeMap::new(),
+            usb_dhcp: true,
+            usb_devices: BTreeMap::new(),
+            traffic: TrafficConfig::default(),
+            limits: BTreeMap::new(),
+            uplink_limits: BTreeMap::new(),
+            airdrop: AirDropConfig::default(),
+        }
     }
 }
 
@@ -302,10 +317,15 @@ pub enum Request {
     Traffic,
     /// Соединения из журнала (и открытые сейчас), новые первыми.
     Connections { query: ConnQuery },
-    /// Архив расхода по дням (`from`, `to` — `ГГГГ-ММ-ДД` по местному времени, включительно).
     Usage { from: String, to: String },
-    /// Очистить журнал соединений и архив (root и `wheel`).
     ClearTraffic,
+    AirDropStatus,
+    AirDropSetConfig { config: AirDropConfig },
+    AirDropSetDiscoverable { discoverable: bool },
+    AirDropRespond { id: u64, accept: bool, save_dir: Option<String> },
+    AirDropBrowse { seconds: u32 },
+    AirDropSend { peer: String, paths: Vec<String> },
+    AirDropStopSession,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
@@ -321,6 +341,8 @@ pub struct Response {
     pub connections: Option<Vec<Conn>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Vec<DayUsage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airdrop: Option<AirDropStatus>,
 }
 
 // ─── Учёт трафика ───────────────────────────────────────────────────────────
@@ -504,11 +526,14 @@ pub fn installed() -> bool {
     Path::new("/usr/bin/synnetd").exists() || Path::new("/usr/lib/systemd/system/synnetd.service").exists()
 }
 
-/// Отправить запрос службе.
 pub fn request(req: &Request) -> std::io::Result<Response> {
+    request_timeout(req, Duration::from_secs(5))
+}
+
+pub fn request_timeout(req: &Request, timeout: Duration) -> std::io::Result<Response> {
     let path = std::env::var("SYNNETD_SOCKET").unwrap_or_else(|_| SOCKET.to_string());
     let mut s = UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');

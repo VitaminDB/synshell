@@ -8,6 +8,7 @@
 //! жесты и те же панели/доки под телефонный форм-фактор
 //! ([`ctx::ShellCtx::form_factor`]).
 
+mod airdrop;
 mod assistant;
 mod autonomy;
 pub mod access;
@@ -175,6 +176,7 @@ pub fn run(shell: Shell) -> anyhow::Result<()> {
         devices::start(ctx);
         usb_notify::start(ctx);
         usb_modem::start(ctx);
+        airdrop::start(ctx);
         net_watch::start(ctx);
         autonomy::start(ctx);
         link::start(ctx);

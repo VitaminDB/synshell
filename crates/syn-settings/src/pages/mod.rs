@@ -3,6 +3,7 @@
 use crate::ui::{icons, W};
 use syngui::n_;
 
+mod airdrop;
 mod appearance;
 mod assistant;
 mod audio;
@@ -264,6 +265,14 @@ pub const PAGES: &[PageDef] = &[
         group: n_!("Устройства"),
         keywords: n_!("телефон компьютер usb wi-fi synlink спаривание экран трансляция файлы уведомления ssh отладка mcp claude"),
         build: devices::devices,
+    },
+    PageDef {
+        id: "airdrop",
+        title: "AirDrop",
+        icon: "\u{E80D}",
+        group: n_!("Устройства"),
+        keywords: n_!("airdrop эирдроп эйрдроп apple iphone ipad mac файлы передача приём отправка awdl"),
+        build: airdrop::airdrop,
     },
     PageDef {
         id: "phone",

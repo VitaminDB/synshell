@@ -8,6 +8,7 @@
 //! Переменные для проверки: `SYNNETD_STATE_DIR` (каталог настроек, по
 //! умолчанию /var/lib/synnetd), `SYNNETD_SOCKET`.
 
+mod airdrop;
 mod apps;
 mod bpf;
 mod dhcp;
@@ -79,6 +80,7 @@ struct Shared {
     wake: Wake,
     rescan: Wake,
     traffic: traffic::Traffic,
+    airdrop: airdrop::AirDropManager,
 }
 
 impl Shared {
@@ -212,6 +214,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("synnetd нужны права root (маршруты, cgroup, BPF)");
     }
     let cfg = Arc::new(RwLock::new(load_config()));
+    let initial_airdrop = cfg.read().unwrap().airdrop.clone();
     let cfg2 = cfg.clone();
     let shared = Arc::new(Shared {
         apps: apps::Apps::new(cfg.clone()),
@@ -221,6 +224,7 @@ fn main() -> anyhow::Result<()> {
         wake: Wake::default(),
         rescan: Wake::default(),
         traffic: traffic::Traffic::new(cfg2, state_dir().join("traffic")),
+        airdrop: airdrop::AirDropManager::start(initial_airdrop),
     });
 
     // Только учёт трафика (проверка рядом с работающей службой: свой
@@ -257,6 +261,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(0);
             }
             tracing::info!("остановка: свои правила убраны, программы возвращены");
+            sh.airdrop.shutdown();
             route::teardown();
             sh.apps.release_all();
             sh.traffic.shutdown();
@@ -492,11 +497,11 @@ fn procmon_listen(fd: i32, sh: &Shared) {
 
 // ─── Сокет ──────────────────────────────────────────────────────────────────
 
-fn peer_uid(s: &UnixStream) -> Option<u32> {
+fn peer_cred(s: &UnixStream) -> Option<(u32, u32)> {
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
-    (r == 0).then_some(cred.uid)
+    (r == 0).then_some((cred.uid, cred.gid))
 }
 
 /// Может ли пользователь менять настройки: root или группа `wheel`.
@@ -525,7 +530,7 @@ fn can_edit(uid: u32) -> bool {
 
 fn serve(sh: &Shared, conn: UnixStream) -> anyhow::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let uid = peer_uid(&conn).unwrap_or(u32::MAX);
+    let (uid, gid) = peer_cred(&conn).unwrap_or((u32::MAX, u32::MAX));
     let mut line = String::new();
     BufReader::new(&conn).read_line(&mut line)?;
     let resp = match serde_json::from_str::<Request>(&line) {
@@ -548,10 +553,11 @@ fn serve(sh: &Shared, conn: UnixStream) -> anyhow::Result<()> {
                 match save_config(&config) {
                     Ok(()) => {
                         tracing::info!("настройки: режим {:?}, основной «{}», программ {}", config.mode, config.primary, config.apps.len());
+                        let ad = config.airdrop.clone();
                         *sh.cfg.write().unwrap() = config;
+                        let _ = sh.airdrop.apply_config(ad, uid, gid);
                         sh.wake.ring();
                         sh.rescan.ring();
-                        // Дать циклу применить, чтобы ответ уже был свежим.
                         std::thread::sleep(Duration::from_millis(600));
                         Response { ok: true, status: Some(sh.status(uid)), ..Default::default() }
                     }
@@ -559,6 +565,46 @@ fn serve(sh: &Shared, conn: UnixStream) -> anyhow::Result<()> {
                 }
             }
         }
+        Ok(Request::AirDropStatus) => Response { ok: true, airdrop: Some(sh.airdrop.status()), ..Default::default() },
+        Ok(Request::AirDropSetConfig { config }) => {
+            let mut full = sh.cfg.read().unwrap().clone();
+            full.airdrop = config.clone();
+            match save_config(&full) {
+                Ok(()) => {
+                    *sh.cfg.write().unwrap() = full;
+                    match sh.airdrop.apply_config(config, uid, gid) {
+                        Ok(st) => Response { ok: true, airdrop: Some(st), ..Default::default() },
+                        Err(e) => Response { ok: false, error: Some(e), airdrop: Some(sh.airdrop.status()), ..Default::default() },
+                    }
+                }
+                Err(e) => Response { ok: false, error: Some(format!("{e:#}")), ..Default::default() },
+            }
+        }
+        Ok(Request::AirDropSetDiscoverable { discoverable }) => {
+            match sh.airdrop.set_discoverable(discoverable, uid, gid) {
+                Ok(st) => {
+                    let mut full = sh.cfg.read().unwrap().clone();
+                    full.airdrop = st.config.clone();
+                    let _ = save_config(&full);
+                    *sh.cfg.write().unwrap() = full;
+                    Response { ok: true, airdrop: Some(st), ..Default::default() }
+                }
+                Err(e) => Response { ok: false, error: Some(e), airdrop: Some(sh.airdrop.status()), ..Default::default() },
+            }
+        }
+        Ok(Request::AirDropRespond { id, accept, save_dir }) => match sh.airdrop.respond(id, accept, save_dir, uid, gid) {
+            Ok(st) => Response { ok: true, airdrop: Some(st), ..Default::default() },
+            Err(e) => Response { ok: false, error: Some(e), ..Default::default() },
+        },
+        Ok(Request::AirDropBrowse { seconds }) => match sh.airdrop.browse(seconds) {
+            Ok(st) => Response { ok: true, airdrop: Some(st), ..Default::default() },
+            Err(e) => Response { ok: false, error: Some(e), airdrop: Some(sh.airdrop.status()), ..Default::default() },
+        },
+        Ok(Request::AirDropSend { peer, paths }) => match sh.airdrop.send(peer, paths) {
+            Ok(st) => Response { ok: true, airdrop: Some(st), ..Default::default() },
+            Err(e) => Response { ok: false, error: Some(e), airdrop: Some(sh.airdrop.status()), ..Default::default() },
+        },
+        Ok(Request::AirDropStopSession) => Response { ok: true, airdrop: Some(sh.airdrop.stop_session()), ..Default::default() },
         Err(e) => Response { ok: false, error: Some(format!("запрос: {e}")), ..Default::default() },
     };
     let mut out = serde_json::to_string(&resp)?;
