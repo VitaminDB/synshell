@@ -45,8 +45,8 @@ pub fn popup_presence(
         None => (Motion::fade().scale(0.94), Motion::fade().scale(0.97), TransformOrigin::Center, AnimationAxis::Both),
     };
     let mut p = Presence::signal(open, builder)
-        .enter(if attached { Motion::fade() } else { enter })
-        .exit(if attached { Motion::fade() } else { exit })
+        .enter(if attached { Motion::none() } else { enter })
+        .exit(if attached { Motion::none() } else { exit })
         .duration_ms(dur)
         .exit_duration_ms(dur * 3 / 5)
         .easing(Easing::EMPHASIZED_DECELERATE)
