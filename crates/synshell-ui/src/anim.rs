@@ -36,7 +36,7 @@ pub fn popup_presence(
     attached: bool,
     builder: impl Fn() -> Box<dyn Widget> + Send + Sync + 'static,
 ) -> Presence {
-    let dur = ms(ctx, 260);
+    let dur = ms(ctx, if attached { 200 } else { 260 });
     let (enter, exit, origin, collapse) = match edge {
         Some(Edge::Top) => (Motion::fade().slide(0.0, -10.0), Motion::fade().slide(0.0, -6.0), TransformOrigin::Custom(0.5, 0.0), AnimationAxis::Height),
         Some(Edge::Bottom) => (Motion::fade().slide(0.0, 10.0), Motion::fade().slide(0.0, 6.0), TransformOrigin::Custom(0.5, 1.0), AnimationAxis::Height),

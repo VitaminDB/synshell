@@ -305,37 +305,31 @@ fn frame(p: &Popup, width: f32, out: (f32, f32), fan: bool, open: RwSignal<bool>
     // полупрозрачная панель над обоями и такая же карточка над тёмным окном
     // выглядят разного цвета и перетекания нет.
     let glass = on_panel && !is_sheet && !power;
-    // Панель со своей непрозрачностью красится поверх темы — карточка тем же цветом.
     let panel_bg = glass.then_some(p.anchor.panel_opacity).flatten();
-    let glass_out = p.anchor.output.clone().unwrap_or_default();
-    let (ow0, oh0) = out;
+    let (_, oh0) = out;
     let card = crate::anim::popup_presence(&ctx, open, presence_edge, attached, move || {
         let leave_timer = leave_timer.clone();
         let body = content(&kind, ShellCtx::get());
         let mut card = if glass {
-            let mut tint = DecoratedBox::new().class("popup-panel-glass");
-            let mut flow_override = None;
-            if let Some(o) = panel_bg {
-                let c = ShellCtx::get().config.get().appearance.palette().bg.with_alpha(o);
-                let col = syngui::core::Color::from_srgb(c.r, c.g, c.b, c.a as f32 / 255.0);
-                tint = tint.style("background-color", col);
-                flow_override = Some(col);
-            }
-            let wall = syngui::widgets::containers::Positioned::new(
-                syngui::widgets::Stack::new()
-                    .fit(syngui::widgets::StackFit::Expand)
-                    .child(crate::manager::wallpaper_view(glass_out.clone(), use_signal(0u64), None))
-                    .child(tint),
-            )
-            .fixed()
-            .at(0.0, 0.0)
-            .dimensions(ow0, oh0);
+            let cfg = ShellCtx::get().config.get();
+            let a = &cfg.appearance;
+            let pal = a.palette();
+            let alpha = panel_bg.unwrap_or(a.panel_opacity).clamp(0.0, 1.0);
+            let bg_solid = pal.bg.with_alpha(1.0);
+            let tint_col = pal.bg.with_alpha(alpha);
+            let col_solid = syngui::core::Color::from_srgb(bg_solid.r, bg_solid.g, bg_solid.b, 1.0);
+            let col_tint = syngui::core::Color::from_srgb(tint_col.r, tint_col.g, tint_col.b, tint_col.a as f32 / 255.0);
             let body = DecoratedBox::new().child(body).class("popup-panel-body");
-            let mut box_card = DecoratedBox::new().child(syngui::widgets::Stack::new().child(wall).child(body)).class(&card_class).clip(true);
-            if let Some(col) = flow_override {
-                if attached {
-                    box_card = box_card.style("flow-color", col);
-                }
+            let mut box_card = DecoratedBox::new()
+                .child(body)
+                .class(&card_class)
+                .style("background-color", col_solid)
+                .style("backdrop-filter", StyleValue::String("none".into()))
+                .clip(true);
+            if attached {
+                box_card = box_card.style("flow-color", col_solid);
+            } else {
+                box_card = box_card.style("background-color", col_tint);
             }
             box_card
         } else {
