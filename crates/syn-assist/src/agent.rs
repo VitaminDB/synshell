@@ -137,9 +137,9 @@ pub type Inbox = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// тысяч символов; 12 000 резали их втрое, и агент работал по обрезку.
 const TOOL_RESULT_LIMIT: usize = 32_000;
 const SUBAGENT: &str = "subagent";
-/// Ход оборвался на пределе длины без ответа и без вызова (думающая модель
-/// потратила весь предел на размышления) — разовая просьба продолжить коротко.
 const TRUNCATED_PROMPT: &str = "Предыдущий ход оборвался на пределе длины: размышления заняли его целиком, и ни ответа, ни вызова инструмента не было. Рассуждай коротко и сразу дай ответ или вызови нужный инструмент.";
+const LOOP_DETECTED: &str = "\u{1}loop_detected";
+const LOOP_PROMPT: &str = "Предыдущий ответ зациклился на повторах и был прерван. Не повторяй фразы, рассуждай кратко и сразу дай конкретный ответ или вызови нужный инструмент.";
 const LIMIT_PROMPT: &str = "Лимит шагов исчерпан. Больше не вызывай инструменты. Подведи итог ПО КАЖДОМУ пункту запроса: что удалось и где результат (сохранённые файлы, найденные значения), что осталось нерешённым. Если что-то получил, но не сохранил — так и скажи. Без вступления.";
 const SUBAGENT_PROMPT: &str = "Ты — субагент: выполняешь одну узкую подзадачу инструментами и возвращаешь только краткий итог в 1–3 абзаца, без вступления. Истории основного разговора у тебя нет — опирайся только на текст задачи.";
 
@@ -355,7 +355,6 @@ impl Agent {
         let mut params = self.params.clone();
         if chat.thinking {
             params = params.with("thinking", true);
-            // глубина размышлений (`low`, `medium`, `high`…), если модель умеет
             if !chat.reasoning.is_empty() {
                 params = params.with("reasoning", chat.reasoning.clone());
             }
@@ -363,12 +362,51 @@ impl Agent {
         if chat.uncensored {
             params = params.with("uncensored", true);
         }
-        let out = self.backend.chat_cancellable(&chat.model, history, tools, &params, cancel, &mut |ev| match ev {
-            Event::Token { text } => on(AgentEvent::Text(text)),
-            Event::Thinking { text } => on(AgentEvent::Thinking(text)),
-            Event::ToolText { text } => on(AgentEvent::ToolText(text)),
-            _ => {}
-        })?;
+        let abort = AtomicBool::new(cancel.load(Ordering::Relaxed));
+        let looped = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        let mut guard = crate::loop_guard::LoopGuard::default();
+        let res = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Relaxed) {
+                        abort.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+            let r = self.backend.chat_cancellable(&chat.model, history, tools, &params, &abort, &mut |ev| match ev {
+                Event::Token { text } => {
+                    if guard.push_text(&text) {
+                        looped.store(true, Ordering::Relaxed);
+                        abort.store(true, Ordering::Relaxed);
+                    }
+                    on(AgentEvent::Text(text));
+                }
+                Event::Thinking { text } => {
+                    if guard.push_thinking(&text) {
+                        looped.store(true, Ordering::Relaxed);
+                        abort.store(true, Ordering::Relaxed);
+                    }
+                    on(AgentEvent::Thinking(text));
+                }
+                Event::ToolText { text } => {
+                    if guard.push_tool_text(&text) {
+                        looped.store(true, Ordering::Relaxed);
+                        abort.store(true, Ordering::Relaxed);
+                    }
+                    on(AgentEvent::ToolText(text));
+                }
+                _ => {}
+            });
+            done.store(true, Ordering::Relaxed);
+            r
+        });
+        if looped.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+            return Err(LOOP_DETECTED.to_string());
+        }
+        let out = res?;
         if out.context > 0 {
             chat.prompt_tokens = out.prompt_tokens + out.tokens;
             chat.context = out.context;
@@ -404,12 +442,11 @@ impl Agent {
         // для stateful-инструментов ловим только реальное зацикливание (тот же вызов подряд с тем же выводом)
         let mut last_stateful: Option<(String, String, String)> = None;
         let mut stateful_streak = 0u32;
-        // ход, оборванный на пределе длины, продолжается один раз
         let mut retried = false;
+        let mut loop_retries = 0u8;
         let mut nudge: Option<&str> = None;
         let mut budget = self.max_steps;
         let mut step = 0usize;
-        // новые успешные вызовы с последнего продления
         let mut progress = 0usize;
         loop {
             if step >= budget {
@@ -430,9 +467,23 @@ impl Agent {
                 history.push(Message::user(n));
             }
             let out = match self.generate(chat, history, schemas.clone(), cancel, on) {
-                Ok(out) => out,
-                // «Стоп» посреди генерации — не ошибка: ход просто кончается
+                Ok(out) => {
+                    loop_retries = 0;
+                    out
+                }
                 Err(_) if cancel.load(Ordering::Relaxed) => {
+                    pending_tools = false;
+                    break;
+                }
+                Err(e) if e == LOOP_DETECTED => {
+                    loop_retries += 1;
+                    if loop_retries <= 2 {
+                        nudge = Some(LOOP_PROMPT);
+                        continue;
+                    }
+                    let mut out = Generated::default();
+                    out.text = "Ответ прерван: модель несколько раз подряд зациклилась на повторах.".into();
+                    self.push_reply(chat, &out, on);
                     pending_tools = false;
                     break;
                 }

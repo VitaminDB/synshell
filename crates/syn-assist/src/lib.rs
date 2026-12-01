@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod chat;
 pub mod compact;
 pub mod kb;
+pub mod loop_guard;
 pub mod memory;
 pub mod pdf;
 pub mod pipeline;
