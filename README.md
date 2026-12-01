@@ -338,7 +338,7 @@ I use synshell as my own desktop session, so what is described here is what I ru
 
 ## Support
 
-synshell is free and open source, written by one person. If it is useful to you, you can support its development with a donation via [PayPal](https://paypal.me/vitamindbnfkz).
+synshell is free and open source, written by one person. If it is useful to you, you can support its development with a donation via [Stripe (Card / Apple Pay)](https://buy.stripe.com/fZu6oJaecban4FKcvT33W00) or [PayPal](https://paypal.me/vitamindbnfkz).
 
 ## Licence
 
