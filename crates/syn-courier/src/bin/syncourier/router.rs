@@ -87,9 +87,12 @@ pub async fn handle(hub: &Arc<Hub>, m: Incoming) {
                 lines.push(format!("{}: {st}{}", c.title, c.account.as_ref().map(|a| format!(" · {a}")).unwrap_or_default()));
             }
             let c = &s.claude;
+            let head = match c.backend {
+                syn_courier::AssistantBackend::Claude => format!("Claude «{}»", c.name),
+                syn_courier::AssistantBackend::Local => format!("Локальная модель ({})", c.name),
+            };
             lines.push(format!(
-                "Claude «{}»: {} · {}",
-                c.name,
+                "{head}: {} · {}",
                 if c.busy { "думает" } else if c.running { "ждёт" } else { "не запущен" },
                 short_path(&syn_courier::expand_home(&c.cwd).to_string_lossy())
             ));
@@ -146,14 +149,32 @@ pub async fn handle(hub: &Arc<Hub>, m: Incoming) {
                     return;
                 }
             }
-            hub.claude.reset(dir).await;
-            let cwd = hub.claude.status().cwd;
+            let cwd = match claude_cfg.backend {
+                syn_courier::AssistantBackend::Claude => {
+                    hub.claude.reset(dir).await;
+                    hub.claude.status().cwd
+                }
+                syn_courier::AssistantBackend::Local => {
+                    hub.local.reset(dir);
+                    hub.local.status().cwd
+                }
+            };
             hub.say(&format!("Новый разговор · {}", short_path(&syn_courier::expand_home(&cwd).to_string_lossy()))).await;
         }
         "stop" => {
-            let was = hub.claude.status().busy;
-            hub.claude.stop().await;
-            hub.say(if was { "Остановлено. Разговор сохранён." } else { "Claude сейчас ничего не делает." }).await;
+            let was = match claude_cfg.backend {
+                syn_courier::AssistantBackend::Claude => {
+                    let b = hub.claude.status().busy;
+                    hub.claude.stop().await;
+                    b
+                }
+                syn_courier::AssistantBackend::Local => {
+                    let b = hub.local.status().busy;
+                    hub.local.stop();
+                    b
+                }
+            };
+            hub.say(if was { "Остановлено. Разговор сохранён." } else { "Сейчас ничего не выполняется." }).await;
         }
         "route" => {
             use syn_courier::Delivery;
@@ -213,12 +234,22 @@ pub async fn handle(hub: &Arc<Hub>, m: Incoming) {
 }
 
 async fn ask_claude(hub: &Arc<Hub>, text: &str) {
-    if !hub.claude.enabled() {
-        hub.say("Разговор с Claude выключен в настройках Курьера.").await;
+    let cfg = hub.config().claude;
+    if !cfg.enabled {
+        hub.say("Разговор с ИИ выключен в настройках Курьера.").await;
         return;
     }
-    if let Err(e) = hub.claude.send(text).await {
-        hub.say(&format!("⚠️ Claude: {e:#}")).await;
+    match cfg.backend {
+        syn_courier::AssistantBackend::Claude => {
+            if let Err(e) = hub.claude.send(text).await {
+                hub.say(&format!("⚠️ Claude: {e:#}")).await;
+            }
+        }
+        syn_courier::AssistantBackend::Local => {
+            if let Err(e) = hub.local.send(text).await {
+                hub.say(&format!("⚠️ Локальная модель: {e:#}")).await;
+            }
+        }
     }
 }
 

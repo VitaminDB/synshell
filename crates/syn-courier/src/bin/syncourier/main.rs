@@ -22,8 +22,9 @@
 
 mod claude;
 mod hook;
-mod media;
 mod hub;
+mod local;
+mod media;
 mod notify;
 mod panel;
 mod router;

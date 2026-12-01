@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
-use crate::{claude, notify, router, tg, wa};
+use crate::{claude, local, notify, router, tg, wa};
 
 /// Сколько последних сообщений помнить для апплета.
 const RECENT_MAX: usize = 20;
@@ -31,6 +31,7 @@ pub struct Hub {
     /// Откуда пользователь писал последним — туда ответы и уведомления.
     last_channel: Mutex<String>,
     pub claude: claude::Session,
+    pub local: local::Session,
     incoming_tx: mpsc::UnboundedSender<Incoming>,
     incoming_rx: Mutex<Option<mpsc::UnboundedReceiver<Incoming>>>,
 }
@@ -58,6 +59,7 @@ impl Hub {
         };
         Ok(Self {
             claude: claude::Session::new(&cfg.claude),
+            local: local::Session::new(&cfg.claude),
             cfg: RwLock::new(cfg),
             status: Mutex::new(status),
             wa: wa::WhatsApp::default(),
@@ -229,8 +231,13 @@ impl Hub {
 
     pub fn snapshot(&self) -> Status {
         let mut st = self.status.lock().unwrap().clone();
-        st.claude = self.claude.status();
-        st.notify = self.cfg.read().unwrap().notify.mode;
+        let cfg = self.cfg.read().unwrap();
+        st.claude = match cfg.claude.backend {
+            syn_courier::AssistantBackend::Claude => self.claude.status(),
+            syn_courier::AssistantBackend::Local => self.local.status(),
+        };
+        st.notify = cfg.notify.mode;
+        drop(cfg);
         let t = self.targets();
         st.active = if t.len() > 1 { "all".into() } else { t.into_iter().next().unwrap_or_default() };
         st
@@ -265,11 +272,18 @@ impl Hub {
             }
         });
 
-        // Ответы Claude → пользователю.
+        // Ответы Claude и локальной модели → пользователю.
         let mut replies = self.claude.take_replies();
         let hub = self.clone();
         tokio::spawn(async move {
             while let Some(text) = replies.recv().await {
+                hub.say(&text).await;
+            }
+        });
+        let mut local_replies = self.local.take_replies();
+        let hub = self.clone();
+        tokio::spawn(async move {
+            while let Some(text) = local_replies.recv().await {
                 hub.say(&text).await;
             }
         });
@@ -310,6 +324,7 @@ impl Hub {
         }
         tracing::info!("остановка");
         self.claude.stop().await;
+        self.local.stop();
         self.wa.shutdown().await;
         let _ = std::fs::remove_file(&path);
         Ok(())
@@ -394,6 +409,10 @@ async fn serve(hub: Arc<Hub>, conn: tokio::net::UnixStream) -> anyhow::Result<()
         Ok(Request::Reload) => {
             let c = Config::load();
             hub.claude.reconfigure(&c.claude);
+            hub.local.reconfigure(&c.claude);
+            if c.claude.backend == syn_courier::AssistantBackend::Local {
+                hub.claude.stop().await;
+            }
             let wa_on = c.whatsapp.enabled;
             let tg_on = c.telegram.enabled;
             *hub.cfg.write().unwrap() = c;

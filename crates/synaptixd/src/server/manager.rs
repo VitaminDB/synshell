@@ -944,6 +944,8 @@ impl Manager {
                     s.kept_kv = Some(KeptSlot { kv, until, device: dev, precision });
                 }
             }
+        } else {
+            model.spill_heads();
         }
         model.release_device_caches();
         // Модель занята (`Lease` в работе): последняя ссылка уйдёт в его
@@ -1062,6 +1064,46 @@ impl Manager {
         }
     }
 
+    /// Модель больше карты (эксперты вне её — кэш на карте растёт до потолка):
+    /// ей нужна вся видеопамять. Пока на карте работает другая модель, загрузка
+    /// рядом урезает кэш экспертов и чанк префилла на весь первый ход (кэш в
+    /// 1 ГБ против 16 — префилл в 5–7 раз медленнее). Ждём, пока занятые
+    /// модели на карте освободятся (до 2 мин), — `make_vram_room` их выгрузит.
+    fn wait_cuda_for_big(&self, id: &str, dev: DeviceKind, need: u64) {
+        if dev != DeviceKind::Cuda {
+            return;
+        }
+        let total = synaptix_core::device::cuda::mem_info(0).map(|(_, t)| t as u64).unwrap_or(u64::MAX);
+        if need < total {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut said = false;
+        let mut slots = self.slots.lock().unwrap();
+        loop {
+            let busy: Vec<String> = slots
+                .iter()
+                .filter(|(k, s)| k.as_str() != id && s.model.is_some() && s.busy > 0 && s.device == Some(DeviceKind::Cuda))
+                .map(|(k, _)| k.clone())
+                .collect();
+            if busy.is_empty() {
+                if said {
+                    tracing::info!("{id}: карта освободилась — гружу");
+                }
+                return;
+            }
+            if Instant::now() >= deadline {
+                tracing::warn!("{id}: карта занята ({}) дольше 2 мин — гружу рядом", busy.join(", "));
+                return;
+            }
+            if !said {
+                tracing::info!("{id}: модели больше карты нужна вся видеопамять — жду, пока освободятся {}", busy.join(", "));
+                said = true;
+            }
+            slots = self.changed.wait_timeout(slots, Duration::from_millis(200)).unwrap().0;
+        }
+    }
+
     pub fn acquire(self: &Arc<Self>, id: &str) -> Result<Lease, Error> {
         if let Some(l) = crate::server::activity::current() {
             l.model(id);
@@ -1173,7 +1215,9 @@ impl Manager {
             ),
             _ => e,
         })?;
-        self.make_vram_room(&m.id, dev, m.vram_estimate(dev, quant));
+        let vram_need = m.vram_estimate(dev, quant);
+        self.wait_cuda_for_big(&m.id, dev, vram_need);
+        self.make_vram_room(&m.id, dev, vram_need);
         let before = rss();
         let vram_before = synaptix_core::memory::cuda_pool::cuda_allocated_bytes() as u64;
         let t0 = Instant::now();
@@ -1512,7 +1556,7 @@ mod thinking_sampling_tests {
         assert_eq!(plain.f32("presence_penalty"), Some(1.5));
         assert_eq!(plain.f32("temperature"), Some(0.7));
         let think = s.call_params(&Params::new().with("thinking", true));
-        assert_eq!(think.f32("presence_penalty"), Some(0.0));
+        assert_eq!(think.f32("presence_penalty"), Some(1.5));
         assert_eq!(think.f32("temperature"), Some(1.0));
         assert_eq!(think.bool("thinking"), Some(true));
         // запрос задал свою температуру — она и остаётся

@@ -17,7 +17,9 @@ pub fn system_models() -> PathBuf {
 pub struct Config {
     pub min_available_mb: u64,
     pub idle_unload_min: u32,
-    /// Сколько минут держать в RAM KV-кэш чатов выгруженной модели (0 — нет).
+    /// Сколько минут держать в RAM KV-кэш чатов выгруженной модели (0 — нет:
+    /// головы ролей уходят на диск, остальное сбрасывается; RAM без
+    /// загруженных моделей служба не держит).
     pub kv_keep_min: u32,
     /// Потолок RAM (МБ) под припаркованные KV-сессии модели: головы ролей и
     /// чатов, ждущие своего хода. Сверх него вытесняются самые давние.
@@ -66,7 +68,7 @@ impl Default for Config {
         Self {
             min_available_mb: 1024,
             idle_unload_min: 10,
-            kv_keep_min: 60,
+            kv_keep_min: 0,
             kv_park_ram_mb: 8192,
             kv_park_disk_mb: 32768,
             max_loaded: 0,

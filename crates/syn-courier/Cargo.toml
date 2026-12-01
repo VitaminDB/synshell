@@ -9,7 +9,7 @@ license.workspace = true
 [features]
 default = ["daemon"]
 # Сама служба; оболочке и Параметрам нужен только протокол.
-daemon = ["dep:tokio", "dep:whatsapp-rust", "dep:anyhow", "dep:tracing", "dep:tracing-subscriber", "dep:zbus", "dep:qrcode", "dep:synshell-common", "dep:reqwest", "dep:hmac", "dep:sha2"]
+daemon = ["dep:tokio", "dep:whatsapp-rust", "dep:anyhow", "dep:tracing", "dep:tracing-subscriber", "dep:zbus", "dep:qrcode", "dep:synshell-common", "dep:reqwest", "dep:hmac", "dep:sha2", "dep:synaptixd", "dep:syn-assist"]
 
 [[bin]]
 name = "syncourier"
@@ -36,3 +36,6 @@ sha2 = { version = "0.11", optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 # Простой пользователя (synwm IPC) — режим «когда меня нет».
 synshell-common = { workspace = true, optional = true }
+# Локальная модель: клиент synaptixd и агент с инструментами syn-assist.
+synaptixd = { workspace = true, optional = true }
+syn-assist = { workspace = true, optional = true }

@@ -157,6 +157,7 @@ impl Session {
         let st = self.st.lock().unwrap();
         ClaudeStatus {
             enabled: st.cfg.enabled,
+            backend: syn_courier::AssistantBackend::Claude,
             name: st.cfg.name.clone(),
             cwd: st.cwd_override.clone().unwrap_or_else(|| st.cfg.cwd.clone()),
             running: st.child.is_some(),

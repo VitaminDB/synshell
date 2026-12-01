@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use syn_courier::{ChannelState, ClaudeEvents, Config, NotifyMode, Request, Status};
+use syn_courier::{AssistantBackend, ChannelState, ClaudeEvents, Config, NotifyMode, Request, Status};
 use syngui::async_runtime::run_on_main_thread;
 use syngui::prelude::*;
 
@@ -13,10 +13,17 @@ use crate::ui::*;
 
 type R<T> = Option<std::result::Result<T, String>>;
 
+#[derive(Clone, PartialEq, Default)]
+struct LocalModels {
+    default_title: String,
+    list: Vec<(String, String)>,
+}
+
 #[derive(Clone, Copy)]
 struct Sigs {
     status: RwSignal<R<Status>>,
     cfg: RwSignal<Config>,
+    local_models: RwSignal<Option<LocalModels>>,
 }
 
 thread_local! {
@@ -27,11 +34,28 @@ fn sigs() -> Sigs {
     SIGS.with(|c| match c.get() {
         Some(s) => s,
         None => {
-            let s = Sigs { status: use_signal(None), cfg: use_signal(Config::load()) };
+            let s = Sigs { status: use_signal(None), cfg: use_signal(Config::load()), local_models: use_signal(None) };
             c.set(Some(s));
             s
         }
     })
+}
+
+fn load_local_models(s: Sigs) {
+    std::thread::spawn(move || {
+        let res = synaptixd::Client::connect().ok().map(|mut c| {
+            let default_title = c.resolve(synaptixd::ModelKind::Llm).ok().map(|m| m.title).unwrap_or_default();
+            let list = c
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m.kind == synaptixd::ModelKind::Llm)
+                .map(|m| (m.id, m.title))
+                .collect();
+            LocalModels { default_title, list }
+        });
+        run_on_main_thread(move || s.local_models.set(res.or_else(|| Some(LocalModels::default()))));
+    });
 }
 
 fn reload(s: Sigs) {
@@ -90,6 +114,7 @@ fn qr(data: &str) -> Option<W> {
 pub fn courier() -> W {
     let s = sigs();
     reload(s);
+    load_local_models(s);
     // Пока ждём сканирования — обновлять состояние.
     std::thread::spawn(move || {
         for _ in 0..600 {
@@ -174,49 +199,127 @@ pub fn courier() -> W {
         let st = s.status.get().and_then(|r| r.ok()).map(|s| s.claude);
         let state_hint = match &st {
             Some(x) if x.busy => t!("думает…"),
+            Some(x) if x.backend == AssistantBackend::Local => t!("локальная модель · готова"),
             Some(x) if x.running => t!("запущен, ждёт сообщения"),
             Some(_) => t!("запустится с первым сообщением"),
             None => String::new(),
         };
-        let name = use_signal(c.name.clone());
-        let cwd = use_signal(c.cwd.clone());
-        let model = use_signal(c.model.clone());
-        let config_dir = use_signal(c.config_dir.clone());
-        vec![group(
-            "Claude Code",
-            vec![
-                row_inline(t!("Разговор с Claude"), state_hint, Toggle::with_state(c.enabled).on_change(move |v| change(s, |c| c.claude.enabled = v))),
-                row(t!("Имя сеанса"), t!("Так его видят другие сеансы (SendMessage)"), TextField::new().text(c.name.clone()).on_change(move |t| name.set(t.trim().to_string())).class("grow")),
-                row(t!("Рабочая папка"), t!("Где Claude работает по умолчанию; /new ПАПКА — сменить на время"), TextField::new().text(c.cwd.clone()).on_change(move |t| cwd.set(t.trim().to_string())).class("grow")),
-                row(t!("Модель"), t!("opus, sonnet, haiku или полное имя; пусто — как в Claude Code"), TextField::new().text(c.model.clone()).placeholder("opus").on_change(move |t| model.set(t.trim().to_string())).class("grow")),
-                row(t!("Каталог настроек Claude"), t!("CLAUDE_CONFIG_DIR: чьей учётной записью работает курьер; пусто — ~/.claude"), TextField::new().text(c.config_dir.clone()).placeholder("~/.claude-2").on_change(move |t| config_dir.set(t.trim().to_string())).class("grow")),
-                row(
+        let backend_idx = match c.backend {
+            AssistantBackend::Claude => 0,
+            AssistantBackend::Local => 1,
+        };
+        let mut rows: Vec<W> = vec![
+            row_inline(t!("Разговор с ИИ"), state_hint, Toggle::with_state(c.enabled).on_change(move |v| change(s, |c| c.claude.enabled = v))),
+            row(
+                t!("Движок"),
+                t!("Кто отвечает на сообщения из мессенджеров: Claude Code или локальная модель synaptixd"),
+                SegmentedButton::new(vec!["Claude Code".to_string(), t!("Локальная модель")]).selected(backend_idx).on_change(move |i| {
+                    change(s, |c| c.claude.backend = if i == 1 { AssistantBackend::Local } else { AssistantBackend::Claude })
+                }),
+            ),
+        ];
+
+        match c.backend {
+            AssistantBackend::Local => {
+                let models = s.local_models.get();
+                let dd = {
+                    let mut dd = Dropdown::new().width(300.0);
+                    let default_label = match &models {
+                        Some(m) if !m.default_title.is_empty() => t!("По умолчанию ({m})", m = m.default_title.clone()),
+                        Some(_) => t!("По умолчанию (synaptixd)"),
+                        None => t!("Загружаю список моделей…"),
+                    };
+                    dd = dd.item(DropdownItem::new("", default_label));
+                    let mut has_selected = c.local_model.is_empty();
+                    if let Some(m) = &models {
+                        for (id, title) in &m.list {
+                            if id == &c.local_model {
+                                has_selected = true;
+                            }
+                            dd = dd.item(DropdownItem::new(id.clone(), title.clone()));
+                        }
+                    }
+                    if !has_selected {
+                        dd = dd.item(DropdownItem::new(c.local_model.clone(), c.local_model.clone()));
+                    }
+                    dd.selected(c.local_model.clone()).on_change(move |v: &str| {
+                        let v = v.to_string();
+                        change(s, |c| c.claude.local_model = v)
+                    })
+                };
+                let cwd = use_signal(c.cwd.clone());
+                rows.push(row(
+                    t!("Локальная модель"),
+                    t!("Языковая модель службы нейросетей synaptixd; инструменты, память и навыки берутся из раздела «Ассистент»"),
+                    dd,
+                ));
+                rows.push(row(
+                    t!("Рабочая папка"),
+                    t!("Где модель работает по умолчанию; /new ПАПКА — сменить на время"),
+                    Row::new()
+                        .gap(6.0)
+                        .child(TextField::new().text(c.cwd.clone()).on_change(move |t| cwd.set(t.trim().to_string())).class("grow"))
+                        .child(button(&t!("Сохранить"), move || {
+                            let d = cwd.get_untracked();
+                            change(s, |c| c.claude.cwd = if d.is_empty() { "~".into() } else { d });
+                        })),
+                ));
+                rows.push(row(
                     t!("Разрешения"),
-                    t!("Как у ваших сеансов — тогда они принимают сообщения друг друга"),
+                    t!("С телефона нельзя нажать подтверждение в окне — в режиме «Без вопросов» команды и правки выполняются сразу"),
                     {
                         let mut dd = Dropdown::new().width(260.0);
-                        for (v, l) in [("bypassPermissions", t!("Без вопросов (bypass)")), ("acceptEdits", t!("Правки без вопросов")), ("default", t!("Спрашивать (ответить из мессенджера нельзя)"))] {
+                        for (v, l) in [("bypassPermissions", t!("Без вопросов (сразу)")), ("default", t!("Только безопасные (без команд и правок)"))] {
                             dd = dd.item(DropdownItem::new(v, l));
                         }
-                        dd.selected(c.permission_mode.clone()).on_change(move |v: &str| {
+                        let sel = if c.permission_mode == "bypassPermissions" { "bypassPermissions" } else { "default" };
+                        dd.selected(sel.to_string()).on_change(move |v: &str| {
                             let v = v.to_string();
                             change(s, |c| c.claude.permission_mode = v)
                         })
                     },
-                ),
-                boxed(Row::new().gap(8.0).class("setting-row").child(DecoratedBox::new().class("grow")).child(primary_button(&t!("Сохранить"), move || {
-                    let (n, d, m, cd) = (name.get_untracked(), cwd.get_untracked(), model.get_untracked(), config_dir.get_untracked());
-                    change(s, |c| {
-                        if !n.is_empty() {
-                            c.claude.name = n;
-                        }
-                        c.claude.cwd = if d.is_empty() { "~".into() } else { d };
-                        c.claude.model = m;
-                        c.claude.config_dir = cd;
-                    });
-                }))),
-            ],
-        )]
+                ));
+            }
+            AssistantBackend::Claude => {
+                let name = use_signal(c.name.clone());
+                let cwd = use_signal(c.cwd.clone());
+                let model = use_signal(c.model.clone());
+                let config_dir = use_signal(c.config_dir.clone());
+                rows.extend(vec![
+                    row(t!("Имя сеанса"), t!("Так его видят другие сеансы (SendMessage)"), TextField::new().text(c.name.clone()).on_change(move |t| name.set(t.trim().to_string())).class("grow")),
+                    row(t!("Рабочая папка"), t!("Где Claude работает по умолчанию; /new ПАПКА — сменить на время"), TextField::new().text(c.cwd.clone()).on_change(move |t| cwd.set(t.trim().to_string())).class("grow")),
+                    row(t!("Модель"), t!("opus, sonnet, haiku или полное имя; пусто — как в Claude Code"), TextField::new().text(c.model.clone()).placeholder("opus").on_change(move |t| model.set(t.trim().to_string())).class("grow")),
+                    row(t!("Каталог настроек Claude"), t!("CLAUDE_CONFIG_DIR: чьей учётной записью работает курьер; пусто — ~/.claude"), TextField::new().text(c.config_dir.clone()).placeholder("~/.claude-2").on_change(move |t| config_dir.set(t.trim().to_string())).class("grow")),
+                    row(
+                        t!("Разрешения"),
+                        t!("Как у ваших сеансов — тогда они принимают сообщения друг друга"),
+                        {
+                            let mut dd = Dropdown::new().width(260.0);
+                            for (v, l) in [("bypassPermissions", t!("Без вопросов (bypass)")), ("acceptEdits", t!("Правки без вопросов")), ("default", t!("Спрашивать (ответить из мессенджера нельзя)"))] {
+                                dd = dd.item(DropdownItem::new(v, l));
+                            }
+                            dd.selected(c.permission_mode.clone()).on_change(move |v: &str| {
+                                let v = v.to_string();
+                                change(s, |c| c.claude.permission_mode = v)
+                            })
+                        },
+                    ),
+                    boxed(Row::new().gap(8.0).class("setting-row").child(DecoratedBox::new().class("grow")).child(primary_button(&t!("Сохранить"), move || {
+                        let (n, d, m, cd) = (name.get_untracked(), cwd.get_untracked(), model.get_untracked(), config_dir.get_untracked());
+                        change(s, |c| {
+                            if !n.is_empty() {
+                                c.claude.name = n;
+                            }
+                            c.claude.cwd = if d.is_empty() { "~".into() } else { d };
+                            c.claude.model = m;
+                            c.claude.config_dir = cd;
+                        });
+                    }))),
+                ]);
+            }
+        }
+
+        vec![group(&t!("ИИ-собеседник"), rows)]
     });
 
     let notify = Reactive::new(move || -> Vec<W> {

@@ -117,17 +117,32 @@ impl Default for TelegramConfig {
     }
 }
 
+/// Какой движок отвечает на сообщения пользователя в Курьере.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantBackend {
+    /// Телефонный сеанс Claude Code (`claude -p`).
+    #[default]
+    Claude,
+    /// Локальная языковая модель через службу `synaptixd` и агента `syn-assist`.
+    Local,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClaudeConfig {
-    /// Включён ли разговор с Claude Code.
+    /// Включён ли разговор с ИИ.
     pub enabled: bool,
+    /// Чем отвечать: Claude Code или локальная модель `synaptixd`.
+    pub backend: AssistantBackend,
     /// Имя телефонного сеанса (так его видят другие сеансы: `SendMessage` → «courier»).
     pub name: String,
     /// Рабочая папка сеанса.
     pub cwd: String,
-    /// Модель (`opus`, `sonnet`, полное имя); пусто — по умолчанию Claude Code.
+    /// Модель Claude Code (`opus`, `sonnet`, полное имя); пусто — по умолчанию Claude Code.
     pub model: String,
+    /// Идентификатор локальной LLM в `synaptixd`; пусто — языковая модель по умолчанию.
+    pub local_model: String,
     /// Режим разрешений: `bypassPermissions` (как у живых сеансов — тогда они принимают
     /// сообщения друг друга), `acceptEdits`, `default`…
     pub permission_mode: String,
@@ -142,9 +157,11 @@ impl Default for ClaudeConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            backend: AssistantBackend::Claude,
             name: "courier".into(),
             cwd: "~".into(),
             model: String::new(),
+            local_model: String::new(),
             permission_mode: "bypassPermissions".into(),
             program: "claude".into(),
             config_dir: String::new(),
@@ -308,11 +325,13 @@ pub struct ChannelStatus {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClaudeStatus {
     pub enabled: bool,
+    #[serde(default)]
+    pub backend: AssistantBackend,
     pub name: String,
     pub cwd: String,
     /// Сеанс запущен.
     pub running: bool,
-    /// Идёт ход (Claude думает над сообщением).
+    /// Идёт ход (модель думает над сообщением).
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -461,7 +480,13 @@ mod tests {
         assert_eq!(c.notify.mode, NotifyMode::Away);
         assert_eq!(c.notify.away_minutes, 5);
         assert_eq!(c.claude.name, "courier");
+        assert_eq!(c.claude.backend, AssistantBackend::Claude);
+        assert!(c.claude.local_model.is_empty());
         assert!(c.whatsapp.enabled);
         assert_eq!(expand_home("~/x"), home().join("x"));
+
+        let local: Config = toml::from_str("[claude]\nbackend = \"local\"\nlocal_model = \"qwen3-30b\"\n").unwrap();
+        assert_eq!(local.claude.backend, AssistantBackend::Local);
+        assert_eq!(local.claude.local_model, "qwen3-30b");
     }
 }

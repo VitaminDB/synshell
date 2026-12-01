@@ -3,6 +3,7 @@ pub mod files;
 pub mod media;
 pub mod notes;
 pub mod shell;
+pub mod synlink;
 pub mod system;
 pub mod view_media;
 
@@ -25,6 +26,9 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     ];
     if notes::available() {
         tools.push(Arc::new(notes::NotesTool));
+    }
+    if synlink::available() {
+        tools.push(Arc::new(synlink::SynlinkTool::default()));
     }
     tools
 }

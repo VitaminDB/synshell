@@ -63,7 +63,6 @@ members = [
     "crates/syn-dlss",
     "crates/syn-themeeditor",
     "crates/syn-epdtest",
-    "crates/syn-video-editor",
     "crates/owly-awdl",
     "crates/owly-airdrop",
     "crates/owly-radio",
