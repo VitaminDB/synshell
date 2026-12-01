@@ -25,10 +25,15 @@ pub fn dir_picker_row(
     let pick_btn = ToolButton::new(MI_FOLDER_OPEN)
         .tooltip(tooltip)
         .on_click(move || {
-            let dlg = rfd::FileDialog::new().set_title(&tooltip_for_dialog);
-            if let Some(p) = dlg.pick_folder() {
-                sig.set(Some(p));
+            #[cfg(not(target_os = "android"))]
+            {
+                let dlg = rfd::FileDialog::new().set_title(&tooltip_for_dialog);
+                if let Some(p) = dlg.pick_folder() {
+                    sig.set(Some(p));
+                }
             }
+            #[cfg(target_os = "android")]
+            let _ = (&tooltip_for_dialog, sig);
         })
         .class("node-file-picker-btn");
     let dirname_text = Reactive::new(move || -> Vec<Box<dyn Widget>> {

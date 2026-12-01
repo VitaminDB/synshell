@@ -63,15 +63,20 @@ pub fn body(node: &NodeInstance) -> Box<dyn Widget> {
     let open_btn = ToolButton::new(MI_FOLDER_OPEN)
         .tooltip(tr!("node.audio_file.open_tooltip"))
         .on_click(move || {
-            let dlg = rfd::FileDialog::new()
-                .add_filter(tr!("node.audio_file.filter_audio"), &["wav", "mp3", "flac", "ogg", "m4a", "aac"])
-                .add_filter(tr!("node.audio_file.filter_all"), &["*"])
-                .set_title(tr!("node.audio_file.dialog_title"));
-            let Some(path) = dlg.pick_file() else { return; };
-            path_sig.set(Some(path.clone()));
-            error_sig.set(None);
-            buffer_sig.set(None);
-            spawn_load(path, buffer_sig, error_sig);
+            #[cfg(not(target_os = "android"))]
+            {
+                let dlg = rfd::FileDialog::new()
+                    .add_filter(tr!("node.audio_file.filter_audio"), &["wav", "mp3", "flac", "ogg", "m4a", "aac"])
+                    .add_filter(tr!("node.audio_file.filter_all"), &["*"])
+                    .set_title(tr!("node.audio_file.dialog_title"));
+                let Some(path) = dlg.pick_file() else { return; };
+                path_sig.set(Some(path.clone()));
+                error_sig.set(None);
+                buffer_sig.set(None);
+                spawn_load(path, buffer_sig, error_sig);
+            }
+            #[cfg(target_os = "android")]
+            let _ = (path_sig, error_sig, buffer_sig);
         })
         .class("audio-node-open-btn");
 

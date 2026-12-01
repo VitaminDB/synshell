@@ -31,15 +31,20 @@ pub fn node_file_picker_placeholder(
     let pick_btn = ToolButton::new(MI_FOLDER_OPEN)
         .tooltip(title.clone())
         .on_click(move || {
-            let mut dlg = rfd::FileDialog::new().set_title(&title);
-            for (label, exts) in filters {
-                let name = syngui::i18n::try_tr(label).unwrap_or_else(|| label.to_string());
-                dlg = dlg.add_filter(&name, exts);
+            #[cfg(not(target_os = "android"))]
+            {
+                let mut dlg = rfd::FileDialog::new().set_title(&title);
+                for (label, exts) in filters {
+                    let name = syngui::i18n::try_tr(label).unwrap_or_else(|| label.to_string());
+                    dlg = dlg.add_filter(&name, exts);
+                }
+                if let Some(p) = dlg.pick_file() {
+                    on_pick(&p);
+                    sig.set(Some(p));
+                }
             }
-            if let Some(p) = dlg.pick_file() {
-                on_pick(&p);
-                sig.set(Some(p));
-            }
+            #[cfg(target_os = "android")]
+            let _ = (&title, filters, &on_pick, sig);
         })
         .class("node-file-picker-btn");
 

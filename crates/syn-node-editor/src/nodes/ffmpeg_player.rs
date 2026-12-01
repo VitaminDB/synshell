@@ -174,22 +174,27 @@ pub fn body(node: &NodeInstance) -> Box<dyn Widget> {
     let path_picker = ToolButton::new(MI_FOLDER_OPEN)
         .tooltip(tr!("node.ffmpeg_player.tooltip.pick_video"))
         .on_click(move || {
-            let path = rfd::FileDialog::new()
-                .add_filter(
-                    tr!("node.ffmpeg_player.filter.video"),
-                    &["mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "wmv"],
-                )
-                .pick_file();
-            if let Some(p) = path {
-                close_player(&h_pick);
-                h_pick.current_path.set(Some(p));
-                h_pick.load_error.set(None);
-                h_pick.is_playing.set(false);
-                h_pick.is_paused.set(false);
-                h_pick.progress.set(0.0);
-                h_pick.position.set(0.0);
-                h_pick.duration.set(0.0);
+            #[cfg(not(target_os = "android"))]
+            {
+                let path = rfd::FileDialog::new()
+                    .add_filter(
+                        tr!("node.ffmpeg_player.filter.video"),
+                        &["mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "wmv"],
+                    )
+                    .pick_file();
+                if let Some(p) = path {
+                    close_player(&h_pick);
+                    h_pick.current_path.set(Some(p));
+                    h_pick.load_error.set(None);
+                    h_pick.is_playing.set(false);
+                    h_pick.is_paused.set(false);
+                    h_pick.progress.set(0.0);
+                    h_pick.position.set(0.0);
+                    h_pick.duration.set(0.0);
+                }
             }
+            #[cfg(target_os = "android")]
+            let _ = &h_pick;
         })
         .class("audio-node-open-btn");
 

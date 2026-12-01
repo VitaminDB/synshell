@@ -282,28 +282,32 @@ pub fn body(node: &NodeInstance) -> Box<dyn Widget> {
     )
 }
 
-/// Системный save-dialog (rfd) с фильтром на WAV. `current` — текущий путь
-/// из TextField, используется как стартовая директория и имя по умолчанию.
-/// Возвращает выбранный путь как строку или None если пользователь отменил.
 fn pick_save_path(current: &str) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().add_filter("WAV", &["wav"]);
-    let cur_path = std::path::PathBuf::from(current);
-    if let Some(parent) = cur_path.parent() {
-        if parent.is_dir() {
-            dlg = dlg.set_directory(parent);
+    #[cfg(target_os = "android")]
+    {
+        let _ = current;
+        return None;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut dlg = rfd::FileDialog::new().add_filter("WAV", &["wav"]);
+        let cur_path = std::path::PathBuf::from(current);
+        if let Some(parent) = cur_path.parent() {
+            if parent.is_dir() {
+                dlg = dlg.set_directory(parent);
+            }
         }
-    }
-    if let Some(name) = cur_path.file_name().and_then(|s| s.to_str()) {
-        if !name.is_empty() {
-            dlg = dlg.set_file_name(name);
+        if let Some(name) = cur_path.file_name().and_then(|s| s.to_str()) {
+            if !name.is_empty() {
+                dlg = dlg.set_file_name(name);
+            }
         }
+        let mut path = dlg.save_file()?;
+        if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("wav")) != Some(true) {
+            path.set_extension("wav");
+        }
+        Some(path.to_string_lossy().to_string())
     }
-    let mut path = dlg.save_file()?;
-    // Гарантируем .wav расширение, чтобы writer не словил mismatch.
-    if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("wav")) != Some(true) {
-        path.set_extension("wav");
-    }
-    Some(path.to_string_lossy().to_string())
 }
 
 fn error_widget(msg: impl Into<String>) -> Box<dyn Widget> {

@@ -562,9 +562,12 @@ fn file_control(sig: RwSignal<String>) -> Box<dyn Widget> {
     let pick = ToolButton::new(MI_FOLDER_OPEN)
         .tooltip(tr!("nodes.flow.pick_file"))
         .on_click(move || {
+            #[cfg(not(target_os = "android"))]
             if let Some(p) = rfd::FileDialog::new().pick_file() {
                 sig.set(p.display().to_string());
             }
+            #[cfg(target_os = "android")]
+            let _ = sig;
         })
         .class("node-file-picker-btn");
     Box::new(Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center).children(vec![Box::new(field) as Box<dyn Widget>, Box::new(pick)]))
