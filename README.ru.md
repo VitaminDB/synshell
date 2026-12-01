@@ -4,6 +4,8 @@
 
 [![Лицензия: GPL-3.0 или коммерческая](https://img.shields.io/badge/licence-GPL--3.0%20%7C%20commercial-blue)](#лицензия)
 [![Платформа: Linux (Wayland)](https://img.shields.io/badge/platform-Linux%20(Wayland)-informational)](#сборка-и-запуск)
+[![Поддержать через Stripe](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Stripe-635BFF?logo=stripe&logoColor=white)](https://buy.stripe.com/fZu6oJaecban4FKcvT33W00)
+[![Поддержать через PayPal](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/vitamindbnfkz)
 
 Окружение рабочего стола для Wayland на Rust. Устроено оно так же, как KDE Plasma: композитор
 (роль KWin), отдельный процесс оболочки с панелями, доком, меню запуска и уведомлениями (роль
