@@ -102,6 +102,15 @@ fn view_with(ctx: NodeEditorCtx, overlays: Vec<Box<dyn Widget>>, zoom_toolbar: b
     layers.push(Box::new(style_dialog::view(ctx)));
     // слои на всю площадь холста: полоса выделения прижимается к низу
     let frame_inner = Stack::new().fit(StackFit::Expand).children(layers);
+    // отложенное «Вписать» (`request_fit`): ждёт размер холста и замеры карточек
+    syngui::signal::create_effect(move || {
+        let _ = ctx.view_size.get();
+        let _ = ctx.fit_pending.get();
+        for n in ctx.nodes.get().iter() {
+            let _ = n.bounds.get();
+        }
+        ctx.try_pending_fit();
+    });
 
     DecoratedBox::new().child(EventHook::new().on_resize(move |s| {
         canvas_size.set(s);

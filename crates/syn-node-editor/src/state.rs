@@ -32,6 +32,8 @@ pub struct NodeEditorCtx {
     pub picked: RwSignal<Vec<NodeId>>,
     /// Размер видимой области холста (для «Вписать»).
     pub view_size: RwSignal<syngui::core::Size>,
+    /// «Вписать», как только холст и карточки измерены ([`Self::request_fit`]).
+    pub fit_pending: RwSignal<bool>,
     /// Provisional wire — drag-from-output.
     pub pending: RwSignal<Option<PendingWire>>,
     /// Открыто ли контекстное меню фона.
@@ -74,6 +76,7 @@ impl NodeEditorCtx {
             selected: use_signal(None::<NodeId>),
             picked: use_signal(Vec::<NodeId>::new()),
             view_size: use_signal(syngui::core::Size::zero()),
+            fit_pending: use_signal(false),
             pending: use_signal(None::<PendingWire>),
             menu_open: use_signal(false),
             menu_world_pos: use_signal(Point::zero()),
@@ -443,6 +446,32 @@ impl NodeEditorCtx {
     /// Сбросить зум/пан.
     /// «Вписать»: масштаб и сдвиг, при которых все видимые ноды целиком на холсте
     /// (не крупнее 100 %); холст ещё не измерен или нод нет — исходный вид.
+    /// Вписать граф, когда холст получит размер и карточки будут измерены
+    /// (сразу после открытия графа размеров ещё нет).
+    pub fn request_fit(&self) {
+        self.fit_pending.set(true);
+        self.try_pending_fit();
+    }
+
+    /// Отложенное «Вписать»: выполняется, когда всё измерено.
+    pub fn try_pending_fit(&self) {
+        if !self.fit_pending.get_untracked() {
+            return;
+        }
+        let size = self.view_size.get_untracked();
+        let nodes = self.nodes.get_untracked();
+        let measured = nodes.iter().filter(|n| n.bounds.get_untracked().size.width > 0.0).count();
+        if size.width < 50.0 || size.height < 50.0 || (measured == 0 && !nodes.is_empty()) {
+            return;
+        }
+        // пока не все карточки измерены — вписываем по оценке и ждём
+        // замеров (эффект холста вызовет снова), потом вписываем точно
+        if measured == nodes.len() {
+            self.fit_pending.set(false);
+        }
+        self.reset_view();
+    }
+
     pub fn reset_view(&self) {
         let size = self.view_size.get_untracked();
         let nodes = self.nodes.get_untracked();
@@ -451,7 +480,8 @@ impl NodeEditorCtx {
         for n in nodes.iter().filter(|n| !own.contains_key(&n.id)) {
             let p = n.pos.get_untracked();
             let b = n.bounds.get_untracked().size;
-            let (w, h) = (b.width.max(160.0), b.height.max(60.0));
+            // ещё не измеренная карточка — примерным размером, а не 160×60
+            let (w, h) = if b.width > 0.0 { (b.width.max(160.0), b.height.max(60.0)) } else { (240.0, 160.0) };
             x0 = x0.min(p.x);
             y0 = y0.min(p.y);
             x1 = x1.max(p.x + w);
@@ -465,18 +495,38 @@ impl NodeEditorCtx {
         const MARGIN: f32 = 32.0;
         let (bw, bh) = (x1 - x0, y1 - y0);
         let z = ((size.width - 2.0 * MARGIN) / bw).min((size.height - 2.0 * MARGIN) / bh).clamp(0.25, 1.0);
-        // Холст масштабируется вместе со своим началом O (точка окна):
-        // экран = (O + мир) × масштаб + сдвиг, на холсте = экран − O.
-        // O — по любой измеренной ноде: её рамка в окне минус положение на холсте.
-        let o = nodes.iter().find(|n| n.bounds.get_untracked().size.width > 0.0).map(|n| {
-            let (b, p) = (n.bounds.get_untracked().origin, n.pos.get_untracked());
-            Point::new(b.x - p.x, b.y - p.y)
-        }).unwrap_or(Point::zero());
-        let pan = Point::new(
-            ((size.width - bw * z) / 2.0 - o.x * (z - 1.0)) / z - x0,
-            ((size.height - bh * z) / 2.0 - o.y * (z - 1.0)) / z - y0,
-        );
+        let pan = fit_pan(size, (x0, y0), (bw, bh), z);
         self.zoom.set(z);
         self.pan.set(pan);
+    }
+}
+
+/// Сдвиг панорамы, при котором рамка графа `(x0, y0, bw × bh)` при масштабе
+/// `z` стоит по центру холста размером `size`. PanZoomViewport рисует
+/// детей так: экран = начало холста + мир × масштаб + сдвиг (сдвиг — в
+/// пикселях экрана).
+fn fit_pan(size: syngui::core::Size, (x0, y0): (f32, f32), (bw, bh): (f32, f32), z: f32) -> Point {
+    Point::new((size.width - bw * z) / 2.0 - x0 * z, (size.height - bh * z) / 2.0 - y0 * z)
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    /// Экран = O + мир × z + сдвиг: после вписывания рамка графа стоит
+    /// по центру холста при любом масштабе и начале холста в окне.
+    #[test]
+    fn fit_pan_centers_graph() {
+        let o = Point::new(323.0, 168.0);
+        let size = syngui::core::Size::new(848.0, 424.0);
+        for &(x0, y0, bw, bh, z) in &[(0.0, 0.0, 1430.0, 500.0, 0.548), (-50.0, 20.0, 600.0, 300.0, 1.0), (100.0, 100.0, 3000.0, 2000.0, 0.25)] {
+            let pan = fit_pan(size, (x0, y0), (bw, bh), z);
+            let left = o.x + x0 * z + pan.x;
+            let right = o.x + (x0 + bw) * z + pan.x;
+            let top = o.y + y0 * z + pan.y;
+            let bottom = o.y + (y0 + bh) * z + pan.y;
+            assert!(((left - o.x) - (o.x + size.width - right)).abs() < 0.01, "по центру по x");
+            assert!(((top - o.y) - (o.y + size.height - bottom)).abs() < 0.01, "по центру по y");
+        }
     }
 }
