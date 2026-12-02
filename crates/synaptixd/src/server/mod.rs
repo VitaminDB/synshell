@@ -601,9 +601,22 @@ impl Conn {
                 if let Some(v) = temperature {
                     call.set("temperature", Some(v.into()));
                 }
-                // Параметры запроса, а не настройки модели: схема их не знает.
-                let request_only: Vec<(&str, crate::ParamValue)> =
-                    ["session", "stop", "max_image_tokens", "json_schema", "priority", "prefix_messages", "project_messages", "park"].into_iter().filter_map(|k| call.get(k).cloned().map(|v| (k, v))).collect();
+                let request_only: Vec<(&str, crate::ParamValue)> = [
+                    "session",
+                    "stop",
+                    "max_image_tokens",
+                    "video_fps",
+                    "video_max_frames",
+                    "video_max_tokens",
+                    "json_schema",
+                    "priority",
+                    "prefix_messages",
+                    "project_messages",
+                    "park",
+                ]
+                .into_iter()
+                .filter_map(|k| call.get(k).cloned().map(|v| (k, v)))
+                .collect();
                 let mut params = mgr.params(&model, &call);
                 for (k, v) in request_only {
                     params.set(k, Some(v));

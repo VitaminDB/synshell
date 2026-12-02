@@ -8,7 +8,7 @@ use crate::server::devices;
 
 const SESSION_STEP: usize = 16384;
 /// Сколько токенов эмбеддингов медиа держать в видеопамяти между запросами.
-const MEDIA_BUDGET: usize = 24_576;
+const MEDIA_BUDGET: usize = 131_072;
 /// Кадров видео, когда модель видео не принимает (идут картинками).
 const VIDEO_FRAMES: usize = 6;
 
@@ -2540,12 +2540,24 @@ fn encode_media(
 ) -> Vec<Vec<MediaPart>> {
     use crate::MediaKind;
     let llm = &b.llm;
-    // 0 — без предела; не задано — 1024.
     let max_tokens = match params.u32("max_image_tokens") {
         Some(0) => None,
         Some(v) => Some(v as usize),
         None => Some(1024),
     };
+    let video_opts = synaptix::facade::llm::VideoEncodeOptions {
+        target_fps: params.f32("video_fps").filter(|v| *v > 0.0),
+        max_frames: params.u32("video_max_frames").filter(|v| *v > 0).map(|v| v as usize),
+        max_total_tokens: params.u32("video_max_tokens").filter(|v| *v > 0).map(|v| v as usize),
+        with_audio: true,
+    };
+    let img_tag = format!("image:{}", max_tokens.unwrap_or(0));
+    let vid_tag = format!(
+        "video:{:.2}:{}:{}",
+        video_opts.target_fps.unwrap_or(0.0),
+        video_opts.max_frames.unwrap_or(0),
+        video_opts.max_total_tokens.unwrap_or(0)
+    );
     let mut tower: Option<Result<(), String>> = None;
     let mut ensure = |tower: &mut Option<Result<(), String>>| -> Result<(), String> {
         tower
@@ -2601,7 +2613,7 @@ fn encode_media(
                     }
                 }
                 MediaKind::Image => {
-                    let key = media_key(path, "image");
+                    let key = media_key(path, &img_tag);
                     match embed(key, cache, &mut tower, &|| llm.encode_image(path, max_tokens).map_err(|e| e.to_string())) {
                         Ok(k) => {
                             used.push(k.clone());
@@ -2611,14 +2623,13 @@ fn encode_media(
                     }
                 }
                 MediaKind::Video => {
-                    let key = media_key(path, "video");
-                    match embed(key, cache, &mut tower, &|| llm.encode_video(path).map_err(|e| e.to_string())) {
+                    let key = media_key(path, &vid_tag);
+                    match embed(key, cache, &mut tower, &|| llm.encode_video_with(path, video_opts).map_err(|e| e.to_string())) {
                         Ok(k) => {
                             used.push(k.clone());
                             parts.push(MediaPart::Embed(k));
                         }
-                        // Модель не принимает видео (Gemma-4) — кадрами-картинками с таймкодами.
-                        Err(video_err) => match video_frames(path, VIDEO_FRAMES) {
+                        Err(video_err) => match video_frames(path, video_opts.max_frames.unwrap_or(VIDEO_FRAMES).clamp(1, 32)) {
                             Ok(frames) => {
                                 parts.push(MediaPart::Text(format!("[видео «{name}»: {} кадров по всей длительности]", frames.len())));
                                 for (t, png) in frames {
