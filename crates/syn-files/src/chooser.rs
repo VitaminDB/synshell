@@ -1,12 +1,3 @@
-//! Режим выбора файлов — окно портала `org.freedesktop.impl.portal.FileChooser` оболочки
-//! (syn_system::portal_files): `synfiles --choose '<JSON запроса>'`.
-//!
-//! Запрос: `{"mode":"open"|"save"|"save_files","title","accept_label","multiple","directory",
-//! "filters":[{"name","patterns":[[0,"*.jpg"],[1,"image/*"]]}],"current_filter","current_name",
-//! "current_folder","files":[имена]}` (0 — маска имени, 1 — тип MIME, как у портала).
-//! Ответ — одна строка JSON в stdout: `{"response":0,"uris":[…],"current_filter":N}`; отмена —
-//! `{"response":1}`. Окно закрывается сразу после ответа.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -31,7 +22,6 @@ pub enum Mode {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Filter {
     pub name: String,
-    /// (0 — маска имени, 1 — тип MIME)
     pub patterns: Vec<(u32, String)>,
 }
 
@@ -56,7 +46,6 @@ thread_local! {
     static SIG: std::cell::Cell<Option<(RwSignal<usize>, RwSignal<String>, RwSignal<bool>)>> = const { std::cell::Cell::new(None) };
 }
 
-/// Разобрать запрос из аргумента `--choose`.
 pub fn init(json: &str) -> std::result::Result<(), String> {
     let r: Request = serde_json::from_str(json).map_err(|e| t!("запрос выбора файлов: {e}", e = e))?;
     let _ = REQ.set(r);
@@ -67,7 +56,6 @@ pub fn active() -> Option<&'static Request> {
     REQ.get()
 }
 
-/// Сигналы окна выбора: текущий фильтр, имя файла (сохранение), «заменить существующий?».
 fn sig() -> (RwSignal<usize>, RwSignal<String>, RwSignal<bool>) {
     SIG.with(|s| {
         if let Some(v) = s.get() {
@@ -80,7 +68,6 @@ fn sig() -> (RwSignal<usize>, RwSignal<String>, RwSignal<bool>) {
     })
 }
 
-/// Заголовок окна.
 pub fn title() -> String {
     let Some(r) = active() else { return String::new() };
     if !r.title.is_empty() {
@@ -94,7 +81,6 @@ pub fn title() -> String {
     }
 }
 
-/// Папка, с которой открывается окно.
 pub fn start_dir() -> Option<PathBuf> {
     let r = active()?;
     let d = PathBuf::from(&r.current_folder);
@@ -104,30 +90,139 @@ pub fn start_dir() -> Option<PathBuf> {
     Some(synshell_common::paths::user_dir("DOCUMENTS").filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))))
 }
 
-fn glob_match(pat: &str, name: &str) -> bool {
-    // * и ? без учёта регистра
-    fn m(p: &[char], n: &[char]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some('*'), _) => m(&p[1..], n) || (!n.is_empty() && m(p, &n[1..])),
-            (Some('?'), Some(_)) => m(&p[1..], &n[1..]),
-            (Some(a), Some(b)) => a == b && m(&p[1..], &n[1..]),
-            _ => false,
+fn match_char_class(p: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
+    let mut i = start + 1;
+    if i >= p.len() {
+        return None;
+    }
+    let negate = matches!(p[i], '!' | '^');
+    if negate {
+        i += 1;
+    }
+    let first = i;
+    let mut matched = false;
+    while i < p.len() {
+        if p[i] == ']' && i > first {
+            return Some((if negate { !matched } else { matched }, i + 1));
+        }
+        let c = if p[i] == '\\' && i + 1 < p.len() {
+            i += 1;
+            p[i]
+        } else {
+            p[i]
+        };
+        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
+            let mut end_idx = i + 2;
+            let end_ch = if p[end_idx] == '\\' && end_idx + 1 < p.len() {
+                end_idx += 1;
+                p[end_idx]
+            } else {
+                p[end_idx]
+            };
+            if c <= ch && ch <= end_ch {
+                matched = true;
+            }
+            i = end_idx + 1;
+        } else {
+            if c == ch {
+                matched = true;
+            }
+            i += 1;
         }
     }
+    None
+}
+
+fn glob_match(pat: &str, name: &str) -> bool {
     let p: Vec<char> = pat.to_lowercase().chars().collect();
     let n: Vec<char> = name.to_lowercase().chars().collect();
-    m(&p, &n)
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ni = 0usize;
+
+    while ni < n.len() {
+        if pi < p.len() {
+            match p[pi] {
+                '*' => {
+                    star_pi = Some(pi);
+                    star_ni = ni;
+                    pi += 1;
+                    continue;
+                }
+                '?' => {
+                    pi += 1;
+                    ni += 1;
+                    continue;
+                }
+                '[' => {
+                    if let Some((ok, next_pi)) = match_char_class(&p, pi, n[ni]) {
+                        if ok {
+                            pi = next_pi;
+                            ni += 1;
+                            continue;
+                        }
+                    } else if n[ni] == '[' {
+                        pi += 1;
+                        ni += 1;
+                        continue;
+                    }
+                }
+                '\\' => {
+                    let lit = if pi + 1 < p.len() {
+                        pi + 1
+                    } else {
+                        pi
+                    };
+                    if p[lit] == n[ni] {
+                        pi = lit + 1;
+                        ni += 1;
+                        continue;
+                    }
+                }
+                c if c == n[ni] => {
+                    pi += 1;
+                    ni += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(sp) = star_pi {
+            star_ni += 1;
+            ni = star_ni;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn mime_match(pat: &str, mime: &str) -> bool {
-    match pat.strip_suffix("/*") {
-        Some(major) => mime.split('/').next() == Some(major),
-        None => pat == mime,
+    let pat = pat.trim();
+    if pat.is_empty() || pat == "*" || pat == "*/*" {
+        return true;
     }
+    if let Some(major) = pat.strip_suffix("/*") {
+        if mime.split('/').next().is_some_and(|m| m.eq_ignore_ascii_case(major)) {
+            return true;
+        }
+        return synshell_common::mime::ancestry(mime)
+            .iter()
+            .any(|a| a.split('/').next().is_some_and(|m| m.eq_ignore_ascii_case(major)));
+    }
+    if pat.eq_ignore_ascii_case(mime) {
+        return true;
+    }
+    let pat_lower = pat.to_ascii_lowercase();
+    let canonical = synshell_common::mime::ancestry(&pat_lower);
+    let target = canonical.first().map(String::as_str).unwrap_or(&pat_lower);
+    synshell_common::mime::is_a(mime, target)
 }
 
-/// Показывать ли запись в окне выбора (папки — всегда; в выборе папки — только они).
 pub fn visible(e: &Entry) -> bool {
     let Some(r) = active() else { return true };
     if e.is_dir {
@@ -136,7 +231,11 @@ pub fn visible(e: &Entry) -> bool {
     if r.directory {
         return false;
     }
-    let Some(f) = SIG.with(|s| s.get()).map(|s| s.0.get_untracked()).and_then(|i| r.filters.get(i)) else { return true };
+    let idx = SIG.with(|s| s.get()).map(|s| s.0.get_untracked()).unwrap_or_else(|| r.current_filter.unwrap_or(0));
+    let Some(f) = r.filters.get(idx) else { return true };
+    if f.patterns.is_empty() {
+        return true;
+    }
     f.patterns.iter().any(|(k, p)| if *k == 1 { mime_match(p, &e.mime) } else { glob_match(p, &e.name) })
 }
 
@@ -172,8 +271,6 @@ fn current_dir(p: Pane) -> Option<PathBuf> {
     p.loc.get_untracked().dir().map(Path::to_path_buf)
 }
 
-/// Касание файла: открыть — выбрать его (один) или отметить (несколько); сохранить — взять его имя.
-/// true — обработано здесь.
 pub fn activate(p: Pane, e: &Entry) -> bool {
     let Some(r) = active() else { return false };
     if e.is_dir {
@@ -182,7 +279,6 @@ pub fn activate(p: Pane, e: &Entry) -> bool {
     match r.mode {
         Mode::Open if !r.multiple => finish(&[e.path.clone()]),
         Mode::Open => {
-            // несколько файлов: касание отмечает или снимает отметку
             let Some(i) = p.entries.with_untracked(|v| v.iter().position(|x| x.path == e.path)) else { return true };
             let mut sel = p.sel.get_untracked();
             if !sel.selected.remove(&i) {
@@ -200,7 +296,6 @@ pub fn activate(p: Pane, e: &Entry) -> bool {
     }
 }
 
-/// Главная кнопка.
 fn accept(p: Pane) {
     let Some(r) = active() else { return };
     let (_, name, confirm) = sig();
@@ -210,7 +305,6 @@ fn accept(p: Pane) {
     };
     match r.mode {
         Mode::Open if r.directory => {
-            // выделенная папка или текущая
             let sel: Vec<PathBuf> = state::selected_entries(p).into_iter().filter(|e| e.is_dir).map(|e| e.path).collect();
             if sel.is_empty() {
                 finish(&[dir])
@@ -224,7 +318,6 @@ fn accept(p: Pane) {
             let sel = state::selected_entries(p);
             let files: Vec<PathBuf> = sel.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
             if files.is_empty() {
-                // выделена только папка — войти в неё
                 if let Some(d) = sel.iter().find(|e| e.is_dir) {
                     state::navigate(p, crate::loc::Location::Dir(d.path.clone()), true);
                 } else {
@@ -278,13 +371,11 @@ fn accept_label(r: &Request) -> String {
     }
 }
 
-/// Нижняя панель окна выбора: фильтр типов, имя файла (сохранение), «Отмена» и главная кнопка.
 pub fn bar() -> W {
     let Some(r) = active() else { return boxed(Column::new()) };
     let fresh = SIG.with(|s| s.get()).is_none();
     let (filter, name, confirm) = sig();
     if fresh && !r.filters.is_empty() {
-        // список уже мог загрузиться без фильтра
         run_on_main_thread(state::refilter_all);
     }
     let filters = Reactive::new(move || -> Vec<W> {
@@ -377,8 +468,20 @@ mod tests {
         assert!(glob_match("*.JPG", "photo.jpg"));
         assert!(glob_match("img_??.png", "IMG_01.png"));
         assert!(!glob_match("*.png", "a.jpg"));
+        assert!(glob_match("*.[pP][nN][gG]", "elle_визитка_для_2gis.png"));
+        assert!(glob_match("*.[pP][nN][gG]", "PHOTO.PNG"));
+        assert!(!glob_match("*.[pP][nN][gG]", "photo.jpg"));
+        assert!(glob_match("*.[hH][eE][iI][cC]", "20261109_093718.heic"));
+        assert!(glob_match("file_[0-9].txt", "file_7.txt"));
+        assert!(!glob_match("file_[0-9].txt", "file_a.txt"));
+        assert!(glob_match("file_[!0-9].txt", "file_a.txt"));
+        assert!(!glob_match("file_[!0-9].txt", "file_7.txt"));
+        assert!(glob_match("a\\[1\\].txt", "a[1].txt"));
         assert!(mime_match("image/*", "image/jpeg"));
         assert!(!mime_match("image/*", "video/mp4"));
+        assert!(mime_match("*/*", "application/pdf"));
+        assert!(mime_match("*", "image/png"));
+        assert!(mime_match("text/plain", "text/rust"));
     }
 
     #[test]

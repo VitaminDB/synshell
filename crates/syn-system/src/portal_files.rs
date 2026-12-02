@@ -1,10 +1,3 @@
-//! Бэкенд портала выбора файлов `org.freedesktop.impl.portal.FileChooser` (OpenFile, SaveFile,
-//! SaveFiles) — на том же имени шины, что и бэкенд доступа ([`crate::portal_access`]).
-//!
-//! Окно выбора — Проводник в режиме выбора: `synfiles --choose '<JSON запроса>'` (раскладка
-//! телефона или компьютера — по ширине окна). Он печатает ответ одной строкой JSON и закрывается;
-//! программа закрыла запрос (`Request.Close`) — окно убивается, ответ «отменено».
-
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -17,7 +10,6 @@ const RESPONSE_OK: u32 = 0;
 const RESPONSE_CANCELLED: u32 = 1;
 const RESPONSE_OTHER: u32 = 2;
 
-/// Программа окна выбора (`SYNSHELL_FILE_CHOOSER` — подменить).
 fn chooser_cmd() -> String {
     std::env::var("SYNSHELL_FILE_CHOOSER").unwrap_or_else(|_| "synfiles".into())
 }
@@ -32,7 +24,6 @@ struct Request {
 impl Request {
     fn close(&self) {
         if let Some(pid) = *self.pid.lock().unwrap() {
-            // SAFETY: сигнал своему дочернему процессу
             unsafe {
                 libc::kill(pid as i32, libc::SIGTERM);
             }
@@ -48,7 +39,6 @@ fn str_opt(o: &HashMap<String, OwnedValue>, k: &str) -> String {
     o.get(k).and_then(|v| v.try_clone().ok()).and_then(|v| String::try_from(v).ok()).unwrap_or_default()
 }
 
-/// Путь в `ay` (байты с нулём на конце).
 fn bytes_opt(o: &HashMap<String, OwnedValue>, k: &str) -> String {
     let Some(v) = o.get(k).and_then(|v| v.try_clone().ok()) else { return String::new() };
     let b: Vec<u8> = Vec::<u8>::try_from(v).unwrap_or_default();
@@ -56,7 +46,6 @@ fn bytes_opt(o: &HashMap<String, OwnedValue>, k: &str) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
-/// Фильтр портала `(sa(us))` → JSON `{"name","patterns":[[kind,pat]]}`.
 fn filter_json(v: &ZValue) -> Option<Value> {
     let ZValue::Structure(s) = v else { return None };
     let f = s.fields();
@@ -77,22 +66,23 @@ fn filter_json(v: &ZValue) -> Option<Value> {
     Some(json!({"name": name, "patterns": pats}))
 }
 
-fn filters(o: &HashMap<String, OwnedValue>) -> (Vec<Value>, Option<usize>) {
+fn filters(o: &HashMap<String, OwnedValue>) -> (Vec<Value>, Option<usize>, bool) {
     let mut list = Vec::new();
     if let Some(v) = o.get("filters") {
         if let ZValue::Array(arr) = &**v {
             list.extend(arr.iter().filter_map(filter_json));
         }
     }
-    // текущий фильтр — по совпадению с одним из списка (или добавить в начало)
+    let mut inserted_cur = false;
     let cur = o.get("current_filter").and_then(|v| filter_json(v)).map(|c| match list.iter().position(|f| *f == c) {
         Some(i) => i,
         None => {
             list.insert(0, c);
+            inserted_cur = true;
             0
         }
     });
-    (list, cur)
+    (list, cur, inserted_cur)
 }
 
 fn files_opt(o: &HashMap<String, OwnedValue>) -> Vec<String> {
@@ -104,7 +94,6 @@ fn files_opt(o: &HashMap<String, OwnedValue>) -> Vec<String> {
                 let bytes: Vec<u8> = b.iter().filter_map(|x| if let ZValue::U8(c) = x { Some(*c) } else { None }).collect();
                 let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
                 let p = String::from_utf8_lossy(&bytes[..end]).into_owned();
-                // портал даёт полные пути — нужны имена
                 Some(std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p))
             }
             _ => None,
@@ -122,7 +111,7 @@ impl FileChooser {
         title: String,
         o: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let (flist, fcur) = filters(&o);
+        let (flist, fcur, inserted_cur) = filters(&o);
         let mut folder = bytes_opt(&o, "current_folder");
         let file = bytes_opt(&o, "current_file");
         let mut name = str_opt(&o, "current_name");
@@ -175,7 +164,6 @@ impl FileChooser {
                 return (RESPONSE_OTHER, HashMap::new());
             }
         };
-        // ответ — последняя строка JSON
         let Some(v) = text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) else {
             return (RESPONSE_CANCELLED, HashMap::new());
         };
@@ -189,11 +177,18 @@ impl FileChooser {
         if let Ok(u) = OwnedValue::try_from(ZValue::from(uris)) {
             res.insert("uris".to_string(), u);
         }
-        // выбранный фильтр — обратно, как его прислали
-        if let (Some(i), Some(f)) = (v["current_filter"].as_u64(), o.get("filters")) {
-            if let ZValue::Array(arr) = &**f {
-                if let Some(Ok(ov)) = arr.iter().nth(i as usize).map(|x| x.try_to_owned()) {
+        if let Some(i) = v["current_filter"].as_u64() {
+            let idx = i as usize;
+            if inserted_cur && idx == 0 {
+                if let Some(Ok(ov)) = o.get("current_filter").map(|x| x.try_clone()) {
                     res.insert("current_filter".to_string(), ov);
+                }
+            } else if let Some(f) = o.get("filters") {
+                if let ZValue::Array(arr) = &**f {
+                    let orig = if inserted_cur { idx - 1 } else { idx };
+                    if let Some(Ok(ov)) = arr.iter().nth(orig).map(|x| x.try_to_owned()) {
+                        res.insert("current_filter".to_string(), ov);
+                    }
                 }
             }
         }
@@ -243,16 +238,11 @@ impl FileChooser {
     }
 }
 
-// --- клиент: выбрать файл или папку через портал (любая программа synshell) ---------------------------------
-
-/// Фильтр окна выбора: подпись и маски имени (`*.png`) или типы (`image/*` — с «/»).
 pub struct PickFilter<'a> {
     pub name: &'a str,
     pub patterns: &'a [&'a str],
 }
 
-/// Блокирующий: окно выбора системного портала (`org.freedesktop.portal.FileChooser.OpenFile`), ответ —
-/// сигнал `Response` запроса. `directory` — папка. `Ok(None)` — отменили; ошибка — портала нет.
 pub fn pick(title: &str, directory: bool, start: &std::path::Path, filters: &[PickFilter]) -> Result<Option<std::path::PathBuf>, String> {
     use zbus::zvariant::Value as V;
     let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
@@ -260,7 +250,6 @@ pub fn pick(title: &str, directory: bool, start: &std::path::Path, filters: &[Pi
     let token = format!("synshell{}_{nanos}", std::process::id());
     let sender = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
     let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-    // подписка — до вызова: ответ может прийти раньше, чем вернётся путь запроса
     let req = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", path.as_str(), "org.freedesktop.portal.Request")
         .map_err(|e| e.to_string())?;
     let mut responses = req.receive_signal("Response").map_err(|e| e.to_string())?;
@@ -292,7 +281,6 @@ pub fn pick(title: &str, directory: bool, start: &std::path::Path, filters: &[Pi
     Ok(uris.first().and_then(|u| uri_path(u)))
 }
 
-/// `file:///…%D0%98…` → путь.
 pub fn uri_path(u: &str) -> Option<std::path::PathBuf> {
     let b = u.strip_prefix("file://")?.as_bytes();
     let mut out = Vec::with_capacity(b.len());
