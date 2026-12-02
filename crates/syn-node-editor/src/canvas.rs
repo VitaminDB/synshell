@@ -36,6 +36,7 @@ pub fn view_bare(ctx: NodeEditorCtx, overlays: Vec<Box<dyn Widget>>) -> impl Wid
 fn view_with(ctx: NodeEditorCtx, overlays: Vec<Box<dyn Widget>>, zoom_toolbar: bool) -> impl Widget {
     let menu_ctx = ctx;
     let filter_ctx = ctx;
+    let box_ctx = ctx;
     let viewport = PanZoomViewport::new()
         .pan(ctx.pan)
         .zoom(ctx.zoom)
@@ -43,6 +44,25 @@ fn view_with(ctx: NodeEditorCtx, overlays: Vec<Box<dyn Widget>>, zoom_toolbar: b
         .grid(true)
         .grid_step(40.0)
         .pan_button(MouseButton::Middle)
+        .on_box_select(move |world_rect, _done| {
+            let nodes = box_ctx.nodes.get_untracked();
+            let own = crate::group::owners(&nodes);
+            let mut hit = Vec::new();
+            for n in &nodes {
+                if own.contains_key(&n.id) {
+                    continue;
+                }
+                let pos = n.pos.get_untracked();
+                let b = n.bounds.get_untracked();
+                let w = if b.size.width > 1.0 { b.size.width } else { 180.0 };
+                let h = if b.size.height > 1.0 { b.size.height } else { 80.0 };
+                let nr = syngui::core::Rect::new(pos, syngui::core::Size::new(w, h));
+                if nr.intersects(&world_rect) {
+                    hit.push(n.id);
+                }
+            }
+            box_ctx.picked.set(hit);
+        })
         // LMB-pan не активируется в 10px-зоне вокруг любой ноды — иначе
         // случайный клик возле карточки начинает pan вместо drag-handle'а
         // или ловли port'а. `world` приходит в local-content-coord
