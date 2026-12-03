@@ -200,7 +200,7 @@ pub fn pinch(device: &str, s: &Screen, c: (f64, f64), d0: f64, d1: f64, ms: u64)
             ],
         );
     }
-    let at = |d: f64, side: f64| s.frac(c.0 + side * d / 2.0, c.1);
+    let at = |d: f64, side: f64| pinch_finger(s, c, d, side);
     let steps = (ms / 16).clamp(4, 120);
     let dt = Duration::from_millis(ms / steps);
     let ((ax, ay), (bx, by)) = (at(d0, -1.0), at(d0, 1.0));
@@ -212,6 +212,15 @@ pub fn pinch(device: &str, s: &Screen, c: (f64, f64), d0: f64, d1: f64, ms: u64)
         send(device, s, vec![InputEvent::TouchMotion { id: 0, x: ax, y: ay }, InputEvent::TouchMotion { id: 1, x: bx, y: by }, InputEvent::TouchFrame])?;
     }
     send(device, s, vec![InputEvent::TouchUp { id: 0 }, InputEvent::TouchUp { id: 1 }, InputEvent::TouchFrame])
+}
+
+/// Палец щипка (доли экрана): центр — пиксели снимка или доли, расстояние
+/// между пальцами — пиксели снимка, `side` = −1 / +1. Центр переводится в
+/// пиксели до сдвига: доля 0,6 плюс 30 px давала «30,6 px» — у края экрана.
+fn pinch_finger(s: &Screen, c: (f64, f64), d: f64, side: f64) -> (f64, f64) {
+    let (fx, fy) = s.frac(c.0, c.1);
+    let x = (fx * s.w + side * d / 2.0).clamp(0.0, s.w);
+    (x / s.w, fy)
 }
 
 /// Прокрутка колесом в точке (шаги; вниз — положительные).
@@ -235,5 +244,20 @@ pub fn action(device: &str, a: &str) -> Result<()> {
     match req(&Request::Wm { device: device.into(), wm: ipc::Request::Action { action } })? {
         Response::Wm { wm: ipc::Response::Error { message } } => bail!("{message}"),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinch_fingers_around_fractional_center() {
+        let s = Screen { output: "o".into(), w: 500.0, h: 1000.0, touch: true };
+        let (a, b) = (pinch_finger(&s, (0.6, 0.45), 100.0, -1.0), pinch_finger(&s, (0.6, 0.45), 100.0, 1.0));
+        assert_eq!(a, (0.5, 0.45));
+        assert_eq!(b, (0.7, 0.45));
+        // центр в пикселях — то же
+        assert_eq!(pinch_finger(&s, (300.0, 450.0), 100.0, 1.0), (0.7, 0.45));
     }
 }
