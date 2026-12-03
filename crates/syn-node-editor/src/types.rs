@@ -259,6 +259,7 @@ pub enum NodeKind {
     FlowFrame,
     FlowTrim,
     FlowStill,
+    FlowRefSheet,
     /// Нейрофильтры synaptix-vfx (служба, CUDA).
     FlowVfxUpscale,
     FlowVfxInterpolate,
@@ -374,6 +375,7 @@ impl NodeKind {
         NodeKind::FlowFrame,
         NodeKind::FlowTrim,
         NodeKind::FlowStill,
+        NodeKind::FlowRefSheet,
         NodeKind::FlowVfxUpscale,
         NodeKind::FlowVfxInterpolate,
         NodeKind::FlowSubflow,

@@ -113,6 +113,7 @@ fn node_color(kind: NodeKind) -> Color {
         | NodeKind::FlowFrame
         | NodeKind::FlowTrim
         | NodeKind::FlowStill
+        | NodeKind::FlowRefSheet
         | NodeKind::FlowVfxUpscale
         | NodeKind::FlowVfxInterpolate
         | NodeKind::FlowSubflow => Color::new(0.20, 0.72, 0.86, 1.0),

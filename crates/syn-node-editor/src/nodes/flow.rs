@@ -64,6 +64,7 @@ const KINDS: &[(NodeKind, &str, &str, &str)] = &[
     (NodeKind::FlowFrame, "frame", "Flow Frame", MI_IMAGE_ICON),
     (NodeKind::FlowTrim, "trim", "Flow Trim", MI_MOVIE),
     (NodeKind::FlowStill, "still", "Flow Still Video", MI_LANGUAGE),
+    (NodeKind::FlowRefSheet, "ref_sheet", "Reference Sheet", MI_LAYERS),
     (NodeKind::FlowVfxUpscale, "vfx_upscale", "Flow Upscale", MI_ZOOM_IN),
     (NodeKind::FlowVfxInterpolate, "vfx_interpolate", "Flow RIFE", MI_MOVIE),
     (NodeKind::FlowSubflow, "subflow", "Flow Subgraph", MI_LAYERS),
