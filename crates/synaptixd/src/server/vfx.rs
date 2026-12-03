@@ -133,21 +133,36 @@ pub fn upscale(cx: &mut Cx) -> R {
     let src = cx.need_file("video")?;
     let want: u32 = cx.num("scale").map(|v| v as u32).filter(|v| matches!(v, 2 | 4)).unwrap_or(2);
     let hint = cx.str("model").unwrap_or_default().to_ascii_lowercase();
-    // покадровые модели (nanovsr — видео с памятью кадров, здесь не берётся)
-    let path = find_model(|id, arch| arch != "rife" && arch != "nanovsr" && (hint.is_empty() || id.to_ascii_lowercase().contains(&hint) || arch.contains(&hint)), &format!("x{want}"))
-        .ok_or_else(|| format!("моделей увеличения{} нет в папке vfx библиотеки нейросетей", if hint.is_empty() { String::new() } else { format!(" «{hint}»") }))?;
-    let mut up = synaptix_vfx::open_upscaler(&path, 0).map_err(|e| format!("нейроувеличение: {e}"))?;
+    // nanovsr не берётся; офлайн-модели (Kandinsky 6 VSR — секунды на кадр) —
+    // только по явной подсказке `model`, по умолчанию — быстрые покадровые.
+    let path = find_model(
+        |id, arch| {
+            let named = !hint.is_empty() && (id.to_ascii_lowercase().contains(&hint) || arch.contains(&hint));
+            arch != "rife" && arch != "nanovsr" && (named || (hint.is_empty() && !synaptix_vfx::is_offline_arch(arch)))
+        },
+        &format!("x{want}"),
+    )
+    .ok_or_else(|| format!("моделей увеличения{} нет в папке vfx библиотеки нейросетей", if hint.is_empty() { String::new() } else { format!(" «{hint}»") }))?;
+    let mut up = synaptix_vfx::open_upscaler_scaled(&path, 0, want).map_err(|e| format!("нейроувеличение: {e}"))?;
     let k = up.scale();
-    let mut run = |rgba: &[u8], w: u32, h: u32| -> Result<(Vec<u8>, u32, u32), String> {
-        let mut out = None;
-        up.push(rgba, w, h, &mut |f| out = Some((f.rgba.to_vec(), f.width, f.height))).map_err(|e| format!("нейроувеличение: {e}"))?;
-        out.ok_or_else(|| "увеличение не отдало кадр".to_string())
+    // Модели с окном кадров отдают кадры с задержкой: за один push — 0..n кадров.
+    let mut run = |rgba: Option<(&[u8], u32, u32)>| -> Result<Vec<(Vec<u8>, u32, u32)>, String> {
+        let mut out = Vec::new();
+        let mut emit = |f: synaptix_vfx::Frame| out.push((f.rgba.to_vec(), f.width, f.height));
+        match rgba {
+            Some((px, w, h)) => up.push(px, w, h, &mut emit),
+            None => up.flush(&mut emit),
+        }
+        .map_err(|e| format!("нейроувеличение: {e}"))?;
+        Ok(out)
     };
     if is_image(&src) {
         let (w, h, _, _, _) = probe(&src)?;
         let mut dec = Decoder::open(&src, w, h)?;
         let fr = dec.next().ok_or_else(|| format!("{src}: не удалось прочитать картинку"))?;
-        let (px, ow, oh) = run(&fr, w, h)?;
+        let mut got = run(Some((&fr, w, h)))?;
+        got.extend(run(None)?);
+        let (px, ow, oh) = got.into_iter().next().ok_or("увеличение не отдало кадр")?;
         let path = cx.out_path("png");
         let mut a: Vec<String> = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"].iter().map(|s| s.to_string()).collect();
         a.extend([format!("{ow}x{oh}"), "-i".into(), "-".into()]);
@@ -171,17 +186,25 @@ pub fn upscale(cx: &mut Cx) -> R {
     let mut dec = Decoder::open(&src, w, h)?;
     let mut enc: Option<Encoder> = None;
     let mut i = 0usize;
+    let mut put = |frames: Vec<(Vec<u8>, u32, u32)>, enc: &mut Option<Encoder>, i: &mut usize, cx: &mut Cx| -> R {
+        for (px, ow, oh) in frames {
+            if enc.is_none() {
+                let scale_to = ((ow, oh) != target).then_some(target);
+                *enc = Some(Encoder::open(&path, ow, oh, fps, &src, audio, 1.0, scale_to)?);
+            }
+            enc.as_mut().unwrap().push(&px)?;
+            *i += 1;
+            cx.progress(*i, n.max(*i));
+        }
+        Ok(())
+    };
     while let Some(fr) = dec.next() {
         cx.cancel.check()?;
-        let (px, ow, oh) = run(&fr, w, h)?;
-        if enc.is_none() {
-            let scale_to = ((ow, oh) != target).then_some(target);
-            enc = Some(Encoder::open(&path, ow, oh, fps, &src, audio, 1.0, scale_to)?);
-        }
-        enc.as_mut().unwrap().push(&px)?;
-        i += 1;
-        cx.progress(i, n.max(i));
+        let got = run(Some((&fr, w, h)))?;
+        put(got, &mut enc, &mut i, cx)?;
     }
+    let tail = run(None)?;
+    put(tail, &mut enc, &mut i, cx)?;
     enc.ok_or("в ролике нет кадров")?.finish()?;
     cx.label = format!("×{want}: {}×{} → {}×{}, кадров {i}", w, h, target.0, target.1);
     cx.out("video", Val::File(path));

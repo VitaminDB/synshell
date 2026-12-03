@@ -465,7 +465,7 @@ pub static VFX_UPSCALE: NodeSpec = NodeSpec {
     outputs: &[port("video", n_!("Увеличенный"), P::Media).hint(n_!("MP4 (или PNG для картинки) в 2–4 раза больше"))],
     fields: &[
         field("scale", n_!("Во сколько раз"), F::Choice(UPSCALE_FACTORS), "2").hint(n_!("2 или 4; модель другого масштаба доводится до него")),
-        field("model", n_!("Модель"), F::Text, "").hint(n_!("Часть имени или вид модели: plksr, span, compact; пусто — первая подходящая")).advanced(),
+        field("model", n_!("Модель"), F::Text, "").hint(n_!("Часть имени или вид модели: plksr, span, compact; kandinsky — Kandinsky 6 Video SR: дорисовывает детали, но медленно (секунды на кадр); пусто — первая быстрая")).advanced(),
     ],
     stage: false,
 };
