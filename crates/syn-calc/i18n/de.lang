@@ -1,0 +1,26 @@
+@tag = "de"
+@name = "Deutsch"
+
+# src/lib.rs
+"Калькулятор" = "Rechner"
+
+# src/engine.rs
+"Деление на ноль" = "Division durch null"
+"Число вне диапазона" = "Zahl außerhalb des Bereichs"
+"Не определено" = "Nicht definiert"
+"Логарифм не определён" = "Logarithmus nicht definiert"
+"Корень из отрицательного числа" = "Wurzel aus einer negativen Zahl"
+"Факториал: целое число от 0 до 170" = "Faktoriell: Ganzzahl von 0 bis 170"
+"Аргумент вне области определения" = "Argument außerhalb des Definitionsbereichs"
+"Дробная степень отрицательного числа" = "Gebrochene Potenz einer negativen Zahl"
+"Незавершённое выражение" = "Unvollständiger Ausdruck"
+"Неверное число" = "Ungültige Zahl"
+"Неизвестное имя" = "Unbekannter Name"
+"Неизвестный символ" = "Unbekanntes Zeichen"
+
+# src/ui.rs
+"Обычный" = "Standard"
+"Инженерный" = "Wissenschaftlich"
+"История" = "Verlauf"
+"Пока пусто" = "Noch nichts da"
+"Очистить" = "Löschen"

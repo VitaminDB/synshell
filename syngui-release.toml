@@ -16,7 +16,7 @@ features_env = "SYNAPTIXD_FEATURES"
 [packages.synshell]
 description = "Окружение рабочего стола synshell: основа и приложения (без нейросетей)"
 description_en = "synshell desktop environment: core and applications (without the neural-network service)"
-depends = ["synshell-core", "synshell-link", "synshell-game", "syn-notes", "syn-models", "syn-vm", "syn-video-player", "syn-audio-player", "syn-audio-recorder", "synpass", "syn-maps", "syn-remote", "syn-systeminfo", "syn-themeeditor", "syn-woman-cycle", "syndroid", "syn-wine-helper", "syncamera", "syn-blocks"]
+depends = ["synshell-core", "synshell-link", "synshell-game", "syn-notes", "syn-models", "syn-vm", "syn-video-player", "syn-audio-player", "syn-audio-recorder", "synpass", "syn-maps", "syn-remote", "syn-systeminfo", "syn-themeeditor", "syn-woman-cycle", "syndroid", "syn-wine-helper", "syncamera", "syn-blocks", "syn-calc"]
 optdepends = [
   "synshell-ai: ассистент (нужна служба нейросетей synaptix)",
   "synshell-mobile: оболочка и службы телефона",
@@ -129,7 +129,7 @@ links = { "usr/bin/syndesktop" = "synwm" }
 [packages.synshell-mobile]
 description = "synshell для телефона: мобильная оболочка, модем (звонки, SMS, сеть), NFC, компас, шаги"
 description_en = "synshell for phones: mobile shell, modem (calls, SMS, data), NFC, compass, step counter"
-depends = ["synshell-core"]
+depends = ["synshell-core", "syn-calc"]
 bins = ["synmobile-shell", "synmodem", "synmodemd", "synnfc", "synnfcd"]
 apps = ["synphone", "synsms", "syn-nfc", "syn-compass", "syn-health"]
 files = [
@@ -441,6 +441,13 @@ description = "Syn Blocks — головоломка 8×8"
 description_en = "synshell puzzle game with blocks"
 depends = ["synshell-core"]
 apps = ["syn-blocks"]
+groups = ["synshell-apps"]
+
+[packages.syn-calc]
+description = "Калькулятор synshell: обычные и инженерные вычисления, память, история"
+description_en = "synshell calculator: standard and scientific modes, memory, history"
+depends = ["synshell-core"]
+apps = ["syn-calc"]
 groups = ["synshell-apps"]
 
 [packages.syn-epdtest]

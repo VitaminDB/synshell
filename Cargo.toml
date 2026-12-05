@@ -60,6 +60,7 @@ members = [
     "crates/syn-models",
     "crates/syn-notes-proto",
     "crates/syn-blocks",
+    "crates/syn-calc",
     "crates/syn-dlss",
     "crates/syn-themeeditor",
     "crates/syn-epdtest",

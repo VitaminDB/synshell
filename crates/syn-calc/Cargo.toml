@@ -1,0 +1,53 @@
+[package]
+name = "syn-calc"
+description = "Калькулятор synshell: обычные и инженерные вычисления, память, история, клавиатура"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+# Имя библиотеки для Android (android.app.lib_name = syncalc).
+[lib]
+name = "syncalc"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "syn-calc"
+path = "src/main.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["syngui/clipboard", "syngui/image"]
+android = ["syngui/android"]
+
+[dependencies]
+synshell-common = { workspace = true, features = ["i18n", "style"] }
+synshell-tr.workspace = true
+syngui = { workspace = true, features = ["msdf", "effects", "winit", "material-icons", "i18n"] }
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+log = "0.4"
+
+# Android: syngui build -t android -p syn-calc (gradle-проект генерируется в target/syngui/android).
+[package.metadata.syngui]
+id = "com.syngui.syncalc"
+name = "Калькулятор"
+icon = "data/icons/syn-calc.svg"
+description_en = "synshell calculator: standard and scientific modes, memory, history"
+
+[package.metadata.syngui.android]
+features = ["android"]
+default_features = false
+abis = ["arm64-v8a"]
+min_sdk = 30
+target_sdk = 35
+orientation = "portrait"
+background = "#17171a"
+
+[package.metadata.syngui.linux]
+depends = ["synshell-core"]

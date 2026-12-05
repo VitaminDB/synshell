@@ -1,0 +1,26 @@
+@tag = "pt-BR"
+@name = "Português (Brasil)"
+
+# src/lib.rs
+"Калькулятор" = "Calculadora"
+
+# src/engine.rs
+"Деление на ноль" = "Divisão por zero"
+"Число вне диапазона" = "Número fora do intervalo"
+"Не определено" = "Indefinido"
+"Логарифм не определён" = "Logaritmo não definido"
+"Корень из отрицательного числа" = "Raiz quadrada de um número negativo"
+"Факториал: целое число от 0 до 170" = "Fatorial: inteiro de 0 a 170"
+"Аргумент вне области определения" = "Argumento fora do domínio"
+"Дробная степень отрицательного числа" = "Potência fracionária de um número negativo"
+"Незавершённое выражение" = "Expressão incompleta"
+"Неверное число" = "Número inválido"
+"Неизвестное имя" = "Nome desconhecido"
+"Неизвестный символ" = "Símbolo desconhecido"
+
+# src/ui.rs
+"Обычный" = "Padrão"
+"Инженерный" = "Científica"
+"История" = "Histórico"
+"Пока пусто" = "Ainda vazio"
+"Очистить" = "Limpar"

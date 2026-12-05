@@ -1,0 +1,26 @@
+@tag = "tr"
+@name = "Türkçe"
+
+# src/lib.rs
+"Калькулятор" = "Hesap Makinesi"
+
+# src/engine.rs
+"Деление на ноль" = "Sıfıra bölme"
+"Число вне диапазона" = "Sayı aralık dışında"
+"Не определено" = "Tanımsız"
+"Логарифм не определён" = "Logaritma tanımsız"
+"Корень из отрицательного числа" = "Negatif sayının karekökü"
+"Факториал: целое число от 0 до 170" = "Faktöriyel: 0 ile 170 arasında tam sayı"
+"Аргумент вне области определения" = "Argüman tanıml alanı dışında"
+"Дробная степень отрицательного числа" = "Negatif sayının kesirli kuvveti"
+"Незавершённое выражение" = "Tamamlanmamış ifade"
+"Неверное число" = "Geçersiz sayı"
+"Неизвестное имя" = "Bilinmeyen ad"
+"Неизвестный символ" = "Bilinmeyen karakter"
+
+# src/ui.rs
+"Обычный" = "Standart"
+"Инженерный" = "Bilimsel"
+"История" = "Geçmiş"
+"Пока пусто" = "Henüz boş"
+"Очистить" = "Temizle"
