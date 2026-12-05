@@ -277,6 +277,11 @@ pub fn key_name(k: Key) -> Option<String> {
         MediaPlayPause => "XF86AudioPlay", MediaStop => "XF86AudioStop",
         MediaNext => "XF86AudioNext", MediaPrevious => "XF86AudioPrev",
         ContextMenu => "Menu",
+        Minus => "minus", Equal => "equal", BracketLeft => "bracketleft",
+        BracketRight => "bracketright", Comma => "comma", Period => "period",
+        Slash => "slash", Semicolon => "semicolon", Quote => "apostrophe",
+        Backquote => "grave", Backslash => "backslash",
+        NumpadAdd => "KP_Add", NumpadSubtract => "KP_Subtract",
         Shift | Ctrl | Alt | Meta | MediaRewind | MediaFastForward | Unknown(_) => return None,
     };
     Some(s.to_string())
