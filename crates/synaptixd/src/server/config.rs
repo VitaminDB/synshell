@@ -34,6 +34,7 @@ pub struct Config {
     pub model_dirs: Vec<PathBuf>,
     pub state: PathBuf,
     pub socket: PathBuf,
+    pub http_listen: String,
     pub federation: FedConfig,
 }
 
@@ -76,6 +77,7 @@ impl Default for Config {
             model_dirs: Vec::new(),
             state: PathBuf::from(STATE),
             socket: crate::socket_path(),
+            http_listen: "127.0.0.1:11435".into(),
             federation: FedConfig::default(),
         }
     }

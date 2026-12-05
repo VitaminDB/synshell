@@ -1,4 +1,5 @@
 mod activity;
+mod anthropic;
 mod config;
 mod defaults;
 mod library;
@@ -970,7 +971,7 @@ pub fn main() -> anyhow::Result<()> {
     }
     let listener = wire::listen(&cfg.socket)?;
     std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o666))?;
-    serve(cfg, listener)
+    serve(cfg, listener, true)
 }
 
 /// Тот же движок без системной службы: сервер в потоке программы на своём
@@ -998,20 +999,24 @@ pub fn embedded(socket: &std::path::Path, state_dir: &std::path::Path) -> anyhow
     let listener = wire::listen(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     std::thread::Builder::new().name("synaptixd".into()).spawn(move || {
-        if let Err(e) = serve(cfg, listener) {
+        if let Err(e) = serve(cfg, listener, false) {
             tracing::error!("встроенная служба нейросетей: {e:#}");
         }
     })?;
     Ok(())
 }
 
-fn serve(cfg: config::Config, listener: OwnedFd) -> anyhow::Result<()> {
+fn serve(cfg: config::Config, listener: OwnedFd, start_http: bool) -> anyhow::Result<()> {
     raise_nofile();
     devices::init();
     tracing::info!("слушаю {}", cfg.socket.display());
     let fed_cfg = cfg.federation.clone();
+    let http_listen = cfg.http_listen.clone();
     let state_dir = cfg.state.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| "/var/lib/synaptix".into());
     let mgr = Manager::new(cfg);
+    if start_http {
+        anthropic::spawn(mgr.clone(), http_listen);
+    }
     // Нехватка видеопамяти (загрузка или работа модели) сперва выгружает
     // простаивающие модели — раньше, чем загрузчик уведёт слои на хост или
     // закреплённая модель ужмёт свой кэш: служба в реестре первая.
