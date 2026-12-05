@@ -43,6 +43,10 @@ pub struct Slot {
 /// Удержанные KV-сессии выгруженной модели: до какого момента ждать загрузки
 /// и на каком устройстве и с какой точностью они посчитаны — с другими их
 /// не продолжить.
+/// Сколько минут KV-сессии модели, выгруженной ради видеопамяти, ждут её в RAM
+/// при `kv_keep_min = 0`. Нехватка RAM их сбрасывает раньше (`make_room`).
+const VRAM_EVICT_KEEP_MIN: u32 = 30;
+
 struct KeptSlot {
     kv: runners::KeptKv,
     until: Instant,
@@ -909,17 +913,25 @@ impl Manager {
         self.unload_with(id, true)
     }
 
+    fn unload_with(&self, id: &str, keep_kv: bool) -> bool {
+        self.unload_keeping(id, keep_kv, 0)
+    }
+
     /// `keep_kv` — увести KV-сессии языковой модели в RAM и держать их
     /// `kv_keep_min` минут: загрузится снова — чаты продолжатся без префилла.
     /// Не держим при нехватке RAM и когда модель грузится с другими
     /// настройками.
-    fn unload_with(&self, id: &str, keep_kv: bool) -> bool {
+    /// `min_keep` — нижняя граница удержания (минут) независимо от
+    /// `kv_keep_min`: выгрузка ради видеопамяти (ролик H3, другая модель на
+    /// карте) — временная, агент вернётся, и без удержания его разговор
+    /// префиллился заново (~70 с на 130 тыс. токенов вместо секунд).
+    fn unload_keeping(&self, id: &str, keep_kv: bool, min_keep: u32) -> bool {
         let (model, dev, keep) = {
             let mut slots = self.slots.lock().unwrap();
             let Some(s) = slots.get_mut(id) else { return false };
             let m = s.model.take();
             let dev = s.device;
-            let keep_min = if keep_kv { s.kv_keep_min(&self.cfg) } else { 0 };
+            let keep_min = if keep_kv { s.kv_keep_min(&self.cfg).max(min_keep) } else { 0 };
             let keep = (keep_min > 0 && m.is_some()).then(|| (keep_min, s.precision.clone()));
             if m.is_some() {
                 s.state = LoadState::Unloaded;
@@ -987,6 +999,7 @@ impl Manager {
     /// Выгрузить с устройства все незанятые модели, кроме `except` —
     /// генерации нужна вся видеопамять (пайплайн грузит этапы сам).
     pub fn clear_device(&self, except: &str, dev: DeviceKind, why: &str) {
+        // (выгруженные ради карты LLM держат KV-сессии в RAM — см. evict_one_on)
         // DiT и Gemma, что держат стадии LTX графа, — тоже место на карте.
         crate::server::stages::release_ltx(Some(except));
         while self.evict_one_on(except, Some(dev), why) {}
@@ -998,8 +1011,10 @@ impl Manager {
 
     pub fn evict_one_on(&self, except: &str, dev: Option<DeviceKind>, why: &str) -> bool {
         let Some(victim) = self.pick_victim(except, dev) else { return false };
-        // Ради видеопамяти KV-кэш уезжает ждать в RAM; ради самой RAM — нет.
-        if self.unload_with(&victim, dev.is_some()) {
+        // Ради видеопамяти KV-кэш уезжает ждать в RAM (не меньше
+        // VRAM_EVICT_KEEP_MIN минут); ради самой RAM — нет.
+        let keep = if dev.is_some() { VRAM_EVICT_KEEP_MIN } else { 0 };
+        if self.unload_keeping(&victim, dev.is_some(), keep) {
             self.evictions.fetch_add(1, Ordering::Relaxed);
             tracing::info!("{victim}: выгружена ({why})");
             true
