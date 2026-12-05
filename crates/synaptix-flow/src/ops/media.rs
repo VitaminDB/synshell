@@ -1,4 +1,3 @@
-//! Ноды монтажа — ffmpeg.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,7 +32,6 @@ fn video_size(p: &Path) -> Option<(u32, u32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
-/// Длительность медиафайла, с.
 pub fn media_seconds(path: &Path) -> Option<f64> {
     let out = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(path).output().ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
@@ -51,8 +49,12 @@ pub fn concat(cx: &mut Cx) -> R {
     if files.is_empty() {
         return Err("склейка: нет файлов".into());
     }
+    if files.len() == 1 {
+        cx.label = "один файл — без склейки".into();
+        cx.out("file", Val::File(files.remove(0)));
+        return Ok(());
+    }
     if files.iter().all(|f| is_video(f)) {
-        // Ролики приводятся к размеру первого, 24 кадра/с, стерео-звук (тишина, где его нет).
         let (w, h) = video_size(&files[0]).unwrap_or((960, 544));
         let tmp = cx.scratch();
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -158,7 +160,6 @@ pub fn still(cx: &mut Cx) -> R {
     Ok(())
 }
 
-/// Моно 16 бит WAV из отсчётов −1..1.
 pub fn wav_mono(pcm: &[f32], rate: u32) -> Vec<u8> {
     let data_len = (pcm.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + pcm.len() * 2);
@@ -180,7 +181,6 @@ pub fn wav_mono(pcm: &[f32], rate: u32) -> Vec<u8> {
     w
 }
 
-/// Звук или звуковая дорожка ролика — моно f32 с частотой `rate`.
 pub fn decode_pcm(src: &str, rate: u32) -> Result<Vec<f32>, String> {
     let out = Command::new("ffmpeg").args(["-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "f32le", "-"]).output().map_err(|e| format!("ffmpeg: {e}"))?;
     let pcm: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
@@ -190,9 +190,6 @@ pub fn decode_pcm(src: &str, rate: u32) -> Result<Vec<f32>, String> {
     Ok(pcm)
 }
 
-/// Панель листа-референса: какую картинку, какой вырез (x, y, w, h в долях
-/// исходника), куда (x, y, w, h в пикселях листа) и как вписать: целиком на
-/// светло-сером фоне (`contain`, герои и предметы) или заполнить (`cover`, место).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetPanel {
     pub src: usize,
@@ -204,24 +201,15 @@ pub struct SheetPanel {
     pub contain: bool,
 }
 
-/// Промежуток между панелями, px (чёрный, как у листов Lightricks).
 const SHEET_GAP: f64 = 8.0;
 
-/// Раскладка листа-референса LTX-2.5 Ingredients по образцу листов Lightricks:
-/// сплошная мозаика на весь холст с узкими чёрными промежутками, без пустых
-/// полей. Верхний ряд — герои: у каждого лицо крупно (квадрат из верхней
-/// середины портрета в полный рост) и фигура целиком; нижний — место (шире
-/// всего, заполняет ячейку) и предметы. Ряды растягиваются на всю ширину.
-/// `sizes` — размеры картинок: сначала герои, потом место (если есть), потом предметы.
 pub fn sheet_layout(w: u32, h: u32, sizes: &[(u32, u32)], chars: usize, location: bool, face: bool) -> Vec<SheetPanel> {
     let rest = sizes.len() - chars;
-    // (источник, вырез, вес ширины, вписать целиком)
     type Cell = (usize, Option<(f64, f64, f64, f64)>, f64, bool);
     let mut top: Vec<Cell> = Vec::new();
     for (i, &(iw, ih)) in sizes.iter().enumerate().take(chars) {
         let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
         if face && ih > iw {
-            // Голова портрета в полный рост — в верхней четверти по центру.
             let side = (ih * 0.23).min(iw);
             top.push((i, Some(((iw - side) / 2.0 / iw, ih * 0.03 / ih, side / iw, side / ih)), 1.0, true));
         }
@@ -253,7 +241,6 @@ pub fn sheet_layout(w: u32, h: u32, sizes: &[(u32, u32)], chars: usize, location
     out
 }
 
-/// Файлы со входа: провод-список или текст (по строке на путь — в путях бывают пробелы).
 fn input_files(cx: &Cx, name: &str) -> Vec<String> {
     match cx.str(name) {
         Some(t) if !t.contains('\n') && Path::new(t.trim()).is_file() => vec![t.trim().to_string()],
@@ -264,8 +251,6 @@ fn input_files(cx: &Cx, name: &str) -> Vec<String> {
     }
 }
 
-/// Узел «Лист-референс»: картинки героев, места и предметов → один лист на
-/// чёрном фоне без текста (для IC-LoRA Ingredients LTX-2.5).
 pub fn ref_sheet(cx: &mut Cx) -> R {
     let chars = input_files(cx, "characters");
     let location = cx.file("location");
@@ -292,7 +277,6 @@ pub fn ref_sheet(cx: &mut Cx) -> R {
             None => String::new(),
         };
         let fit = if p.contain {
-            // Целиком на светло-сером фоне — как предметные и персонажные панели Lightricks.
             format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0xE4E4E4", w = p.w, h = p.h)
         } else {
             format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}", w = p.w, h = p.h)
@@ -320,16 +304,13 @@ mod sheet_tests {
 
     #[test]
     fn two_characters_location_and_prop() {
-        // Два портрета 768×1152, кухня 1344×768, предмет 1024×1024 на 960×544.
         let p = sheet_layout(960, 544, &[(768, 1152), (768, 1152), (1344, 768), (1024, 1024)], 2, true, true);
         assert_eq!(p.len(), 2 * 2 + 2);
-        // Сплошная мозаика: ряды во всю ширину, без пустых полей.
         let right = |r: &[super::SheetPanel]| r.iter().map(|q| q.x + q.w).max().unwrap();
         assert!(right(&p[..4]) >= 948 && right(&p[..4]) <= 960);
         assert!(right(&p[4..]) >= 948 && right(&p[4..]) <= 960);
         let bottom = p.iter().map(|q| q.y + q.h).max().unwrap();
         assert!(bottom >= 530 && bottom <= 544, "лист заполнен по высоте: {bottom}");
-        // Лицо — вырез и вписано; место — шире предмета и заполняет ячейку.
         assert!(p[0].crop.is_some() && p[0].contain && p[1].crop.is_none());
         assert!(p[4].w > p[5].w && !p[4].contain && p[5].contain);
         for row in [&p[..4], &p[4..]] {
