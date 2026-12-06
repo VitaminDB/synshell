@@ -450,17 +450,26 @@ fn empty_state(st: St, phone: bool) -> W {
         (icons::LANGUAGE, t!("Курс доллара сегодня").to_string(), t!("Найди в интернете курс доллара").to_string()),
         (icons::VOLUME_UP, t!("Озвучь «доброе утро»").to_string(), t!("Озвучь: доброе утро!").to_string()),
     ];
-    let mut grid = Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("examples");
+    let mut grid = Column::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("examples");
     for pair in examples.chunks(if phone { 1 } else { 2 }) {
-        let mut row = Row::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
+        let mut row = Row::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
         for (glyph, label, prompt) in pair {
             let p = prompt.clone();
-            row = row.child(Button::new(label.clone()).icon(*glyph).class("btn example grow").on_click(move || st.send(p.clone())));
+            let card = GestureDetector::new().on_click(move || st.send(p.clone())).child(
+                DecoratedBox::new().class("example-card").child(
+                    Row::new()
+                        .gap(12.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(DecoratedBox::new().class("example-badge").child(icon(*glyph).class("ic example-ic")))
+                        .child(Text::new(label.clone()).max_lines(2).class("example-title grow")),
+                ),
+            );
+            row = row.child(DecoratedBox::new().class("grow").child(card));
         }
         grid = grid.child(row);
     }
     let col = Column::new()
-        .gap(12.0)
+        .gap(14.0)
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .child(orb())
         .child(Text::new(t!("Чем помочь?")).class("hero-title"))

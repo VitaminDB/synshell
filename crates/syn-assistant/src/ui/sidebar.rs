@@ -95,7 +95,14 @@ fn list(st: St) -> W {
         let filtered: Vec<&ChatSummary> = chats.iter().filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q) || c.preview.to_lowercase().contains(&q)).collect();
         if filtered.is_empty() {
             let hint = if q.is_empty() { t!("Чатов пока нет — задайте первый вопрос") } else { t!("Ничего не найдено") };
-            col = col.child(Text::new(hint).max_lines(2).class("hint pad"));
+            col = col.child(
+                Column::new()
+                    .gap(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .class("sidebar-empty")
+                    .child(Icon::new(if q.is_empty() { icons::CHAT } else { icons::SEARCH }).class("ic sidebar-empty-ic"))
+                    .child(Text::new(hint).max_lines(2).class("sidebar-empty-text")),
+            );
         }
         let mut last_group = "";
         for c in filtered {
@@ -172,8 +179,9 @@ pub fn sidebar(st: St, phone: bool) -> W {
             .child(
                 Row::new()
                     .gap(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
                     .child(DecoratedBox::new().class("grow").child(tip(Button::new(t!("Новый чат")).icon(icons::EDIT_SQUARE).class("btn new").on_click(move || st.new_chat()), t!("Новый чат (Ctrl+N)"))))
-                    .child(super::icon_button(icons::BOLT, t!("Рецепты — готовые сценарии"), "tb-btn", move || st.recipes_open.set(true))),
+                    .child(tip(Button::new("").icon(icons::BOLT).class("btn recipes-btn").on_click(move || st.recipes_open.set(true)), t!("Рецепты — готовые сценарии"))),
             )
             .child(ScrollView::new().vertical().class("grow chat-list").child(list(st)))
             .child(footer(st)),

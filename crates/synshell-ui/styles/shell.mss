@@ -1794,21 +1794,25 @@ TextField {
 .mp-btn { padding: 5px 12px; font-size: 13px; }
 
 .assist-surface { padding: 28px 36px 44px 36px; }
-.assist-box { padding: 6px 6px 6px 8px; border-radius: 16px; }
-.assist-brand { width: 32px; height: 32px; border-radius: 11px; background: linear-gradient(135deg, var(--accent), #8b5cf6); justify-content: center; align-items: center; }
+.assist-box { padding: 10px 10px 8px 12px; border-radius: 18px; border: 1px solid var(--border); transition: border-color 140ms ease-out; }
+.assist-box:focus-within { border-color: var(--accent); }
+.assist-brand { width: 32px; height: 32px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), #8b5cf6); justify-content: center; align-items: center; }
 .assist-brand-ic { icon-size: 18px; icon-color: #ffffff; }
-.assist-mic { padding: 8px; border-radius: 999px; background-color: #00000000; icon-size: 20px; color: var(--muted); icon-color: var(--muted); transition: background-color 120ms ease-out; }
+MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); border: 0px solid #00000000; padding: 5px 4px 6px 2px; font-size: 14px; caret-color: var(--accent); }
+.assist-bar { padding: 4px 0px 0px 42px; min-height: 34px; }
+.assist-pill { padding: 5px 11px; border-radius: 999px; font-size: 12px; icon-size: 16px; transition: background-color 120ms ease-out; }
+.assist-pill.voice { background-color: var(--accent-soft); color: var(--accent); icon-color: var(--accent); }
+.assist-pill.voice:hover { background-color: var(--accent); color: var(--accent-fg); icon-color: var(--accent-fg); }
+.assist-mic { width: 34px; height: 34px; padding: 0px; border-radius: 999px; background-color: #00000000; icon-size: 19px; color: var(--muted); icon-color: var(--muted); justify-content: center; align-items: center; transition: background-color 120ms ease-out; }
 .assist-mic:hover { background-color: var(--hover); icon-color: var(--fg); }
 .assist-mic.rec { background-color: var(--danger-soft); icon-color: var(--danger); }
 .assist-mic.rec:hover { background-color: var(--danger); icon-color: #ffffff; }
 .assist-mic.rec.on { background-color: var(--danger); icon-color: #ffffff; box-shadow: 0 0 0 4px var(--danger-soft); }
-.assist-mic.close { padding: 6px; icon-size: 18px; }
-.assist-mic.send { background-color: var(--accent); icon-color: var(--accent-fg); }
+.assist-mic.close { width: 28px; height: 28px; icon-size: 17px; }
+.assist-mic.send { background-color: var(--accent); icon-color: var(--accent-fg); icon-size: 20px; }
 .assist-mic.send:hover { background-color: var(--accent); icon-color: var(--accent-fg); }
-.assist-mic.stop { background-color: var(--danger); icon-color: #ffffff; }
-.assist-mic.voice { background-color: var(--accent-soft); icon-color: var(--accent); }
-.assist-mic.voice:hover { background-color: var(--accent); icon-color: var(--accent-fg); }
-.assist-atts { padding: 8px 2px 2px 40px; }
+.assist-mic.stop { background-color: var(--danger); icon-color: #ffffff; icon-size: 18px; }
+.assist-atts { padding: 6px 2px 2px 42px; }
 .assist-thumb-box { width: 72px; height: 72px; border-radius: 12px; border-width: 1px; border-color: var(--border); background-color: var(--surface-alt); }
 .assist-thumb { width: 72px; height: 72px; border-radius: 12px; }
 .assist-thumb-empty { background-color: var(--surface-alt); }
@@ -1820,16 +1824,28 @@ TextField {
 .assist-drop { width: 100%; min-height: 120px; padding: 18px; border-radius: var(--radius-sm); border-width: 2px; border-color: var(--accent); background-color: var(--accent-soft); justify-content: center; align-items: center; }
 .assist-drop-ic { icon-size: 30px; icon-color: var(--accent); }
 .assist-drop-title { font-size: 15px; font-weight: 600; color: var(--fg); }
-.assist-hint { font-size: 12px; color: var(--muted); padding: 2px 6px; }
-.assist-hint.dim { opacity: 0.8; }
+.assist-idle { padding: 2px 4px 0px 4px; }
+.assist-hint { font-size: 12px; color: var(--muted); padding: 2px 4px; }
+.assist-hint.dim { opacity: 0.72; }
+.assist-user-bubble { padding: 8px 13px; border-radius: 16px 16px 5px 16px; background-color: var(--surface-alt); border: 1px solid var(--border); max-width: 480px; }
+.assist-user-text { font-size: 13px; color: var(--fg); }
+.assist-thinking { padding: 4px 6px; }
+.assist-tool-card { padding: 8px 12px; border-radius: 12px; background-color: var(--surface-alt); border: 1px solid var(--border); }
 .assist-spin { color: var(--accent); }
 .assist-tool-icon { icon-size: 16px; icon-color: var(--accent); }
 .assist-tool { font-size: 13px; color: var(--fg); }
 .assist-msg { padding: 4px 2px 2px 2px; }
 .assist-avatar { width: 28px; height: 28px; border-radius: 999px; background: linear-gradient(135deg, var(--accent), #22d3ee); justify-content: center; align-items: center; }
 .assist-avatar-ic { icon-size: 16px; icon-color: var(--accent-fg); }
-.assist-scroll { max-height: 420px; }
-.assist-answer { font-size: 14px; color: var(--fg); padding: 3px 6px; }
+.assist-scroll { height: fit-content; max-height: 460px; }
+.assist-answer {
+    font-size: 14px; color: var(--fg); padding: 2px 8px 4px 4px;
+    --md-heading-color: var(--fg); --md-link-color: var(--accent); --md-bullet-color: var(--muted); --md-checkbox-color: var(--accent);
+    --md-code-bg: var(--surface-alt); --md-code-color: var(--fg); --md-code-block-bg: var(--surface-alt); --md-code-block-color: var(--fg);
+    --md-quote-bg: var(--accent-soft); --md-quote-text-color: var(--fg); --md-quote-border-color: var(--accent);
+    --md-table-border-color: var(--border); --md-table-header-bg: var(--surface-alt); --md-table-header-color: var(--fg); --md-table-stripe-bg: var(--hover);
+    --md-hr-color: var(--border);
+}
 .assist-results { padding: 0px 0px 0px 38px; }
 .assist-results.flat { padding: 0px; }
 .assist-result { width: 240px; height: 240px; border-radius: 12px; border-width: 1px; border-color: var(--border); background-color: var(--surface-alt); }
@@ -1846,6 +1862,7 @@ TextField {
 .assist-act:hover { background-color: var(--pressed); }
 .assist-act.small { padding: 6px; icon-size: 18px; color: var(--muted); icon-color: var(--muted); background-color: #00000000; }
 .assist-act.small:hover { background-color: var(--hover); icon-color: var(--fg); }
+.assist-act.small.ok { icon-color: var(--success); color: var(--success); }
 .assist-act.off { background-color: var(--accent-soft); icon-color: var(--danger); }
 .assist-act.end { background-color: var(--danger); icon-color: #ffffff; }
 .assist-ghost { background-color: #00000000; border-width: 1px; border-color: var(--border); color: var(--fg); }
@@ -1862,7 +1879,7 @@ TextField {
 .assist-voice-body { width: 100%; }
 .assist-heard { padding: 8px 12px; border-radius: 14px; background: linear-gradient(135deg, var(--accent), #8b5cf6); max-width: 480px; }
 .assist-heard-text { font-size: 13px; color: var(--accent-fg); }
-.assist-voice-scroll { max-height: 220px; }
+.assist-voice-scroll { height: fit-content; max-height: 240px; }
 
 /* ─── Заметки на рабочем столе (desk/notes.rs) ─────────────────────────── */
 .desk-notes-row { padding: 4px 6px; border-radius: 8px; }

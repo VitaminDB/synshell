@@ -17,7 +17,7 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 .brand-title { font-size: 14px; font-weight: 600; color: var(--fg); }
 
 /* Шапка панели чата — заголовок окна. */
-.pane-header { height: 52px; padding: 0px 0px 0px 12px; }
+.pane-header { height: 52px; padding: 0px 0px 0px 12px; border-bottom: 1px solid var(--divider); }
 .hd-drag { height: 52px; flex-grow: 1; min-width: 40px; align-items: center; padding: 0px 8px; }
 .hd-title-row { height: 52px; }
 .hd-title { font-size: 14px; font-weight: 600; color: var(--fg); max-width: 640px; }
@@ -54,8 +54,10 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 .btn.ghost { background-color: #00000000; border: 1px solid var(--border); }
 .btn.ghost:hover { background-color: var(--hover); }
 .btn.small { padding: 6px 10px; font-size: 12px; }
-.btn.new { width: 100%; padding: 9px 12px; border-radius: 10px; background-color: #00000000; border: 1px solid var(--border); color: var(--fg); icon-size: 18px; icon-color: var(--fg); }
-.btn.new:hover { background-color: var(--hover); }
+.btn.new { width: 100%; padding: 9px 12px; border-radius: 11px; background-color: var(--accent-dim); border: 1px solid var(--accent-glow); color: var(--fg); font-weight: 600; icon-size: 18px; icon-color: var(--accent); }
+.btn.new:hover { background-color: var(--accent); border-color: var(--accent); color: var(--accent-fg); icon-color: var(--accent-fg); }
+.btn.recipes-btn { width: 38px; height: 38px; padding: 0px; border-radius: 11px; background-color: #00000000; border: 1px solid var(--border); icon-size: 19px; icon-color: var(--accent); justify-content: center; align-items: center; }
+.btn.recipes-btn:hover { background-color: var(--hover); border-color: var(--accent-glow); }
 .btn.round { padding: 8px; border-radius: 999px; }
 .btn.flat { background-color: #00000000; }
 .btn.flat:hover { background-color: var(--hover); }
@@ -69,8 +71,11 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 .btn.chip:hover { background-color: var(--hover); color: var(--fg); }
 .btn.chip.on { background-color: var(--accent-dim); color: var(--accent); icon-color: var(--accent); }
 .btn.chip.speaking { background-color: var(--danger-soft); color: var(--danger); icon-color: var(--danger); }
-.btn.example { padding: 14px 16px; border-radius: 14px; font-size: 13px; background-color: #00000000; border: 1px solid var(--border); icon-size: 18px; icon-color: var(--accent); }
-.btn.example:hover { background-color: var(--hover); }
+.example-card { width: 100%; padding: 12px 14px; border-radius: 14px; background-color: var(--card); border: 1px solid var(--border); transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+.example-card:hover { background-color: var(--card-hover); border-color: var(--accent-glow); }
+.example-badge { width: 34px; height: 34px; border-radius: 10px; background-color: var(--accent-dim); justify-content: center; align-items: center; }
+.example-ic { icon-size: 18px; icon-color: var(--accent); }
+.example-title { font-size: 13px; color: var(--fg); }
 .btn.att { padding: 5px 10px; font-size: 12px; border-radius: 8px; background-color: var(--surface-alt); icon-size: 16px; }
 
 /* ── Боковая панель ───────────────────────────────────────────────── */
@@ -92,6 +97,9 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
 .chat-title { font-size: 13px; color: var(--fg); opacity: 0.86; }
 .chat-title.on { opacity: 1; font-weight: 600; }
 .chat-time { font-size: 11px; color: var(--muted); padding: 0px 4px 0px 0px; }
+.sidebar-empty { padding: 36px 14px; }
+.sidebar-empty-ic { icon-size: 28px; icon-color: var(--muted); opacity: 0.55; }
+.sidebar-empty-text { font-size: 12px; color: var(--muted); text-align: center; }
 .status { padding: 8px 2px 0px 6px; border-top: 1px solid var(--divider); min-height: 44px; }
 .svc { padding: 4px 6px; border-radius: 8px; }
 .svc:hover { background-color: var(--hover); }
@@ -109,7 +117,7 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
 .column { width: 100%; max-width: 860px; }
 .feed-pad { padding: 12px 28px 24px 28px; }
 .user-row { padding: 6px 0px 0px 0px; }
-.user-bubble { padding: 10px 16px; border-radius: 20px; background-color: var(--surface); max-width: 600px; }
+.user-bubble { padding: 10px 16px; border-radius: 18px 18px 5px 18px; background-color: var(--surface); border: 1px solid var(--divider); max-width: 640px; }
 .user-text { color: var(--fg); font-size: 14px; }
 .assistant { }
 .answer { font-size: 14px; color: var(--fg); }
@@ -122,13 +130,13 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
     --md-hr-color: var(--divider);
 }
 .actions { padding: 0px 0px 0px 0px; margin: 0px 0px 0px -5px; }
-.think { padding: 8px 12px; border-radius: 12px; border: 1px solid var(--divider); }
+.think { padding: 8px 12px; border-radius: 12px; background-color: var(--card); border: 1px solid var(--divider); }
 .think-ic { icon-size: 16px; icon-color: var(--muted); }
 .think-head { font-size: 12px; color: var(--muted); }
 .think-body { font-size: 12px; color: var(--muted); }
 
 /* Шаги — вызовы инструментов: компактный список строк. */
-.steps { padding: 4px; border-radius: 12px; border: 1px solid var(--divider); }
+.steps { padding: 4px; border-radius: 12px; background-color: var(--card); border: 1px solid var(--divider); }
 .step { }
 .step-row { min-height: 34px; padding: 6px 8px; border-radius: 8px; transition: background-color 120ms ease-out; }
 .step-row:hover { background-color: var(--hover); }
@@ -197,7 +205,7 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
 
 .compose-wrap { padding: 4px 28px 20px 28px; }
 .composer { padding: 10px 10px 8px 12px; border-radius: 22px; background-color: var(--field); border: 1px solid var(--border); box-shadow: 0 10px 30px var(--shadow); transition: border-color 150ms ease-out; }
-.composer:focus-within { border-color: var(--accent-soft); }
+.composer:focus-within { border-color: var(--accent); }
 MultilineTextEdit.input { background-color: #00000000; color: var(--fg); border: 0px solid #00000000; padding: 6px 4px 8px 4px; font-size: 14px; caret-color: var(--accent); }
 .composer-bar { min-height: 36px; }
 Dropdown.model-pick { background-color: #00000000; border-radius: 999px; padding: 5px 10px; font-size: 12px; color: var(--muted); border-width: 0px; }
@@ -231,7 +239,7 @@ Dropdown.model-pick:hover { background-color: var(--hover); color: var(--fg); }
 .btn.voice-center:hover { background-color: #ffffff22; }
 .voice-status { font-size: 16px; font-weight: 600; color: var(--fg); text-align: center; }
 .voice-transcript { width: 100%; max-width: 600px; }
-.voice-answer-scroll { height: 200px; }
+.voice-answer-scroll { height: fit-content; max-height: 220px; }
 .voice-answer { font-size: 15px; color: var(--fg); }
 .btn.voice-act { padding: 14px; background-color: var(--surface); icon-size: 24px; icon-color: var(--fg); }
 .btn.voice-act:hover { background-color: var(--hover); }

@@ -70,7 +70,7 @@ fn dictation_hint(st: St) -> W {
 
 pub fn compose(st: St) -> W {
     let field = Reactive::new(move || -> Vec<W> {
-        st.input_rev.get();
+        let rev = st.input_rev.get();
         let draft = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let d2 = draft.clone();
         let edit = MultilineTextEdit::new()
@@ -80,6 +80,8 @@ pub fn compose(st: St) -> W {
             .auto_height(true)
             .soft_wrap(true)
             .submit_on_enter(true)
+            .autofocus(true)
+            .focus_token(rev)
             .insert_queue(shared().insert.clone())
             .on_change(move |s: &str| *d2.lock().unwrap() = s.to_string())
             .on_submit(move |s: &str| st.send(s.to_string()))
