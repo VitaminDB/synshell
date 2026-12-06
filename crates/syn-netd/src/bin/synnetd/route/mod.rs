@@ -557,10 +557,12 @@ fn plan_family(
         }
     }
 
-    for g in gws {
-        let t = (T_IF_BASE + g.ifindex).to_string();
-        for (a, _) in addrs.get(&g.iface).map(Vec::as_slice).unwrap_or(&[]) {
-            out.push(s(&[f, "rule", "add", "pref", "10010", "from", a, "lookup", &t]));
+    if !force_all_vpn {
+        for g in gws {
+            let t = (T_IF_BASE + g.ifindex).to_string();
+            for (a, _) in addrs.get(&g.iface).map(Vec::as_slice).unwrap_or(&[]) {
+                out.push(s(&[f, "rule", "add", "pref", "10010", "from", a, "lookup", &t]));
+            }
         }
     }
     if let Some(vg) = vpn_gw {
@@ -816,6 +818,9 @@ mod tests {
         assert!(j.contains(&"-4 route replace 185.10.20.30 via 192.168.10.1 dev wlan0 table 1989".to_string()), "{j:#?}");
         assert!(j.contains(&"-4 rule add pref 10004 fwmark 0x53590012 lookup 1990".to_string()), "{j:#?}");
         assert!(j.contains(&"-4 rule add pref 10200 lookup 1992".to_string()), "{j:#?}");
+        assert!(!j.iter().any(|r| r.contains("pref 10010 from 192.168.10.50")), "{j:#?}");
+        assert!(!j.iter().any(|r| r.contains("pref 10010 from 2a03::1")), "{j:#?}");
+        assert!(j.contains(&"-4 rule add pref 10010 from 10.2.0.2 lookup 1992".to_string()), "{j:#?}");
         assert!(j.contains(&"-6 route replace unreachable default table 1992".to_string()), "{j:#?}");
         assert!(j.contains(&"-6 rule add pref 10005 lookup 1992".to_string()), "{j:#?}");
     }
