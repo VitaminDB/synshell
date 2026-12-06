@@ -1,6 +1,3 @@
-//! Апплеты панели. Каждый — функция `(настройки, панель) → виджет`.
-//! Внешний вид — классы `.applet`, `.applet-<тип>` в MSS.
-
 pub mod taskbar;
 pub mod window;
 mod workspaces;
@@ -15,7 +12,6 @@ use crate::ctx::{PopupKind, ShellCtx};
 use crate::panel::PanelCtx;
 use crate::ui::{icon, mi, InputArea};
 
-/// Виджет апплета `a` — номер `index` на панели `pc`.
 pub fn build(a: &Applet, pc: &PanelCtx, index: usize) -> Box<dyn Widget> {
     match a.kind.as_str() {
         "app" => crate::launchers::app_applet(a, pc, index),
@@ -33,7 +29,6 @@ pub fn build(a: &Applet, pc: &PanelCtx, index: usize) -> Box<dyn Widget> {
         "link" => crate::link::applet(pc),
         "courier" => crate::courier::applet(pc),
         "record" => crate::record::applet(pc, true),
-        // Плашка идущего звонка (сама встаёт после часов, если её нет в списке).
         "call" => Box::new(crate::calls::pill(pc.vertical)),
         "clipboard" => simple_popup(pc, a.str_or("icon", "\u{E14F}"), "clipboard", PopupKind::Clipboard),
         "notifications" => notifications(a, pc),
@@ -55,7 +50,6 @@ pub fn build(a: &Applet, pc: &PanelCtx, index: usize) -> Box<dyn Widget> {
     }
 }
 
-/// Кнопка апплета: область ввода + коробка `.applet .applet-<kind>`.
 pub fn applet_button<M>(kind: &str, content: impl syngui::widgets::IntoWidget<M>) -> InputArea {
     InputArea::new(DecoratedBox::new().child(crate::ui::vcenter(content)).class(format!("applet applet-{kind}")))
         .pointer()
@@ -92,8 +86,6 @@ fn clock(a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
     let custom = a.str("format").is_some();
     let fmt = a.str("format").map(String::from).unwrap_or_else(|| if seconds { "%H:%M:%S" } else { "%H:%M" }.into());
     let date_fmt = a.str("date_format").map(String::from).unwrap_or_else(|| if pc.vertical { "%d.%m".into() } else { "%a, %d %b".into() });
-    // На тонкой панели (строка состояния телефона) дата под часами не
-    // помещается — по умолчанию только время.
     let show_date = a.bool_or("date", pc.vertical || pc.size >= 40);
     let pc2 = pc.clone();
     let vertical = pc.vertical;
@@ -102,11 +94,9 @@ fn clock(a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
             "clock",
             Row::new().child(crate::ui::rx(move || {
                 let now = ctx.now.get();
-                // Без секунд — перерисовка раз в минуту.
                 let t = if fmt.contains("%S") || fmt.contains("%T") { now } else { now - now % 60 };
                 let mut col = Column::new().gap(0.0).cross_axis_alignment(CrossAxisAlignment::Center);
                 if vertical && !custom {
-                    // Вертикальная панель уже строки «14:02»: часы и минуты (и секунды) столбиком.
                     for part in crate::clock::format(t, &fmt).split(':') {
                         col = col.child(Text::new(part.to_string()).class("clock-time clock-time-v"));
                     }
@@ -141,7 +131,6 @@ fn keyboard(a: &Applet, _pc: &PanelCtx) -> Box<dyn Widget> {
                     .cloned()
                     .or_else(|| kb.names.get(kb.current as usize).map(|n| n.chars().take(2).collect()))
                     .unwrap_or_else(|| {
-                        // Без композитора — первая раскладка из конфига.
                         ctx.config.get().input.keyboard.layouts.split(',').next().unwrap_or("").trim().to_string()
                     });
                 let mut row = Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center);
@@ -221,10 +210,8 @@ fn battery(a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
     let pc = pc.clone();
     Box::new(crate::ui::rx(move || {
         let Some(b) = ctx.battery.get() else {
-            // Батареи нет (настольный ПК) — апплет не занимает места.
             return Box::new(DecoratedBox::new());
         };
-        // На вертикальной панели процент — мелко под значком, иначе не влезает в ширину.
         let row: Box<dyn Widget> = if vertical {
             let mut col = Column::new().gap(0.0).cross_axis_alignment(CrossAxisAlignment::Center).child(icon(battery_glyph(&b)));
             if show_pct {
@@ -263,12 +250,13 @@ pub fn network_glyph(n: &crate::system::Network) -> &'static str {
 
 fn network(_a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
     let ctx = ShellCtx::get();
+    let vertical = pc.vertical;
     let pc = pc.clone();
     Box::new(
         applet_button("network", Row::new().child(move || {
             let n = ctx.network.get();
+            let v = ctx.vpn.get();
             let mut row = Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center);
-            // Камера включена — кто-то снимает
             if ctx.camera.get().is_some() {
                 row = row.child(icon(mi::CAMERA));
             }
@@ -277,6 +265,14 @@ fn network(_a: &Applet, pc: &PanelCtx) -> Box<dyn Widget> {
             }
             if crate::airdrop::state().get().1 {
                 row = row.child(icon("\u{E80D}").class("applet-accent"));
+            }
+            if v.active {
+                row = row.child(icon(mi::VPN_LOCK).class("applet-accent"));
+                if !vertical {
+                    if let Some(c) = &v.code {
+                        row = row.child(Text::new(c.clone()).class("applet-label applet-vpn-code"));
+                    }
+                }
             }
             row.child(icon(network_glyph(&n)).class(if n.online { "" } else { "muted" }))
         }))
@@ -319,7 +315,6 @@ fn button(a: &Applet) -> Box<dyn Widget> {
     let middle = a.str("middle_action").map(String::from);
     let mut row = Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center);
     if let Some(g) = &glyph {
-        // Имя значка темы (`firefox`) или глиф Material.
         if g.chars().count() == 1 {
             row = row.child(icon(g));
         } else if let Some(p) = crate::xdg::lookup_icon(g) {
@@ -345,7 +340,6 @@ fn command(a: &Applet) -> Box<dyn Widget> {
     let interval = a.int_or("interval", 5).max(1) as u64;
     let action = a.str("action").map(String::from);
     let out = use_signal(String::new());
-    // Опрос в фоне, чтобы долгая команда не держала интерфейс.
     let c = cmd.clone();
     syngui_layer::add_timer(Duration::from_millis(10), move || {
         let c = c.clone();
@@ -414,7 +408,6 @@ fn layout(_pc: &PanelCtx) -> Box<dyn Widget> {
     )
 }
 
-/// «Показать рабочий стол»: свернуть окна текущего стола, повторно — вернуть.
 fn show_desktop() -> Box<dyn Widget> {
     Box::new(applet_button("show-desktop", icon(mi::DESKTOP)).on_click(|b, _, _| {
         if b != MouseButton::Left {
@@ -424,8 +417,6 @@ fn show_desktop() -> Box<dyn Widget> {
     }))
 }
 
-/// Свернуть окна текущего стола (показать рабочий стол); повторно —
-/// вернуть их. `true` — окна свёрнуты.
 pub fn toggle_show_desktop(ctx: &ShellCtx) -> bool {
     let shown = ctx.shown_desktop.get_untracked();
     if !shown.is_empty() {
@@ -439,7 +430,6 @@ pub fn toggle_show_desktop(ctx: &ShellCtx) -> bool {
     true
 }
 
-/// Свернуть все окна текущего стола (жест «домой»).
 pub fn show_desktop_now(ctx: &ShellCtx) {
     let ws = ctx.workspaces.get_untracked().iter().find(|w| w.active).map(|w| w.index);
     let ids: Vec<u64> = ctx

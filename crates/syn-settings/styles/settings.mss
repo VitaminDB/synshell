@@ -806,3 +806,14 @@ ProgressBar.lib-bar { height: 6px; border-radius: 3px; background-color: var(--p
 /* Курьер: QR-код привязки на белом поле. */
 .courier-qr { padding: 6px; border-radius: 14px; background: #ffffff; }
 .courier-qr-image { width: 236px; height: 236px; }
+
+.vpn-tag {
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+}
+.vpn-tag-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+.vpn-tag-accent { background: var(--accent-soft); border-color: var(--accent); }
+.vpn-tag-accent .vpn-tag-label { color: var(--accent); }
+.vpn-subbox { padding: 8px 16px 12px 32px; background: var(--input-bg); }

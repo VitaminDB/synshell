@@ -188,6 +188,7 @@ TextField {
 .c-proc { width: 170px; }
 .c-proto { width: 66px; }
 .c-if { width: 120px; }
+.c-if-vpn { width: 120px; color: #22c3e6; font-weight: 600; }
 .c-num { width: 80px; }
 .c-dur { width: 76px; text-align: right; }
 .conn-time { font-size: 13px; font-weight: 600; }

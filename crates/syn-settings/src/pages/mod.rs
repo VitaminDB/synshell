@@ -1,5 +1,3 @@
-//! Страницы настроек и их реестр (навигация, поиск).
-
 use crate::ui::{icons, W};
 use syngui::n_;
 
@@ -44,7 +42,6 @@ pub struct PageDef {
     pub title: &'static str,
     pub icon: &'static str,
     pub group: &'static str,
-    /// Слова для поиска: названия настроек на странице.
     pub keywords: &'static str,
     pub build: fn() -> W,
 }
@@ -253,9 +250,9 @@ pub const PAGES: &[PageDef] = &[
     PageDef {
         id: "vpn",
         title: "VPN",
-        icon: "\u{E897}",
+        icon: "\u{E62F}",
         group: n_!("Устройства"),
-        keywords: n_!("впн vpn wireguard openvpn туннель частная сеть networkmanager импорт ключ"),
+        keywords: n_!("впн vpn proton protonvpn протон раздельное туннелирование обход сайты домены программы страны серверы netshield killswitch wireguard openvpn туннель частная сеть networkmanager импорт ключ"),
         build: vpn::vpn_page,
     },
     PageDef {
@@ -424,10 +421,7 @@ pub fn find(id: &str) -> &'static PageDef {
     PAGES.iter().find(|p| p.id == id).unwrap_or(&PAGES[0])
 }
 
-/// Страница подходит под строку поиска (все слова запроса встречаются
-/// в названии или ключевых словах).
 pub fn matches(p: &PageDef, query: &str) -> bool {
-    // Исходные слова и перевод — ищется на любом из двух языков.
     let tl = crate::ui::tl;
     let hay = format!("{} {} {} {} {} {}", p.title, p.keywords, p.group, tl(p.title), tl(p.keywords), tl(p.group)).to_lowercase();
     query.to_lowercase().split_whitespace().all(|w| hay.contains(w))

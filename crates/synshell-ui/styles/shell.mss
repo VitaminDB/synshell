@@ -262,6 +262,38 @@ Text {
 .net-icon { icon-size: 20px; icon-color: var(--muted); }
 .net-icon-on { icon-color: var(--accent); }
 .applet-accent { icon-color: var(--accent); }
+.applet-vpn-code { font-size: 11px; font-weight: bold; color: var(--accent); }
+.net-seg {
+    padding: 2px;
+    border-radius: 8px;
+    background-color: var(--surface-alt);
+}
+.net-seg-item {
+    padding: 4px 8px;
+    border-radius: 6px;
+    background-color: #00000000;
+}
+.net-seg-item:hover { background-color: var(--hover); }
+.net-seg-item-on { background-color: var(--accent); }
+.net-seg-item-on:hover { background-color: var(--accent); }
+.net-seg-label { font-size: 11px; color: var(--fg); }
+.net-seg-label-on { font-size: 11px; font-weight: bold; color: var(--accent-fg); }
+.net-chip {
+    padding: 4px 9px;
+    border-radius: 999px;
+    background-color: var(--surface-alt);
+}
+.net-chip:hover { background-color: var(--accent); }
+.net-chip:hover .net-chip-label { color: var(--accent-fg); }
+.net-chip-on { background-color: var(--accent); }
+.net-chip-label { font-size: 11px; color: var(--fg); }
+.net-chip-label-on { font-size: 11px; font-weight: bold; color: var(--accent-fg); }
+.net-badge {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background-color: var(--surface-alt);
+}
+.net-badge-label { font-size: 10px; color: var(--muted); }
 .net-lock { icon-size: 13px; icon-color: var(--muted); }
 .net-ssid { font-size: 13px; color: var(--fg); }
 .net-hint { font-size: 11px; color: var(--muted); }
