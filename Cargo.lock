@@ -8502,18 +8502,24 @@ dependencies = [
 name = "syn-pass"
 version = "0.2.0"
 dependencies = [
+ "aes",
  "anyhow",
  "argon2",
  "base64 0.22.1",
+ "cbc",
  "chacha20poly1305",
  "getrandom 0.2.17",
+ "hkdf",
  "libc",
+ "num-bigint",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "syngui",
  "synshell-common",
  "toml 0.9.12+spec-1.1.0",
  "wl-clipboard-rs",
+ "zbus",
  "zeroize",
 ]
 
@@ -10491,7 +10497,6 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -12676,7 +12681,6 @@ dependencies = [
  "rustix 1.1.5",
  "serde",
  "serde_repr",
- "tokio",
  "tracing",
  "uds_windows",
  "uuid",

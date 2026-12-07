@@ -1,12 +1,7 @@
-//! synpass — «Пароли»: хранилище паролей synshell под мастер-паролем.
-//!
-//! Записи синхронизируются с соединёнными устройствами через synlink
-//! (`sync.rs`), а скопированный пароль сразу вставляется и там — общим
-//! буфером обмена synlink (`[link] clipboard`); через заданное время буфер
-//! очищается здесь и, следом, там. Телефон — стек «список → запись»,
-//! рабочий стол — две колонки.
-
+mod daemon;
+mod secrets;
 mod sync;
+mod tray;
 mod ui;
 mod vault;
 
@@ -14,13 +9,10 @@ use serde::{Deserialize, Serialize};
 use synshell_common::Config;
 use syngui::prelude::*;
 
-/// `~/.config/synshell/passwords.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    /// Заблокировать после стольких минут без действий; 0 — не блокировать.
     pub autolock_min: u32,
-    /// Очистить буфер обмена через столько секунд после копирования; 0 — не очищать.
     pub clear_secs: u32,
     pub generator: vault::GenOpts,
 }
@@ -53,13 +45,20 @@ impl Prefs {
 
 fn main() {
     synshell_common::i18n::init(&synshell_common::catalogs!("../i18n"));
-    let (cfg, _) = Config::load();
-    let mss = theme(&cfg);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
-        println!("{}", t!("synpass [--screenshot СНИМОК.png [--size ШxВ] [--scale N] [--view locked|list|edit|big|settings]]"));
+        println!("{}", t!("synpass [--background | --screenshot СНИМОК.png [--size ШxВ] [--scale N] [--view locked|list|edit|big|settings]]"));
         return;
     }
+    if args.iter().any(|a| a == "--background") {
+        if let Err(e) = daemon::run() {
+            eprintln!("synpass daemon: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let (cfg, _) = Config::load();
+    let mss = theme(&cfg);
     if let Some(i) = args.iter().position(|a| a == "--screenshot") {
         shot(&args, args.get(i + 1).cloned().unwrap_or_else(|| "synpass.png".into()), &mss);
         return;
@@ -93,8 +92,6 @@ fn theme(cfg: &Config) -> String {
         .build()
 }
 
-/// `--screenshot`: снимок без окна на демо-хранилище в памяти (настоящее
-/// хранилище не читается, синхронизации нет) — см. [`ui::shot_root`].
 fn shot(args: &[String], out: String, mss: &str) {
     let mut size = (980u32, 680u32);
     let mut scale = 1.0f64;

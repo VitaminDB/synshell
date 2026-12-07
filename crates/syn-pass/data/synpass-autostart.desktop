@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Passwords (background)
+Name[ru]=Пароли (фон)
+Comment=Password manager and system secret service (org.freedesktop.secrets)
+Comment[ru]=Менеджер паролей и системная служба секретов (org.freedesktop.secrets)
+Exec=synpass --background
+Icon=synpass
+NoDisplay=true
+X-GNOME-Autostart-Phase=Initialization

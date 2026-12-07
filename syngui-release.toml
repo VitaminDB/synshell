@@ -375,6 +375,10 @@ description_en = "synshell password manager"
 depends = ["synshell-core"]
 apps = ["synpass"]
 groups = ["synshell-apps"]
+files = [
+  { from = "crates/syn-pass/data/synpass-autostart.desktop", to = "etc/xdg/autostart/synpass.desktop" },
+  { from = "crates/syn-pass/data/org.synpass.secrets.service", to = "usr/share/dbus-1/services/org.synpass.secrets.service" },
+]
 
 [packages.syn-maps]
 description = "Карты synshell: OpenStreetMap, местоположение, поиск"
