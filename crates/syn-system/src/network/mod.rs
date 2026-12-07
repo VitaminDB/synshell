@@ -9,14 +9,25 @@ pub struct Network {
     pub online: bool,
 }
 
+fn nmcli_c(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("nmcli")
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 pub fn read(sys: &Sys) -> Network {
     if which("nmcli") {
-        if let Some(s) = output("nmcli", &["-t", "-f", "TYPE,STATE,CONNECTION", "device"]) {
+        if let Some(s) = nmcli_c(&["-t", "-f", "TYPE,STATE,CONNECTION", "device"]) {
             for line in s.lines() {
                 let parts: Vec<&str> = line.split(':').collect();
                 if parts.len() >= 3 && parts[1] == "connected" && (parts[0] == "wifi" || parts[0] == "ethernet") {
                     let signal = if parts[0] == "wifi" {
-                        output("nmcli", &["-t", "-f", "ACTIVE,SIGNAL", "device", "wifi"])
+                        nmcli_c(&["-t", "-f", "ACTIVE,SIGNAL", "device", "wifi"])
                             .and_then(|w| w.lines().find(|l| l.starts_with("yes:")).and_then(|l| l[4..].parse().ok()))
                     } else {
                         None

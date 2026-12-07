@@ -34,7 +34,7 @@ pub struct WireGuard {
 }
 
 fn nmcli(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("nmcli").args(args).output().map_err(|e| format!("nmcli: {e}"))?;
+    let out = Command::new("nmcli").args(args).env("LC_ALL", "C").output().map_err(|e| format!("nmcli: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() { t!("nmcli {v}: ошибка", v = args.join(" ")) } else { err });

@@ -430,12 +430,16 @@ impl WifiBackend for Nm {
         let mut st = WifiState { backend: "NetworkManager".into(), ..Default::default() };
         let radio = run("nmcli", &["-t", "radio", "wifi"])?;
         st.powered = radio.trim() == "enabled";
+        let mut active_conn: Option<String> = None;
         for line in run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])?.lines() {
             let f = nm_split(line);
             if f.get(1).map(String::as_str) == Some("wifi") {
                 st.present = true;
                 st.device = f.first().cloned();
                 st.status = f.get(2).cloned().unwrap_or_default();
+                if st.status == "connected" {
+                    active_conn = f.get(3).filter(|c| !c.is_empty() && *c != "--").cloned();
+                }
                 break;
             }
         }
@@ -455,25 +459,45 @@ impl WifiBackend for Nm {
             .filter(|f| f.get(1).is_some_and(|t| t.contains("wireless")))
             .filter_map(|f| f.first().cloned())
             .collect();
-        let mut seen = std::collections::HashSet::new();
+        let mut by_ssid: HashMap<String, usize> = HashMap::new();
         for line in run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"])?.lines() {
             let f = nm_split(line);
             let ssid = f.get(1).cloned().unwrap_or_default();
-            if ssid.is_empty() || !seen.insert(ssid.clone()) {
+            if ssid.is_empty() {
                 continue;
             }
             let connected = f.first().is_some_and(|x| x == "*");
+            let strength = f.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
             if connected {
                 st.connected = Some(ssid.clone());
             }
+            if let Some(&idx) = by_ssid.get(&ssid) {
+                let n = &mut st.networks[idx];
+                if connected {
+                    n.connected = true;
+                    n.strength = strength.max(n.strength);
+                } else if !n.connected && strength > n.strength {
+                    n.strength = strength;
+                }
+                continue;
+            }
+            by_ssid.insert(ssid.clone(), st.networks.len());
             let sec = f.get(3).cloned().unwrap_or_default();
             st.networks.push(Network {
-                strength: f.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+                strength,
                 security: if sec.is_empty() || sec == "--" { "open".into() } else if sec.contains("802.1X") { "8021x".into() } else { "psk".into() },
                 known: known.contains(&ssid),
                 connected,
                 ssid,
             });
+        }
+        if st.connected.is_none() {
+            if let Some(conn) = active_conn {
+                if let Some(&idx) = by_ssid.get(&conn) {
+                    st.networks[idx].connected = true;
+                }
+                st.connected = Some(conn);
+            }
         }
         st.networks.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.strength.cmp(&a.strength)));
         st.ip = st.device.as_deref().and_then(ip_of);
