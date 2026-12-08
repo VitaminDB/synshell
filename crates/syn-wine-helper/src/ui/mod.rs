@@ -59,7 +59,7 @@ pub enum Phase {
 }
 
 /// Что предложить: известные пакеты (id, архитектура) и DLL, которых в базе нет.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Plan {
     pub items: Vec<(String, Arch)>,
     pub unknown: Vec<String>,
@@ -136,6 +136,47 @@ impl St {
 
     pub fn busy(&self) -> bool {
         matches!(self.phase.get_untracked(), Phase::Busy(..))
+    }
+
+    pub fn install_plan(
+        &self,
+        items: Vec<(String, Arch)>,
+        unknown: Vec<(String, Arch)>,
+        then: impl FnOnce(St) + Send + 'static,
+    ) {
+        if self.busy() || (items.is_empty() && unknown.is_empty()) {
+            return;
+        }
+        self.phase.set(Phase::Busy(t!("Поиск и установка…"), None));
+        let st = *self;
+        let db: Db = (*db()).clone();
+        std::thread::spawn(move || {
+            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            let r = crate::install::install_with_resolve(&db, &items, &unknown, &mut |p| {
+                if p.frac.is_some_and(|f| f > 0.0 && f < 1.0) && last.elapsed() < std::time::Duration::from_millis(100) {
+                    return;
+                }
+                last = std::time::Instant::now();
+                run_on_main_thread(move || st.phase.set(Phase::Busy(p.text, p.frac)));
+            });
+            run_on_main_thread(move || {
+                st.changed.update(|n| *n += 1);
+                match r {
+                    Ok((_, missing)) => {
+                        let mut p = (*st.plan.get_untracked()).clone();
+                        p.items.clear();
+                        p.unknown = missing;
+                        let all_ok = p.unknown.is_empty();
+                        st.plan.set(Arc::new(p));
+                        st.phase.set(Phase::Idle);
+                        if all_ok {
+                            then(st);
+                        }
+                    }
+                    Err(e) => st.phase.set(Phase::Error(format!("{e:#}"))),
+                }
+            });
+        });
     }
 
     /// Установка в фоне; `then` — на главном потоке после успеха.
@@ -297,8 +338,13 @@ fn run_with(mode: Mode, failed: Option<Failed>, gst: Option<GstAsk>) -> bool {
             if mode == Mode::Ask {
                 let plan = st.plan.get_untracked();
                 let tried = failed.as_ref().is_some_and(|f| f.already_tried()) || !plan.present.is_empty();
-                if !tried && !plan.items.is_empty() && plan.unknown.is_empty() {
-                    st.install(plan.items.clone(), ask::finish);
+                let arch = failed.as_ref().and_then(|f| f.arch());
+                if !tried && (!plan.items.is_empty() || (!plan.unknown.is_empty() && arch.is_some())) {
+                    let unknown: Vec<(String, Arch)> = match arch {
+                        Some(a) => plan.unknown.iter().map(|d| (d.clone(), a)).collect(),
+                        None => Vec::new(),
+                    };
+                    st.install_plan(plan.items.clone(), unknown, ask::finish);
                 }
             }
             root(st)

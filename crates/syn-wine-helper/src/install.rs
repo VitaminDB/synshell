@@ -103,7 +103,7 @@ fn collect(name: &str, data: &[u8], wants: &[Want]) -> BTreeMap<(Arch, String), 
     found
 }
 
-fn put(arch: Arch, dll: &str, bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn put(arch: Arch, dll: &str, bytes: &[u8]) -> Result<PathBuf> {
     let dir = crate::store::arch_dir(arch);
     std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
     let dst = dir.join(dll);
@@ -111,6 +111,29 @@ fn put(arch: Arch, dll: &str, bytes: &[u8]) -> Result<PathBuf> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, &dst)?;
     Ok(dst)
+}
+
+pub fn install_with_resolve(
+    db: &Db,
+    items: &[(String, Arch)],
+    unknown: &[(String, Arch)],
+    report: &mut dyn FnMut(Progress),
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    let mut written = if items.is_empty() {
+        Vec::new()
+    } else {
+        install(db, items, report)?
+    };
+    let mut still_missing = Vec::new();
+    for (dll, arch) in unknown {
+        let files = crate::resolve::install_dll_recursive(db, dll, *arch, report)?;
+        if files.is_empty() {
+            still_missing.push(dll.clone());
+        } else {
+            written.extend(files);
+        }
+    }
+    Ok((written, still_missing))
 }
 
 /// Удаляет DLL пакета из общего каталога.

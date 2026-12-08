@@ -130,7 +130,9 @@ pub fn page(st: St) -> W {
                 syngui::signal::quit_app();
             }));
         }
-        if !plan.items.is_empty() {
+        let arch = st.failed.get_untracked().and_then(|f| f.arch());
+        let has_work = !plan.items.is_empty() || (!plan.unknown.is_empty() && arch.is_some());
+        if has_work {
             let running = st.failed.get_untracked().is_some_and(|f| f.running);
             let label = if matches!(phase, Phase::Error(_)) {
                 t!("Повторить")
@@ -140,7 +142,11 @@ pub fn page(st: St) -> W {
                 t!("Установить и запустить")
             };
             let items = plan.items.clone();
-            row = row.child(Button::new(label).icon(icons::DOWNLOAD).class("primary").disabled(busy).on_click(move || st.install(items.clone(), finish)));
+            let unknown: Vec<(String, crate::pe::Arch)> = match arch {
+                Some(a) => plan.unknown.iter().map(|d| (d.clone(), a)).collect(),
+                None => Vec::new(),
+            };
+            row = row.child(Button::new(label).icon(icons::DOWNLOAD).class("primary").disabled(busy).on_click(move || st.install_plan(items.clone(), unknown.clone(), finish)));
         }
         vec![boxed(row)]
     });

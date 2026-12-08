@@ -24,6 +24,7 @@ mod install;
 mod launch;
 mod nsis;
 mod pe;
+mod resolve;
 mod scan;
 mod store;
 mod ui;
@@ -99,8 +100,7 @@ fn list() -> i32 {
     0
 }
 
-/// Пакеты по id или имени DLL; архитектуры — из `--arch` или все, что есть у пакета.
-fn resolve(db: &Db, args: Vec<String>) -> Result<Vec<(String, Arch)>, String> {
+fn resolve_args(db: &Db, args: Vec<String>) -> (Vec<(String, Arch)>, Vec<(String, Arch)>) {
     let mut archs: Option<Vec<Arch>> = None;
     let mut names = Vec::new();
     let mut it = args.into_iter();
@@ -113,41 +113,46 @@ fn resolve(db: &Db, args: Vec<String>) -> Result<Vec<(String, Arch)>, String> {
         }
     }
     let mut items = Vec::new();
+    let mut unknown = Vec::new();
     for n in names {
-        let pkg = db.package(&n).or_else(|| db.packages.iter().find(|p| p.provides(&n))).ok_or_else(|| t!("нет пакета или DLL «{n}»", n = n))?;
-        for a in archs.clone().unwrap_or_else(|| pkg.archs()) {
-            if pkg.pick(a).is_some() && !items.contains(&(pkg.id.clone(), a)) {
-                items.push((pkg.id.clone(), a));
+        if let Some(pkg) = db.package(&n).or_else(|| db.packages.iter().find(|p| p.provides(&n))) {
+            for a in archs.clone().unwrap_or_else(|| pkg.archs()) {
+                if pkg.pick(a).is_some() && !items.contains(&(pkg.id.clone(), a)) {
+                    items.push((pkg.id.clone(), a));
+                }
+            }
+        } else {
+            let dll = if n.to_ascii_lowercase().ends_with(".dll") { n } else { format!("{n}.dll") };
+            for a in archs.clone().unwrap_or_else(|| vec![Arch::X64, Arch::X86]) {
+                unknown.push((dll.clone(), a));
             }
         }
     }
-    Ok(items)
+    (items, unknown)
 }
 
 fn cli_install(args: Vec<String>) -> i32 {
     let db = Db::load();
-    let items = match resolve(&db, args) {
-        Ok(i) if !i.is_empty() => i,
-        Ok(_) => {
-            eprintln!("{}", t!("что поставить? (syn-wine-helper list)"));
-            return 2;
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
+    let (items, unknown) = resolve_args(&db, args);
+    if items.is_empty() && unknown.is_empty() {
+        eprintln!("{}", t!("что поставить? (syn-wine-helper list)"));
+        return 2;
+    }
     let mut last = String::new();
-    let r = install::install(&db, &items, &mut |p| {
+    let r = install::install_with_resolve(&db, &items, &unknown, &mut |p| {
         if p.stage != last {
             eprintln!("{}", p.stage);
             last = p.stage;
         }
     });
     match r {
-        Ok(files) => {
-            for f in files {
+        Ok((files, missing)) => {
+            for f in &files {
                 println!("{}", f.display());
+            }
+            if files.is_empty() && !missing.is_empty() {
+                eprintln!("{}", t!("не найдено: {m}", m = missing.join(", ")));
+                return 1;
             }
             0
         }
