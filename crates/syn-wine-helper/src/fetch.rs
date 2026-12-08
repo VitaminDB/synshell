@@ -32,7 +32,12 @@ pub fn fetch(src: &Source, progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf
     }
     std::fs::create_dir_all(path.parent().unwrap())?;
     let mut urls: Vec<String> = src.urls.clone();
-    urls.extend(src.urls.iter().map(|u| format!("https://web.archive.org/web/2020id_/{u}")));
+    urls.extend(
+        src.urls
+            .iter()
+            .filter(|u| !u.starts_with("https://web.archive.org/"))
+            .map(|u| format!("https://web.archive.org/web/2020id_/{u}")),
+    );
     let mut errors = Vec::new();
     for url in &urls {
         match try_url(url, src, &path, progress) {

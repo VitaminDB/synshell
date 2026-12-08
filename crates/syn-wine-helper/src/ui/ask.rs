@@ -10,7 +10,7 @@ use crate::launch::Failed;
 /// Пользователь согласился запускать (для `run` — main запускает Wine после окна).
 pub static ACCEPTED: AtomicBool = AtomicBool::new(false);
 
-fn finish(st: St) {
+pub(super) fn finish(st: St) {
     match st.mode {
         Mode::AskBeforeRun => {
             ACCEPTED.store(true, Ordering::SeqCst);

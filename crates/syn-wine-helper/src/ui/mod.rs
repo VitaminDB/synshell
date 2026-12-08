@@ -294,6 +294,13 @@ fn run_with(mode: Mode, failed: Option<Failed>, gst: Option<GstAsk>) -> bool {
             let mut st = St::new(mode, failed.clone());
             st.window = window;
             st.gst.set(gst.clone());
+            if mode == Mode::Ask {
+                let plan = st.plan.get_untracked();
+                let tried = failed.as_ref().is_some_and(|f| f.already_tried()) || !plan.present.is_empty();
+                if !tried && !plan.items.is_empty() && plan.unknown.is_empty() {
+                    st.install(plan.items.clone(), ask::finish);
+                }
+            }
             root(st)
         });
     ask::ACCEPTED.load(std::sync::atomic::Ordering::SeqCst)
