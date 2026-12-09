@@ -15,7 +15,7 @@ use synaptix_gen::image_stages as img;
 use synaptix_gen::music_stages as mus;
 use crate::{DeviceKind, ModelKind};
 
-use crate::server::flow::{mgr, read_context_tail, with_progress, VideoTailHandle};
+use crate::server::flow::{mgr, read_context_tail, read_end_context_tail, with_progress, VideoTailHandle};
 use crate::server::{devices, manager};
 
 type R = Result<(), String>;
@@ -268,13 +268,14 @@ fn h3_encode(cx: &mut Cx) -> R {
     let m = cx.handle::<H3Model>("model")?;
     let size = cx.opt_handle::<h3::Size>("latent")?.map(|s| *s).unwrap_or_default();
     let ctx_tail = read_context_tail(cx)?.map(|(_, t)| (*t).clone());
+    let end_ctx_tail = read_end_context_tail(cx)?.map(|(_, t)| (*t).clone());
     let prompt = cx.need("prompt")?;
     let negative = cx.str("negative");
     let first = if ctx_tail.is_some() { None } else { cx.file("first_frame").map(PathBuf::from) };
-    let last = cx.file("last_frame").map(PathBuf::from);
+    let last = if end_ctx_tail.is_some() { None } else { cx.file("last_frame").map(PathBuf::from) };
     let refs: Vec<PathBuf> = cx.files("refs").into_iter().map(PathBuf::from).collect();
     let ref_size = if cx.str("ref_size").as_deref() == Some("max") { h3::RefSize::Max } else { h3::RefSize::Match };
-    let cond = with_progress(cx, |_, _| on_device(&m.id, m.dev, "кодировщик H3", || m.m.encode_with_context(size, &prompt, negative.as_deref(), first.as_deref(), last.as_deref(), &refs, ref_size, ctx_tail, Some(&m.id))))?;
+    let cond = with_progress(cx, |_, _| on_device(&m.id, m.dev, "кодировщик H3", || m.m.encode_with_contexts(size, &prompt, negative.as_deref(), first.as_deref(), last.as_deref(), &refs, ref_size, ctx_tail, end_ctx_tail, Some(&m.id))))?;
     let label = format!("условие H3 {}", cond.label());
     cx.label = label.clone();
     cx.out("cond", Val::Handle(Handle::new(label, cond)));
@@ -296,10 +297,15 @@ fn h3_sample(cx: &mut Cx) -> R {
     let tail_path = cx.out_path("tail.safetensors");
     tail.save(&tail_path)?;
     let tail_lbl = tail.label();
+    let head = lat.head(ctx_frames, &m.id)?;
+    let head_path = cx.out_path("head.safetensors");
+    head.save(&head_path)?;
+    let head_lbl = head.label();
     let label = format!("{}, сид {seed}", lat.label);
     cx.label = label.clone();
     cx.out("latent", Val::Handle(Handle::new(label, lat)));
     cx.out("tail", Val::Handle(Handle::new(tail_lbl, VideoTailHandle { path: tail_path, tail: Arc::new(tail) })));
+    cx.out("head", Val::Handle(Handle::new(head_lbl, VideoTailHandle { path: head_path, tail: Arc::new(head) })));
     Ok(())
 }
 

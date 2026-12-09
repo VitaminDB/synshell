@@ -54,6 +54,11 @@
       "type": "file",
       "description": "хвост латента предыдущей сцены (.safetensors) — первая сцена продолжит его бесшовно; пусто — с нуля",
       "default": ""
+    },
+    "end_context": {
+      "type": "file",
+      "description": "голова латента следующей сцены (.safetensors) — ролик бесшовно сойдётся в начало следующей сцены; пусто — свободный конец",
+      "default": ""
     }
   },
   "nodes": [
@@ -74,7 +79,8 @@
       "lora": "{{lora}}",
       "width": "{{width}}",
       "height": "{{height}}",
-      "context": "{{context}}"
+      "context": "{{context}}",
+      "end_context": "{{end_context}}"
     },
     {
       "id": "film",

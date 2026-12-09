@@ -1564,12 +1564,11 @@ pub struct VideoParams {
     pub dfr: bool,
     pub diff_decoder: bool,
     pub strength: Option<f32>,
-    /// Файл латента хвоста (`.safetensors`): продолжить с хвоста без PNG.
     pub context: Option<String>,
-    /// Сколько латентных кадров сохранять в хвост (None/0 — по модели).
+    pub end_context: Option<String>,
     pub context_frames: Option<usize>,
-    /// Куда записать `.safetensors` латента хвоста этого ролика.
     pub tail_out: Option<String>,
+    pub head_out: Option<String>,
     /// H3: LoRA (путь; «off» — без неё; `None` — без LoRA, полные шаги) и сила.
     pub lora: Option<String>,
     pub lora_strength: Option<f32>,

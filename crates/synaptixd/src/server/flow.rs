@@ -482,14 +482,21 @@ impl VideoTailHandle {
     }
 }
 
-/// Прочитать вход `context` (`Val::Handle(VideoTailHandle)` или путь к `.safetensors`).
 pub fn read_context_tail(cx: &Cx) -> Result<Option<(PathBuf, Arc<synaptix_gen::tail::TailLatent>)>, String> {
-    if let Some(h) = cx.opt_handle::<VideoTailHandle>("context")? {
-        let fallback = cx.scratch().join("context.safetensors");
+    read_tail_port(cx, "context", "context.safetensors")
+}
+
+pub fn read_end_context_tail(cx: &Cx) -> Result<Option<(PathBuf, Arc<synaptix_gen::tail::TailLatent>)>, String> {
+    read_tail_port(cx, "end_context", "end_context.safetensors")
+}
+
+fn read_tail_port(cx: &Cx, port: &str, fallback_name: &str) -> Result<Option<(PathBuf, Arc<synaptix_gen::tail::TailLatent>)>, String> {
+    if let Some(h) = cx.opt_handle::<VideoTailHandle>(port)? {
+        let fallback = cx.scratch().join(fallback_name);
         let path = h.ensure_file(fallback)?;
         return Ok(Some((path, h.tail.clone())));
     }
-    if let Some(p) = cx.file("context") {
+    if let Some(p) = cx.file(port) {
         let pb = PathBuf::from(p);
         let tail = synaptix_gen::tail::TailLatent::load(&pb)?;
         return Ok(Some((pb, Arc::new(tail))));
@@ -605,7 +612,9 @@ fn wav_seconds(p: &std::path::Path) -> Option<f64> {
 
 fn video(cx: &mut Cx) -> R {
     let ctx = read_context_tail(cx)?;
+    let end_ctx = read_end_context_tail(cx)?;
     let tail_out = cx.out_path("tail.safetensors");
+    let head_out = cx.out_path("head.safetensors");
     let mut p = crate::VideoParams {
         negative: cx.str("negative"),
         width: cx.pos("width").map(|v| v as usize),
@@ -614,9 +623,8 @@ fn video(cx: &mut Cx) -> R {
         steps: cx.pos("steps").map(|v| v as usize),
         guidance: cx.pos("guidance").map(|v| v as f32),
         seed: cx.pos("seed").map(|v| v as u64),
-        // При продолжении с хвоста first_frame не используется.
         first_frame: if ctx.is_some() { None } else { cx.file("first_frame") },
-        last_frame: cx.file("last_frame"),
+        last_frame: if end_ctx.is_some() { None } else { cx.file("last_frame") },
         refs: cx.files("refs").into_iter().filter(|s| !s.is_empty()).collect(),
         audio: cx.file("audio"),
         source_video: cx.file("source_video"),
@@ -633,8 +641,10 @@ fn video(cx: &mut Cx) -> R {
         diff_decoder: cx.bool("diff_decoder"),
         strength: cx.pos("strength").map(|v| v as f32),
         context: ctx.as_ref().map(|(p, _)| p.display().to_string()),
+        end_context: end_ctx.as_ref().map(|(p, _)| p.display().to_string()),
         context_frames: cx.pos("context_frames").map(|v| v as usize),
         tail_out: Some(tail_out.display().to_string()),
+        head_out: Some(head_out.display().to_string()),
         // H3: LoRA узла (путь или «off»); не задана — без LoRA, полные шаги
         lora: cx.file("lora").or_else(|| cx.str("lora")),
         lora_strength: cx.pos("lora_strength").map(|v| v as f32),
@@ -678,11 +688,17 @@ fn video(cx: &mut Cx) -> R {
     cx.label = r.out.label;
     cx.out("video", Val::File(path));
     if let Some(tp) = r.out.tail.filter(|p| p.is_file()) {
-        // хвост и файлом: клиент продолжит ролик в следующем прогоне (сцена за сценой)
         cx.out("tail_file", Val::File(tp.clone()));
         if let Ok(th) = VideoTailHandle::from_file(tp) {
             let lbl = th.tail.label();
             cx.out("tail", Val::Handle(sf::Handle::new(lbl, th)));
+        }
+    }
+    if let Some(hp) = r.out.head.filter(|p| p.is_file()) {
+        cx.out("head_file", Val::File(hp.clone()));
+        if let Ok(hh) = VideoTailHandle::from_file(hp) {
+            let lbl = hh.tail.label();
+            cx.out("head", Val::Handle(sf::Handle::new(lbl, hh)));
         }
     }
     Ok(())
