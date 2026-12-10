@@ -8,6 +8,7 @@ mod dns;
 mod route;
 mod tbpf;
 mod traffic;
+mod usb_health;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
@@ -287,11 +288,13 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let mut dhcp = dhcp::Dhcp::default();
+    let mut usb_health = usb_health::UsbHealth::default();
     let ours = dhcp.ours();
     let mut last: Option<route::Plan> = None;
     loop {
         let cfg = shared.cfg.read().unwrap().clone();
         let modems = dhcp.tick(&cfg);
+        usb_health.tick(&modems);
         if *shared.usb.lock().unwrap() != modems {
             for m in modems.iter().filter(|m| m.choice.is_none() && !m.managed_elsewhere) {
                 tracing::info!("{}: USB-модем {} ({}) — ждём решения пользователя", m.iface, m.name, m.key);
