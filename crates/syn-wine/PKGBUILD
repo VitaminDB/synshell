@@ -7,7 +7,7 @@
 
 pkgname=syn-wine
 pkgver=11.19
-pkgrel=38
+pkgrel=39
 # мост Steam API из Proton (lsteamclient, steam.exe) — фиксированный коммит ValveSoftware/Proton
 _proton=ce53dd45cef6e51fbdb88524581dc1b0b11669fe
 # DXVK: x86_64 — релиз Valve/doitsujin; aarch64 — x64/aarch64/x32 из Hangover, arm64ec — своя сборка
@@ -17,6 +17,9 @@ _dxvk=3.1.1
 _hangover=11.16
 _dxvk_hangover=2.7.1
 _dxvk_arm64ec=3.1.1
+# vkd3d-proton (Direct3D 12 через Vulkan) — только x86_64: встроенный d3d12 Wine (vkd3d + wined3d) для игр UE4/UE5
+# не годится (ложная видеокарта «Intel HD Graphics 4000», падения через несколько минут игры). ARM64EC-сборки нет.
+_vkd3d_proton=3.2
 # FEX для i386 (libwow64fex.dll) — своя сборка того же коммита, что в Hangover $_hangover (build-fex-wow64.sh на
 # x86_64-хосте, llvm-mingw) с fex-precise-faults.patch: #DE при делении на ноль (ARM udiv/sdiv дают 0) и точный сбой
 # POP в память на странице под отслеживанием SMC (FEX перезапускал инструкцию с уже сдвинутым ESP — двойной pop);
@@ -32,7 +35,7 @@ _mono=11.3.0
 _gecko=2.47.4
 # DPI по умолчанию для новых префиксов на телефоне (aarch64; подобрано: минимум 180), на x86_64 — 96 как в Wine
 _dpi=180
-pkgdesc="Wine (development) with synshell patches: touch, Steam API bridge, syn-wine-helper, DXVK; ARM64EC/FEX on aarch64"
+pkgdesc="Wine (development) with synshell patches: touch, Steam API bridge, syn-wine-helper, DXVK, vkd3d-proton; ARM64EC/FEX on aarch64"
 arch=(x86_64 aarch64)
 url="https://www.winehq.org"
 license=(LGPL-2.1-or-later Zlib)
@@ -96,6 +99,7 @@ source=(
 )
 source_x86_64=(
   "https://github.com/doitsujin/dxvk/releases/download/v$_dxvk/dxvk-$_dxvk.tar.gz"
+  "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v$_vkd3d_proton/vkd3d-proton-$_vkd3d_proton.tar.zst"
   "https://github.com/wine-mono/wine-mono/releases/download/wine-mono-$_mono/wine-mono-$_mono-x86.tar.xz"
 )
 source_aarch64=(
@@ -104,7 +108,7 @@ source_aarch64=(
   "dxvk-$_dxvk_arm64ec-arm64ec.tar.gz"
   "libwow64fex-${_fex:0:7}.dll"
 )
-noextract=("proton-${_proton:0:7}.tar.gz" "dxvk-$_dxvk.tar.gz" "hangover_${_hangover}_dlls.tar" "dxvk-$_dxvk_arm64ec-arm64ec.tar.gz"
+noextract=("proton-${_proton:0:7}.tar.gz" "dxvk-$_dxvk.tar.gz" "vkd3d-proton-$_vkd3d_proton.tar.zst" "hangover_${_hangover}_dlls.tar" "dxvk-$_dxvk_arm64ec-arm64ec.tar.gz"
            "wine-gecko-$_gecko-x86.tar.xz" "wine-gecko-$_gecko-x86_64.tar.xz"
            "wine-mono-$_mono-x86.tar.xz" "wine-mono-$_mono-arm64.tar.xz")
 sha256sums=('4820066eda68e553d330239ffc628164a348d1c623e49d058e011c5a7cda95f1'
@@ -112,6 +116,7 @@ sha256sums=('4820066eda68e553d330239ffc628164a348d1c623e49d058e011c5a7cda95f1'
             '2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6'
             'fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814')
 sha256sums_x86_64=(SKIP
+                   '48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b'
                    '54a1b0111c3fe4b785eae688af94d27e64995707ad648b6fee8000381b80d298')
 sha256sums_aarch64=('227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf'
                     SKIP SKIP SKIP)
@@ -333,6 +338,11 @@ package() {
     bsdtar -xf "$srcdir/dxvk-$_dxvk.tar.gz" -C "$srcdir"
     for v in x64 x32; do
       install -Dm644 -t "$pkgdir/usr/share/dxvk/$v" "$srcdir/dxvk-$_dxvk/$v"/*.dll
+    done
+    # vkd3d-proton: d3d12/d3d12core, x64 -> system32, x86 -> syswow64 (тоже через setup-dxvk)
+    bsdtar -xf "$srcdir/vkd3d-proton-$_vkd3d_proton.tar.zst" -C "$srcdir"
+    for v in x64 x86; do
+      install -Dm644 -t "$pkgdir/usr/share/vkd3d-proton/$v" "$srcdir/vkd3d-proton-$_vkd3d_proton/$v"/d3d12{,core}.dll
     done
   fi
   install -Dm755 "$srcdir/setup-dxvk" "$pkgdir/usr/bin/setup-dxvk"

@@ -50,12 +50,15 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 
 {
   echo "=== $(date '+%F %T') $verb $*"
-  # первый запуск: создать префикс и поставить DXVK
+  # первый запуск: создать префикс и поставить DXVK; префиксы до vkd3d-proton (D3D12) — доставить его
   if [ ! -e "$WINEPREFIX/.dxvk-installed" ]; then
     echo "создание префикса $WINEPREFIX"
     mkdir -p "$WINEPREFIX"
     wineboot -u && wineserver -w
-    setup-dxvk install && touch "$WINEPREFIX/.dxvk-installed"
+    setup-dxvk install && touch "$WINEPREFIX/.dxvk-installed" "$WINEPREFIX/.vkd3d-proton-installed"
+    wineserver -w
+  elif [ ! -e "$WINEPREFIX/.vkd3d-proton-installed" ] && [ -d /usr/share/vkd3d-proton ]; then
+    setup-dxvk install && touch "$WINEPREFIX/.vkd3d-proton-installed"
     wineserver -w
   fi
   # Смена разрешения игрой — внутри Wine: игра рисует в выбранном в её настройках режиме, Wine

@@ -14,9 +14,9 @@ syn-wine is a pacman package (not a Cargo crate) built from upstream Wine 11.19 
 
 - **Touch** — Wayland and X11 touches reach Windows programs, including DirectInput.
 - **Steam API bridge from Proton** — `lsteamclient` and `steam.exe` from a pinned Proton commit: games that call `steam_api` start under this Wine with the Linux Steam client.
-- **Steam compatibility tool “syn-wine”** — `/usr/share/steam/compatibilitytools.d/syn-wine`: Windows games from the Steam library run on this Wine without Proton. Each game gets its own prefix next to its Steam data, DXVK is installed on the first start, and with the synshell compositor a game can get its own screen resolution (`[[x11_app]]`, “System Settings → Session → X11 programs”).
+- **Steam compatibility tool “syn-wine”** — `/usr/share/steam/compatibilitytools.d/syn-wine`: Windows games from the Steam library run on this Wine without Proton. Each game gets its own prefix next to its Steam data, DXVK and vkd3d-proton are installed on the first start (and added to older prefixes), and with the synshell compositor a game can get its own screen resolution (`[[x11_app]]`, “System Settings → Session → X11 programs”).
 - **Missing components** — when a program lacks a DLL (MFC, Visual Basic runtimes, OpenAL…) or a GStreamer codec, Wine calls [syn-wine-helper](../syn-wine-helper/README.md): a window offers to install it once for all prefixes and starts the program again.
-- **DXVK** — Direct3D 8–11 over Vulkan; `setup-dxvk install|uninstall` puts it into a prefix (x64 + x32 on x86_64, ARM64EC + x32 on aarch64).
+- **DXVK and vkd3d-proton** — Direct3D 8–11 (DXVK) and Direct3D 12 (vkd3d-proton 3.2, x86_64 only) over Vulkan; `setup-dxvk install|uninstall` puts both into a prefix (x64 + x32 on x86_64, DXVK ARM64EC + x32 on aarch64). Wine's built-in d3d12 is not enough for D3D12 games (UE4/UE5).
 - **Wine Mono 11.3.0 and Wine Gecko 2.47.4 in the package** — unpacked into `/usr/share/wine/{mono,gecko}`, shared by all prefixes, so a new prefix does not ask to download them. Mono is x86 on x86_64 and arm64 on aarch64; Gecko is x86 and x86_64 on both (used by x86 programs through WoW64/FEX and by x86_64 programs through ARM64EC).
 - **Fixes** — EmulateModeset under Xwayland (a game renders in its own mode, Wine scales it to the screen), swapchain, DPI, Media Foundation and window frame fixes; `.exe` files start through binfmt, Win32 font aliases for fontconfig.
 - **DLSS 5** — Wine sets `VKLayer_DLSS5=1` for its programs when “syn-wine games” is switched on in [syn-dlss](../syn-dlss/README.md) (package `syn-wine-dlss5`).
@@ -46,7 +46,7 @@ Optional: `synshell` (syn-wine-helper — missing DLLs), `ntsync-autoload` (NTSy
 
 ```sh
 wine setup.exe                   # as usual Wine
-setup-dxvk install               # DXVK into $WINEPREFIX (default ~/.wine)
+setup-dxvk install               # DXVK + vkd3d-proton into $WINEPREFIX (default ~/.wine)
 setup-dxvk uninstall
 ```
 
@@ -62,4 +62,4 @@ syn-wine is part of [synshell](../../README.md) — a Wayland desktop environmen
 
 ## License
 
-Wine — LGPL-2.1-or-later; DXVK — Zlib.
+Wine — LGPL-2.1-or-later; DXVK — Zlib; vkd3d-proton — LGPL-2.1-or-later.

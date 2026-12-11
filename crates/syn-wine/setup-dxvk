@@ -1,11 +1,15 @@
 #!/bin/sh
-# Установка/удаление DXVK в WINEPREFIX для syn-wine.
+# Установка/удаление DXVK (Direct3D 8–11) и vkd3d-proton (Direct3D 12) в WINEPREFIX для syn-wine.
 #   setup-dxvk install [arm64ec|x64|aarch64]   (по умолчанию: aarch64 — arm64ec, x86_64 — x64)
 #   setup-dxvk uninstall
+# vkd3d-proton ставится, если он есть в пакете (x86_64): встроенный d3d12 Wine (vkd3d поверх wined3d) игры
+# D3D12 (UE4/UE5) не тянет. dxgi при этом — от DXVK (vkd3d-proton работает поверх него).
 set -e
 
 DXVK_DIR=/usr/share/dxvk
+VKD3D_DIR=/usr/share/vkd3d-proton
 DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
+VKD3D_DLLS="d3d12 d3d12core"
 action=${1:-install}
 case "$(uname -m)" in aarch64) def=arm64ec ;; *) def=x64 ;; esac
 variant=${2:-$def}
@@ -23,15 +27,24 @@ install)
     [ -d "$syswow" ] && cp -f "$DXVK_DIR/x32/$d.dll" "$syswow/$d.dll"
     wine reg add 'HKCU\Software\Wine\DllOverrides' /v "$d" /d native /f >/dev/null
   done
-  echo "DXVK ($variant + x32) установлен в $prefix"
+  msg="DXVK ($variant + x32)"
+  if [ -d "$VKD3D_DIR/$variant" ]; then
+    for d in $VKD3D_DLLS; do
+      cp -f "$VKD3D_DIR/$variant/$d.dll" "$sys32/$d.dll"
+      [ -d "$syswow" ] && [ -e "$VKD3D_DIR/x86/$d.dll" ] && cp -f "$VKD3D_DIR/x86/$d.dll" "$syswow/$d.dll"
+      wine reg add 'HKCU\Software\Wine\DllOverrides' /v "$d" /d native /f >/dev/null
+    done
+    msg="$msg и vkd3d-proton"
+  fi
+  echo "$msg установлен в $prefix"
   ;;
 uninstall)
-  for d in $DLLS; do
+  for d in $DLLS $VKD3D_DLLS; do
     wine reg delete 'HKCU\Software\Wine\DllOverrides' /v "$d" /f >/dev/null 2>&1 || true
     rm -f "$sys32/$d.dll" "$syswow/$d.dll"
   done
   wineboot -u
-  echo "DXVK удалён из $prefix"
+  echo "DXVK и vkd3d-proton удалены из $prefix"
   ;;
 *)
   echo "использование: setup-dxvk install [arm64ec|x64|aarch64] | uninstall" >&2
