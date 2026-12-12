@@ -56,13 +56,14 @@
 // ---------------------------------------------------------------------------
 // Logging
 // ---------------------------------------------------------------------------
+static bool ListedGame();
 static bool LayerRequestedForLogging() {
     static const bool enabled = [] {
         const char* mixed = getenv("VKLayer_DLSS5");
         const char* upper = getenv("VKLAYER_DLSS5");
         const char* legacy = getenv("DLSSNR_ENABLE");
         return (mixed && mixed[0] == '1') || (upper && upper[0] == '1') ||
-               (legacy && legacy[0] == '1');
+               (legacy && legacy[0] == '1') || ListedGame();
     }();
     return enabled;
 }
@@ -842,6 +843,31 @@ static bool AuxiliaryProcess() {
     return excluded;
 }
 
+// Native Linux games the user listed in the DLSS 5 window: `$XDG_CONFIG_HOME/dlssnr/vulkan-games`,
+// one executable path per line. The window also writes the Vulkan loader's per-application
+// settings (`vulkan/loader_settings.d`), which is what puts this layer into such a game without
+// VKLayer_DLSS5 in its environment; this list is what makes the layer act once it is there.
+static bool ListedGame() {
+    char exe[4096] = {};
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return false;
+    exe[n] = '\0';
+    std::string dir;
+    if (const char* x = getenv("XDG_CONFIG_HOME"); x && *x) dir = x;
+    else if (const char* h = getenv("HOME"); h && *h) dir = std::string(h) + "/.config";
+    else return false;
+    FILE* f = std::fopen((dir + "/dlssnr/vulkan-games").c_str(), "r");
+    if (!f) return false;
+    char line[4096];
+    bool found = false;
+    while (!found && std::fgets(line, sizeof(line), f)) {
+        line[std::strcspn(line, "\r\n")] = '\0';
+        found = line[0] && std::strcmp(line, exe) == 0;
+    }
+    std::fclose(f);
+    return found;
+}
+
 static bool LayerEnabled() {
     static const bool e = [] {
         if (DuplicateLayerCopy()) return false;
@@ -849,7 +875,8 @@ static bool LayerEnabled() {
         const char* upper = getenv("VKLAYER_DLSS5");
         if ((v && v[0] == '1') || (upper && upper[0] == '1')) return true;
         const char* o = getenv("DLSSNR_ENABLE");
-        return o && o[0] == '1';
+        if (o && o[0] == '1') return true;
+        return ListedGame();
     }();
     return e && !AuxiliaryProcess();
 }

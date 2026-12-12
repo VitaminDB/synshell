@@ -200,6 +200,26 @@ fn status_card(st: St) -> W {
                 ),
             );
         }
+        for (exe, _) in st.untracked_games.get() {
+            let name = crate::config::game_title(&exe);
+            let exe2 = exe.clone();
+            col = col.child(
+                DecoratedBox::new().class("banner banner-info").child(
+                    Row::new()
+                        .gap(12.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(icon(icons::GAME).class("ic info-ic"))
+                        .child(
+                            Column::new()
+                                .gap(2.0)
+                                .class("grow")
+                                .child(Text::new(t!("«{g}» идёт без DLSS 5", g = name)).max_lines(2).class("banner-title"))
+                                .child(Text::new(t!("Это Linux-игра на Vulkan: слой в неё не загружен. Включите — и DLSS 5 заработает с её следующего запуска.")).max_lines(3).class("hint")),
+                        )
+                        .child(Button::new(t!("Включить для игры")).class("btn primary").on_click(move || st.add_vulkan_game(&exe2))),
+                ),
+            );
+        }
         if s.model_missing {
             col = col.child(
                 DecoratedBox::new().class("banner").child(

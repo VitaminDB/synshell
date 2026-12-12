@@ -93,6 +93,7 @@ pub fn simple(st: St) -> Vec<W> {
             }),
         ),
         c::row(t!("Видеоплеер"), t!("Кнопка «Фильтры» в шапке плеера. У видео свой профиль — эти настройки на него не действуют"), Text::new("").class("hint")),
+        vulkan_games_rows(st),
     ];
 
     let mut out = vec![super::presets::group(st), c::group_reset(st, t!("Картинка"), K_PICTURE, look), super::passes::group(st), c::group(t!("Где работает"), where_rows)];
@@ -135,6 +136,30 @@ pub fn simple(st: St) -> Vec<W> {
 
 fn reset_all_row(st: St) -> W {
     c::row(t!("Сбросить всё"), t!("Все настройки и проходы — по умолчанию; свои пресеты останутся"), Button::new(t!("Сбросить…")).icon(icons::RESET).class("btn ghost").on_click(move || st.reset_open.set(true)))
+}
+
+/// «Linux-игры»: нативные Vulkan-игры, в которых слой включён списком (без переменной окружения).
+fn vulkan_games_rows(st: St) -> W {
+    boxed(Reactive::new(move || -> Vec<W> {
+        syngui::i18n::subscribe();
+        let list = st.vulkan_games.get();
+        let mut col = Column::new().cross_axis_alignment(CrossAxisAlignment::Stretch);
+        col = col.child(c::row(
+            t!("Linux-игры"),
+            t!("Нативные игры на Vulkan: слой включается сам, без переменной VKLayer_DLSS5=1 — со следующего запуска игры"),
+            Button::new(t!("Добавить…")).icon(icons::ADD).class("btn").on_click(move || st.pick_vulkan_game()),
+        ));
+        for exe in list {
+            let e2 = exe.clone();
+            col = col.child(DecoratedBox::new().class("row-sep"));
+            col = col.child(c::row(
+                crate::config::game_title(&exe),
+                exe.clone(),
+                icon_button(icons::DELETE, t!("Убрать из списка"), "tb-btn", move || st.remove_vulkan_game(&e2)),
+            ));
+        }
+        vec![boxed(col)]
+    }))
 }
 
 pub fn rendering(st: St) -> Vec<W> {

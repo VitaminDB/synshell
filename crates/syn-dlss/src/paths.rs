@@ -148,3 +148,14 @@ pub fn discover_runners() -> Vec<(String, PathBuf)> {
     }
     out
 }
+
+/// Linux-игры (Vulkan), в которых слой работает без переменной VKLayer_DLSS5: путь к исполняемому
+/// файлу на строку. Слой читает его сам (`ListedGame` в layer.cpp).
+pub fn vulkan_games_file() -> PathBuf {
+    config_dir().join("vulkan-games")
+}
+
+/// Настройки загрузчика Vulkan по программам: ими слой попадает в игры из списка.
+pub fn loader_settings_file() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("vulkan/loader_settings.d/vk_loader_settings.json")
+}

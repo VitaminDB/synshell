@@ -727,6 +727,14 @@ mod tests {
     /// Каждый встроенный пресет: все ключи известны окну, после применения он не «изменён», а
     /// повторное применение ничего не меняет.
     #[test]
+    fn vulkan_games_settings() {
+        let j = loader_settings_json(&["/g/Fable \"2\".x86_64".into(), "/g/b".into()]);
+        assert!(j.contains(r#""app_keys": ["/g/Fable \"2\".x86_64", "/g/b"]"#), "{j}");
+        assert!(j.contains("VK_LAYER_NV_dlssnr_32") && j.contains("unordered_layer_location"));
+        assert_eq!(game_title("/x/Fable Return to Albion.x86_64"), "Fable Return to Albion");
+    }
+
+    #[test]
     fn builtins_apply_clean() {
         for b in BUILTINS {
             let (_buf, h) = header();
@@ -740,4 +748,113 @@ mod tests {
             assert!(!apply_preset(h, &ini), "{}: повтор что-то поменял", b.id);
         }
     }
+}
+
+// ─── Linux-игры (Vulkan) ────────────────────────────────────────────────────
+
+/// Linux-игры из списка: пути к исполняемым файлам.
+pub fn vulkan_games() -> Vec<String> {
+    std::fs::read_to_string(crate::paths::vulkan_games_file())
+        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Настройки загрузчика Vulkan: для каждой игры списка слой включён (64 и 32 бит), остальные
+/// слои — как обычно. Программы не из списка файл не затрагивает.
+pub fn loader_settings_json(games: &[String]) -> String {
+    let keys: Vec<String> = games.iter().map(|g| json_str(g)).collect();
+    format!(
+        r#"{{
+  "file_format_version": "1.0.0",
+  "settings_array": [
+    {{
+      "app_keys": [{keys}],
+      "stderr_log": [],
+      "log_locations": [],
+      "layers": [
+        {{ "control": "on", "name": "VK_LAYER_NV_dlssnr", "path": "/usr/share/vulkan/implicit_layer.d/VK_LAYER_NV_dlssnr.x86_64.json", "treat_as_implicit_manifest": true }},
+        {{ "control": "on", "name": "VK_LAYER_NV_dlssnr_32", "path": "/usr/share/vulkan/implicit_layer.d/VK_LAYER_NV_dlssnr.i686.json", "treat_as_implicit_manifest": true }},
+        {{ "control": "unordered_layer_location" }}
+      ]
+    }}
+  ]
+}}
+"#,
+        keys = keys.join(", ")
+    )
+}
+
+/// Записать список Linux-игр и настройки загрузчика Vulkan. Чужой файл настроек загрузчика
+/// (vkconfig) не перезаписывается — ошибка.
+pub fn set_vulkan_games(games: &[String]) -> std::io::Result<()> {
+    let list = crate::paths::vulkan_games_file();
+    let settings = crate::paths::loader_settings_file();
+    if let Ok(old) = std::fs::read_to_string(&settings) {
+        if !old.contains("VK_LAYER_NV_dlssnr") {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, settings.display().to_string()));
+        }
+    }
+    if let Some(d) = list.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&list, games.iter().map(|g| format!("{g}\n")).collect::<String>())?;
+    if games.is_empty() {
+        let _ = std::fs::remove_file(&settings);
+        return Ok(());
+    }
+    if let Some(d) = settings.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = settings.with_extension("json.tmp");
+    std::fs::write(&tmp, loader_settings_json(games))?;
+    std::fs::rename(tmp, settings)
+}
+
+/// Запущенные Vulkan-программы без слоя DLSS 5, похожие на игры: исполняемый файл не из системы
+/// (`/usr`, `/opt`), не Wine (там свой переключатель), не программы synshell. Путь к файлу, pid.
+pub fn vulkan_games_without_layer() -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let listed = vulkan_games();
+    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { continue };
+        let exe = exe.to_string_lossy().to_string();
+        if exe.starts_with("/usr/") || exe.starts_with("/opt/") || exe.contains("/wine") || exe.ends_with("-preloader") || exe.contains("/target/") {
+            continue;
+        }
+        if listed.contains(&exe) || out.iter().any(|(p, _)| *p == exe) {
+            continue;
+        }
+        let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else { continue };
+        if maps.contains("libvulkan.so") && !maps.contains("libVkLayer_NV_dlssnr") {
+            out.push((exe, pid));
+        }
+    }
+    out
+}
+
+/// Имя игры для окна: файл без пути и расширения (`Fable Return to Albion.x86_64` → `Fable Return to Albion`).
+pub fn game_title(exe: &str) -> String {
+    let base = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| exe.to_string());
+    for ext in [".x86_64", ".x86", ".bin", ".sh", ".AppImage"] {
+        if let Some(b) = base.strip_suffix(ext) {
+            return b.to_string();
+        }
+    }
+    base
 }

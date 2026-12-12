@@ -135,6 +135,10 @@ pub struct St {
     pub details: RwSignal<bool>,
     /// Применён профиль игры (профиль с её именем): правки сохраняются в него, а не в config.ini.
     pub game_profile: RwSignal<Option<String>>,
+    /// Linux-игры (Vulkan), в которых слой включён списком.
+    pub vulkan_games: RwSignal<Vec<String>>,
+    /// Запущенные Vulkan-игры без слоя: путь, pid (опрос раз в 3 с).
+    pub untracked_games: RwSignal<Vec<(String, u32)>>,
 }
 
 struct Poll {
@@ -177,6 +181,8 @@ impl St {
             advanced: use_signal(ini.get("ui_advanced") == Some("1")),
             details: use_signal(false),
             game_profile: use_signal(std::fs::read_to_string(paths::game_profile_mark()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+            vulkan_games: use_signal(config::vulkan_games()),
+            untracked_games: use_signal(Vec::new()),
         };
         // Сохранённые настройки — в общую память до первой страницы: окно открывается на том, что
         // оставил прошлый сеанс (как restoreSettings Qt-окна).
@@ -214,6 +220,7 @@ impl St {
     }
 
     pub fn poll(self) {
+        self.poll_games();
         let Some(h) = header() else {
             self.status.set(Status { model_missing: self.model_missing(), ..Status::default() });
             return;
@@ -285,6 +292,66 @@ impl St {
             drop(p);
             self.save();
         }
+    }
+
+    /// Vulkan-игры без слоя — не чаще раза в 3 с (обход /proc).
+    fn poll_games(self) {
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        {
+            let mut l = LAST.lock().unwrap();
+            if l.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                return;
+            }
+            *l = Some(std::time::Instant::now());
+        }
+        let found = config::vulkan_games_without_layer();
+        if self.untracked_games.get_untracked() != found {
+            self.untracked_games.set(found);
+        }
+    }
+
+    /// Включить слой для Linux-игры (с её следующего запуска).
+    pub fn add_vulkan_game(self, exe: &str) {
+        let mut list = config::vulkan_games();
+        if !list.iter().any(|g| g == exe) {
+            list.push(exe.to_string());
+        }
+        match config::set_vulkan_games(&list) {
+            Ok(()) => {
+                self.vulkan_games.set(list);
+                self.untracked_games.update(|v| v.retain(|(p, _)| p != exe));
+                self.toast(t!("DLSS 5 включён для «{g}» — перезапустите игру", g = config::game_title(exe)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.toast(t!("Настройки загрузчика Vulkan заняты другой программой (vkconfig): {p}", p = e))
+            }
+            Err(e) => self.toast(t!("Не удалось включить: {e}", e = e)),
+        }
+    }
+
+    pub fn remove_vulkan_game(self, exe: &str) {
+        let mut list = config::vulkan_games();
+        list.retain(|g| g != exe);
+        match config::set_vulkan_games(&list) {
+            Ok(()) => self.vulkan_games.set(list),
+            Err(e) => self.toast(t!("Не удалось убрать: {e}", e = e)),
+        }
+    }
+
+    /// Выбрать исполняемый файл Linux-игры.
+    pub fn pick_vulkan_game(self) {
+        let start = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Storage/Games");
+        std::thread::spawn(move || {
+            let r = syn_system::portal_files::pick(&t!("Исполняемый файл игры"), false, &start, &[]);
+            run_on_main_thread(move || match r {
+                Ok(Some(p)) => {
+                    let p = p.canonicalize().unwrap_or(p);
+                    self.add_vulkan_game(&p.display().to_string());
+                }
+                Ok(None) => {}
+                Err(e) => self.toast(t!("Окно выбора файла недоступно: {e}", e = e)),
+            });
+        });
     }
 
     /// Запись настройки из окна: в общую память сразу, в config.ini — с ближайшим опросом.
