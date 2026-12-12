@@ -149,6 +149,6 @@ SegmentedButton { background-color: var(--input-bg); color: var(--fg); border-wi
 .ok-ic { icon-color: #43a047; icon-size: 18px; }
 .row-label.strong { font-weight: 600; }
 .warn-text { color: var(--warning); }
-.preset-scroll { max-height: 460px; }
+.preset-scroll { max-height: 620px; }
 .btn.danger { background-color: #e53935; color: #ffffff; icon-color: #ffffff; }
 .btn.danger:hover { background-color: #c62828; }

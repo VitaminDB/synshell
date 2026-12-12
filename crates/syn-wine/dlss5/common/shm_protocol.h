@@ -37,7 +37,7 @@ static constexpr uint32_t kShmMagic = 0x32524E47;
 // 64 KiB because VK_EXT_external_memory_host demands the imported pointer meet
 // minImportedHostPointerAlignment and NVIDIA answers 64 KiB, and the dma-buf exchange and HDR
 // and round-trip attribution. A stale mapping of either lineage must be re-created, not half-read.
-static constexpr uint32_t kShmVersion = 20;
+static constexpr uint32_t kShmVersion = 22;
 
 
 static constexpr uint32_t kMaxW = 7680, kMaxH = 4320;
@@ -62,6 +62,10 @@ static constexpr size_t kNameBytes = 128;
 // entry that does not name a field, follows the global setting -- which is what makes "pass 3 is
 // gentler" expressible without restating everything else about pass 3.
 enum PassOverrideBit : uint32_t {
+    // High bit: this pass is explicitly using per-pass settings rather than
+    // following the global controls. Layout is unchanged, so the protocol
+    // version does not move; older builds simply ignore the bit.
+    kPassEnabled = 1u << 31,
     kOverrideIntensity = 1u << 0,
     kOverrideLocalStructure = 1u << 1,
     kOverrideLocalTone = 1u << 2,
@@ -228,7 +232,7 @@ struct PassTuning {
     float sharpness = 0.0f;
     uint32_t style = 0;
     uint32_t preset = 0;
-    uint32_t autoMask = 1;
+    uint32_t autoMask = 0;  // disabled: with synthetic guides it suppresses the model edit
 
     bool SameCreateParams(const PassTuning& o) const {
         // Everything the model latches when its feature is built. Sharpness is absent because it is
@@ -273,6 +277,10 @@ struct ShmHeader {
     std::atomic<uint32_t> localStructureBits;
     std::atomic<uint32_t> skinStructureBits;
     std::atomic<uint32_t> sharpnessBits;
+    std::atomic<uint32_t> globalToneBits;
+    std::atomic<uint32_t> perfModeBits;
+    std::atomic<uint32_t> maskBlendBits;
+    std::atomic<uint32_t> modelMaskBits;
 
     // --- the composition ---------------------------------------------------------------------
     // How much of the model's edit reaches the frame, and how much of it is allowed to be colour
@@ -533,6 +541,10 @@ struct ShmHeader {
     std::atomic<uint32_t> sdr16Multipass;
     std::atomic<uint32_t> mvecPixelSize;
 
+    // Share each active pass's intensity across the chain (intensity / active
+    // passes) instead of letting the last pass set the whole picture's strength.
+    std::atomic<uint32_t> passAverage;
+
 };
 
 static_assert(sizeof(ShmHeader) <= kHeaderBytes, "ShmHeader outgrew its region");
@@ -548,13 +560,13 @@ static_assert(sizeof(ShmHeader) <= kHeaderBytes, "ShmHeader outgrew its region")
 // The version check already existed to prevent exactly that; what was missing was anything to make
 // someone remember to use it. If these fire, the layout changed: bump kShmVersion in the same commit,
 // then update these numbers.
-static_assert(sizeof(ShmHeader) == 1968, "the header layout changed -- bump kShmVersion");
+static_assert(sizeof(ShmHeader) == 1988, "the header layout changed -- bump kShmVersion");
 
 static_assert(offsetof(ShmHeader, enabled) == 44, "layout changed -- bump kShmVersion");
-static_assert(offsetof(ShmHeader, transferStrengthBits) == 88, "layout changed -- bump kShmVersion");
-static_assert(offsetof(ShmHeader, helperState) == 176, "layout changed -- bump kShmVersion");
-static_assert(offsetof(ShmHeader, pass) == 780, "layout changed -- bump kShmVersion");
-static_assert(offsetof(ShmHeader, mvecEnabled) == 1860, "layout changed -- bump kShmVersion");
+static_assert(offsetof(ShmHeader, transferStrengthBits) == 104, "layout changed -- bump kShmVersion");
+static_assert(offsetof(ShmHeader, helperState) == 192, "layout changed -- bump kShmVersion");
+static_assert(offsetof(ShmHeader, pass) == 796, "layout changed -- bump kShmVersion");
+static_assert(offsetof(ShmHeader, mvecEnabled) == 1876, "layout changed -- bump kShmVersion");
 
 inline uint32_t FloatToBits(float f) {
     uint32_t u = 0;
@@ -675,12 +687,16 @@ inline void ShmInitDefaults(ShmHeader* h) {
     h->format.store(1);
     h->passes.store(1);
     h->enabled.store(1);
-    h->autoMask.store(1);
+    h->autoMask.store(0);
     h->intensityBits.store(FloatToBits(1.0f));
     h->localToneBits.store(FloatToBits(1.0f));
     h->localStructureBits.store(FloatToBits(1.0f));
     h->skinStructureBits.store(FloatToBits(-1.0f));
     h->sharpnessBits.store(FloatToBits(0.0f));
+    h->globalToneBits.store(FloatToBits(1.0f));
+    h->perfModeBits.store(0u);
+    h->maskBlendBits.store(0u);
+    h->modelMaskBits.store(0xFFFFFFFFu);
 
     h->transferStrengthBits.store(FloatToBits(1.0f));
     h->colourStrengthBits.store(FloatToBits(1.0f));
@@ -716,6 +732,7 @@ inline void ShmInitDefaults(ShmHeader* h) {
 
     h->ratioSmoothPercent.store(100);
     h->sdr16Multipass.store(0);
+    h->passAverage.store(0);
 
 
     for (uint32_t i = 0; i < kMaxPasses; ++i) {
@@ -729,7 +746,7 @@ inline void ShmInitDefaults(ShmHeader* h) {
         // is switched on later starts from what the rest of the frame is already doing.
         h->pass[i].style.store(0);
         h->pass[i].preset.store(0);
-        h->pass[i].autoMask.store(1);
+        h->pass[i].autoMask.store(0);
     }
 }
 

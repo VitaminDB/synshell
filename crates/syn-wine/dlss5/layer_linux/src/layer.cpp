@@ -32,6 +32,7 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -585,10 +586,12 @@ struct SwapchainState {
     bool leg2Pending = false;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cb = VK_NULL_HANDLE;
-    // Reused by the present path; resizing only occurs when an unusual caller supplies more waits.
-    std::vector<VkPipelineStageFlags> waitStages;
     bool ready = false;
     bool passThrough = false;
+    // The present queue's submit count when this swapchain was last presented. A count that has
+    // not moved since means the application submitted nothing new to that queue for this image,
+    // so the capture copy cannot be ordered behind the frame's work by queue order alone.
+    uint64_t submitsAtLastPresent = 0;
 
     // The pass. Owns every surface it needs, including the transport pair -- the shared-memory
     // regions themselves when the driver will import them, host-visible staging when it will not.
@@ -646,6 +649,21 @@ struct DeviceChain {
     ShmMap shm;
     uint64_t framesComposed = 0;
     uint64_t framesPassedThrough = 0;
+    // What the application has submitted, and where.
+    //
+    // A present is only valid after the work that produces the image has been submitted, so a
+    // submit of the application's own on the queue being presented is enough to order a capture
+    // copy behind that work without touching the application's wait semaphores. The counter says
+    // whether there was such a submit since this swapchain was last presented, so a frame whose
+    // image came from somewhere else is not mistaken for one that did.
+    uint64_t submitCounter = 0;
+    VkQueue lastSubmitQueue = VK_NULL_HANDLE;
+    // Submits counted per queue. The frame's work has to have been submitted to the queue being
+    // presented for queue order to place the capture copy behind it. A device-wide "last submit"
+    // is not enough: the frame generation in this chain submits its own work on a queue of its
+    // own, and that submit would be the last one seen even though the frame itself was rendered
+    // somewhere else.
+    std::unordered_map<VkQueue, uint64_t> queueSubmits;
     // Phase 5: the dma-buf exchange. The export sequences last imported; a new sequence means the
     // image behind the descriptor changed and the reference is taken again.
     uint32_t proxySeqSeen = 0;
@@ -714,18 +732,31 @@ static std::string LayerObjectPath() {
 // everything through, which turns a corrupted picture or a hang into one warning line.
 //
 // The claim is the object's own path rather than a bare flag, so a second call into the same copy --
-// which is legal, the loader may negotiate more than once -- is told apart from a second copy.
+// which is legal, the loader may negotiate more than once -- is told apart from a second copy. It is
+// prefixed with the id of this process image because the environment is inherited: a 64-bit launcher
+// with the layer that starts a 32-bit game would otherwise hand its claim to the game's own copy and
+// turn it inert. The kernel places fresh random bytes (AT_RANDOM) at every exec, so the id changes for
+// a child process and for a program exec'd in place, and stays equal for both copies of one image.
 static bool DuplicateLayerCopy() {
     static const bool dup = [] {
         const std::string self = LayerObjectPath();
+        std::string image;
+        const auto* random = reinterpret_cast<const unsigned char*>(getauxval(AT_RANDOM));
+        for (int i = 0; random && i < 16; i++) {
+            char hex[3];
+            snprintf(hex, sizeof(hex), "%02x", random[i]);
+            image += hex;
+        }
+        image += ":";
         const char* claimed = getenv("DLSSNR_LAYER_OBJECT");
-        if (claimed && *claimed) {
-            if (self.empty() || self == claimed) return false;
+        if (claimed && strncmp(claimed, image.c_str(), image.size()) == 0) {
+            const char* other = claimed + image.size();
+            if (self.empty() || self == other) return false;
             Log("[layer] another copy is already loaded from %s; this copy (%s) stays inert. "
-                "Remove one of the implicit-layer manifests.", claimed, self.c_str());
+                "Remove one of the implicit-layer manifests.", other, self.c_str());
             return true;
         }
-        if (!self.empty()) setenv("DLSSNR_LAYER_OBJECT", self.c_str(), 0);
+        if (!self.empty()) setenv("DLSSNR_LAYER_OBJECT", (image + self).c_str(), 1);
         return false;
     }();
     return dup;
@@ -758,6 +789,59 @@ static void PollHotkeys(DeviceChain* dc) {
     Log("[hotkey] %s -> neural rendering %s", dlssnr::KeyNameFromCode(key), wasOn ? "off" : "on");
 }
 
+// Steam's in-game overlay, and anything else that composites on top of the game rather than being the
+// game.
+//
+// The layer presents by consuming the caller's wait semaphores in its own submit and then presenting
+// with none, because that submit is the first thing to touch the swapchain image. A Vulkan semaphore is
+// one-shot: whoever waits on it consumes it. That is safe while this layer is the only present-path
+// consumer, and is a wait that never completes once something else in the chain also expects those
+// semaphores -- which is exactly what Steam's overlay is. In gameoverlayui the failure is an assert in
+// the compositor, SerializedSurface.cpp OnChromePaintBufferClientDisconnect, repeating every ten
+// seconds as Steam respawns it.
+//
+// VKLayer_DLSS5=1 reaches gameoverlayui by ordinary environment inheritance, so the overlay process ends
+// up running this layer inside Chromium's own compositor, stacked with steamoverlayvulkanlayer.so.
+// Nothing the overlay draws needs neural rendering, so the fix is to stand aside there rather than to
+// make the present path safe for two consumers.
+//
+// Overridable with DLSSNR_ALLOW_OVERLAY=1 for anyone who wants the old behaviour back.
+static bool AuxiliaryProcess() {
+    static const bool excluded = [] {
+        if (const char* o = getenv("DLSSNR_ALLOW_OVERLAY"); o && o[0] == '1') return false;
+
+        char name[64] = {};
+        // /proc/self/comm truncates at 15 characters, which is enough for these but not for
+        // steamoverlayrenderer, so the exe basename is used and comm is only the fallback.
+        if (readlink("/proc/self/exe", name, sizeof(name) - 1) > 0) {
+            const char* base = strrchr(name, '/');
+            std::snprintf(name, sizeof(name), "%s", base ? base + 1 : name);
+        }
+        if (!name[0]) {
+            if (FILE* f = std::fopen("/proc/self/comm", "r")) {
+                if (std::fgets(name, sizeof(name), f)) {
+                    name[std::strcspn(name, "\r\n")] = '\0';
+                }
+                std::fclose(f);
+            }
+        }
+        if (!name[0]) return false;
+
+        static const char* kAuxiliary[] = {
+            "gameoverlayui", "steamoverlayrenderer", "steamwebhelper",
+            "steamerrorreporter", "steamfossilize",
+        };
+        for (const char* a : kAuxiliary) {
+            if (std::strcmp(name, a) == 0) {
+                Log("[layer] standing aside: this is %s, not the game", name);
+                return true;
+            }
+        }
+        return false;
+    }();
+    return excluded;
+}
+
 static bool LayerEnabled() {
     static const bool e = [] {
         if (DuplicateLayerCopy()) return false;
@@ -767,7 +851,7 @@ static bool LayerEnabled() {
         const char* o = getenv("DLSSNR_ENABLE");
         return o && o[0] == '1';
     }();
-    return e;
+    return e && !AuxiliaryProcess();
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +933,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_EnumeratePhysicalDevices(
 // ---------------------------------------------------------------------------
 // Device hooks
 // ---------------------------------------------------------------------------
+// How long the present path will park on the GPU before it gives the frame up.
+//
+// Nothing on this path may wait without a bound. A fence whose signal never comes -- a semaphore
+// consumed elsewhere in the layer chain, a queue stalled behind one -- would park the render thread
+// for the rest of the session, and a game's own watchdog turns that into a crash report rather than
+// a stutter. One second rides out a compile hitch or a busy queue and still leaves the application
+// making progress; a timeout costs the composition of one swapchain, not the process.
+static constexpr uint64_t kPresentFenceWaitNs = 1000ull * 1000ull * 1000ull;
+
 // Both declared here for the idle repaint, which draws a frame the application did not ask for.
 static bool ProcessPresent(DeviceChain* dc, SwapchainState& sc, VkQueue queue,
                            VkImage swapchainImage, uint32_t waitCount, const VkSemaphore* pWaits,
@@ -1513,8 +1606,20 @@ static bool ProcessPresent(DeviceChain* dc, SwapchainState& sc, VkQueue queue,
     // than at the end of that frame keeps the game thread out of the GPU's way for the whole of the
     // helper's round trip. The capture pair that compose recorded lands with it.
     if (sc.leg2Pending) {
-        if (!NoteVk(dc, dc->vkWaitForFences(d, 1, &sc.fenceLeg2, VK_TRUE, UINT64_MAX),
-                    "vkWaitForFences(leg2)"))
+        const VkResult leg2 = dc->vkWaitForFences(d, 1, &sc.fenceLeg2, VK_TRUE, kPresentFenceWaitNs);
+        if (leg2 == VK_TIMEOUT) {
+            // The command buffer and the composed surfaces belong to a submit that has not landed,
+            // and nothing here may touch them until it does. Whatever that submit could be waiting
+            // on sits behind it on this queue, so waiting again is waiting for good: the frame is
+            // given up and the swapchain takes the fail-open path. See kPresentFenceWaitNs.
+            static std::atomic<uint32_t> n{0};
+            const uint32_t k = n.fetch_add(1);
+            if (k < 3) Log("[layer] leg2 fence still pending after %llu ms; swapchain passes through",
+                           (unsigned long long) (kPresentFenceWaitNs / 1000000ull));
+            sc.passThrough = true;
+            return false;
+        }
+        if (!NoteVk(dc, leg2, "vkWaitForFences(leg2)"))
             return false;
         dc->vkResetFences(d, 1, &sc.fenceLeg2);
         sc.leg2Pending = false;
@@ -1646,13 +1751,39 @@ static bool ProcessPresent(DeviceChain* dc, SwapchainState& sc, VkQueue queue,
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
 
-    // Only the first submit waits: the later one is ordered behind it on the same queue and fenced
-    // besides, and a binary semaphore may be waited on once per signal.
-    if (sc.waitStages.size() < waitCount)
-        sc.waitStages.resize(waitCount, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    si.waitSemaphoreCount = waitCount;
-    si.pWaitSemaphores = waitCount ? waitSemaphores : nullptr;
-    si.pWaitDstStageMask = waitCount ? sc.waitStages.data() : nullptr;
+    // The application's wait semaphores are not taken.
+    //
+    // A binary semaphore may be waited on once, and the present path here can have more than one
+    // consumer: the overlay, and the frame generation that sits in this same chain when the game
+    // has it turned on. Taking the application's waits and then presenting with none satisfies
+    // this layer alone -- the dependency the waits expressed is carried by queue order instead --
+    // but it starves every other consumer of those semaphores, and the wait that never completes
+    // is a frame that never arrives. The game then sits on its render thread until its own
+    // watchdog gives up on it.
+    //
+    // The dependency does not have to travel on the semaphores at all. A present is only valid
+    // after the work that produces the image has been submitted, so on the queue being presented
+    // the application's own submit is already ahead of anything this layer submits now. That is
+    // queue order, and queue order consumes nothing.
+    //
+    // When that does not hold -- the frame's work went to another queue and was synchronised here
+    // by the waits -- there is no ordering to be had without taking them, so the frame is given
+    // through untouched instead of taking them.
+    const uint64_t queueSubmits = dc->queueSubmits[queue];
+    const bool orderedByQueue = queueSubmits != sc.submitsAtLastPresent;
+    if (waitCount > 0 && !orderedByQueue) {
+        static std::atomic<uint32_t> n{0};
+        const uint32_t k = n.fetch_add(1);
+        if (k < 3)
+            Log("[layer] frame was not submitted to this queue; passing it through rather than "
+                "taking the application's wait semaphores");
+        return false;
+    }
+
+    // Leg 1 waits on nothing: the application's submit is already ahead of it on this queue.
+    si.waitSemaphoreCount = 0;
+    si.pWaitSemaphores = nullptr;
+    si.pWaitDstStageMask = nullptr;
     const auto dropWaits = [&] {
         si.waitSemaphoreCount = 0;
         si.pWaitSemaphores = nullptr;
@@ -1666,8 +1797,21 @@ static bool ProcessPresent(DeviceChain* dc, SwapchainState& sc, VkQueue queue,
         return true;
     };
     const auto waitAndReset = [&](VkFence fence) {
-        if (!NoteVk(dc, dc->vkWaitForFences(d, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"))
+        const VkResult r = dc->vkWaitForFences(d, 1, &fence, VK_TRUE, kPresentFenceWaitNs);
+        if (r == VK_TIMEOUT) {
+            // This submit has not landed. The fence and the command buffer may not be reused
+            // while it is out, so the swapchain takes the fail-open path. See kPresentFenceWaitNs.
+            //
+            // Nothing of the application's is at stake here any more: its wait semaphores were
+            // never taken, so the present still carries them and the game still gets its frame.
+            static std::atomic<uint32_t> n{0};
+            const uint32_t k = n.fetch_add(1);
+            if (k < 3) Log("[layer] present fence still pending after %llu ms; swapchain passes through",
+                           (unsigned long long) (kPresentFenceWaitNs / 1000000ull));
+            sc.passThrough = true;
             return false;
+        }
+        if (!NoteVk(dc, r, "vkWaitForFences")) return false;
         dc->vkResetFences(d, 1, &fence);
         return true;
     };
@@ -1680,6 +1824,10 @@ static bool ProcessPresent(DeviceChain* dc, SwapchainState& sc, VkQueue queue,
     }
     // This one fence is real: the proxy the helper is about to read is written by these commands,
     // and the sequence number must not outrun the pixels it announces.
+    //
+    // The submit waits on nothing. The application's own submit for this frame is already ahead of
+    // it on this queue, so the capture copy reads a finished image without taking the
+    // application's wait semaphores to say so.
     if (!endAndSubmit(sc.fenceLeg1)) return false;
     if (!waitAndReset(sc.fenceLeg1)) return false;
     dropWaits();
@@ -1750,11 +1898,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
     if (!dc || !dc->vkQueuePresentKHR) return VK_ERROR_INITIALIZATION_FAILED;
     dc->lastPresentMs.store(NowMs(), std::memory_order_relaxed);
 
-    // Whether this call's wait semaphores have already been consumed by a submit of ours. They are
-    // handed to the first swapchain we actually process; every path after that presents with none,
-    // because a semaphore signalled once may only be waited on once. Presenting with them a second
-    // time is a wait that never completes -- which is what a second layer in the chain, Steam's
-    // overlay among them, turns from a latent bug into a hang.
+    // Whether this call's wait semaphores have already been consumed by a submit of ours.
+    //
+    // They no longer are: the present path below does not take the application's waits at all,
+    // because taking them starves the other consumers of the present path -- the overlay, and the
+    // frame generation that sits in this same chain when the game has it enabled -- and a wait
+    // that never completes is a frame that never arrives. The capture copy is ordered behind the
+    // application's own submit by queue order instead, which consumes nothing.
+    //
+    // The flag is kept because a path that did consume them would have to present with none, and
+    // presenting with them a second time is a wait that never completes.
     bool waitsConsumed = false;
 
     // Held from here to the present at the end, alongside Hook_QueueSubmit{,2}. Vulkan requires
@@ -1799,11 +1952,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
                 ReleasePrimary(dc->self, pPresentInfo->pSwapchains[i]);
                 continue;
             }
-            const uint32_t waitCount = waitsConsumed ? 0u : pPresentInfo->waitSemaphoreCount;
+            const uint32_t waitCount = pPresentInfo->waitSemaphoreCount;
             bool submittedWaits = false;
             const bool composed = ProcessPresent(dc, sc, queue, sc.images[pPresentInfo->pImageIndices[i]],
                                                  waitCount, pPresentInfo->pWaitSemaphores,
                                                  /*repaint=*/false, &submittedWaits);
+            // The counter moves on after the frame, never before: the ordering test inside
+            // ProcessPresent compares against the count as it stood at the previous present, and
+            // moving it first would make every frame look like it had no submit of its own.
+            sc.submitsAtLastPresent = dc->queueSubmits[queue];
             waitsConsumed = waitsConsumed || submittedWaits;
             if (!composed) ++dc->framesPassedThrough;
             if (VerboseEnabled()) {
@@ -1824,10 +1981,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
         }
     }
 
+    // The application's wait semaphores go back to it untouched. They are what carries the
+    // dependency between the work that produced the image and the present, and the present is
+    // the one that owes them.
+    //
+    // pNext is carried through untouched as well: present ids, present timing and the rest belong
+    // to the caller and none of them are about semaphores.
     if (!waitsConsumed) return dc->vkQueuePresentKHR(queue, pPresentInfo);
 
-    // pNext is carried through untouched: present ids, present timing and the rest belong to the
-    // caller and none of them are about semaphores.
     VkPresentInfoKHR pi = *pPresentInfo;
     pi.waitSemaphoreCount = 0;
     pi.pWaitSemaphores = nullptr;
@@ -1849,7 +2010,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueSubmit(VkQueue queue, uint32_t s
     DeviceChain* dc = DeviceForQueue(queue);
     if (!dc || !dc->vkQueueSubmit) return VK_ERROR_INITIALIZATION_FAILED;
     std::lock_guard<std::mutex> lk(dc->lock);
-    return dc->vkQueueSubmit(queue, submitCount, pSubmits, fence);
+    const VkResult r = dc->vkQueueSubmit(queue, submitCount, pSubmits, fence);
+    // Recorded after the call, so a submit that failed is not counted as work that exists.
+    if (r == VK_SUCCESS) {
+        dc->lastSubmitQueue = queue;
+        ++dc->submitCounter;
+        ++dc->queueSubmits[queue];
+    }
+    return r;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueSubmit2(VkQueue queue, uint32_t submitCount,
@@ -1857,7 +2025,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueSubmit2(VkQueue queue, uint32_t 
     DeviceChain* dc = DeviceForQueue(queue);
     if (!dc || !dc->vkQueueSubmit2) return VK_ERROR_INITIALIZATION_FAILED;
     std::lock_guard<std::mutex> lk(dc->lock);
-    return dc->vkQueueSubmit2(queue, submitCount, pSubmits, fence);
+    const VkResult r = dc->vkQueueSubmit2(queue, submitCount, pSubmits, fence);
+    if (r == VK_SUCCESS) {
+        dc->lastSubmitQueue = queue;
+        ++dc->submitCounter;
+        ++dc->queueSubmits[queue];
+    }
+    return r;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueWaitIdle(VkQueue queue) {

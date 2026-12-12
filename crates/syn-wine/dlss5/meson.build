@@ -23,6 +23,7 @@ if host_system == 'linux' and host_cpu == 'x86_64'
   subdir('layer_linux')
   subdir('tools')
   if get_option('gui')
+    subdir('translations')
     subdir('gui')
     subdir('test_gui')
   endif

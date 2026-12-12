@@ -13,11 +13,10 @@ class QProcess;
 class QPushButton;
 class QToolButton;
 class QCheckBox;
-class QSpinBox;
-class QDoubleSpinBox;
 class QLabel;
 class QTimer;
 class QTabWidget;
+class OptiScalerDialog;
 class QComboBox;
 class QLineEdit;
 class QFormLayout;
@@ -49,6 +48,7 @@ private slots:
     void updateStatus();
     void importBinaries();
     void openBinariesFolder();
+    void openOptiScalerPanel();
 
 private:
     QString findProjectDir() const;
@@ -77,9 +77,11 @@ private:
     QString settingsBlob() const;
     void populateRunners();
     void applyRunnerSelection(int index);
+    void chooseLanguage(const QString& locale);
     bool ensureShm();
     QWidget* buildSettings();
     void updateCompositionVisibility();
+    void updatePerPassLock();
 
     QString projectDir;
     QString helperCliPath;
@@ -91,6 +93,8 @@ private:
     QString dxvkVendor;
     QString dxvkDevice;
     QString shmPath;
+    // What the configuration holds: a locale name, or empty for "follow the system language".
+    QString language;
     int windowW = 620;
     int windowH = 680;
     QVector<QPair<QString, QString>> pendingSettings;
@@ -112,14 +116,29 @@ private:
     QLineEdit* runnerPathEdit = nullptr;
     QAction* binariesPathAction = nullptr;
     QLabel* statusLabel = nullptr;
-    QSpinBox* captureFrames = nullptr;
+    QWidget* captureFrames = nullptr;
     QCheckBox* bypassCheck = nullptr;
     QFormLayout* compositionForm = nullptr;
     QVector<QWidget*> compositionRows;
     bool helperRunning = false;
     bool firstPoll = true;
+    // Set while the window reopens itself into a new language, so it does not stop the helper on the
+    // way out.
+    bool relaunching = false;
     quint64 lastFrames = 0;
-    QSpinBox* rebuildSpin = nullptr;
+    QWidget* rebuildSpin = nullptr;
+    // Model controls that per-pass overrides can take over. Held so they can be
+    // made read-only while any pass is in per-pass mode.
+    QComboBox* modelStyle = nullptr;
+    QWidget* modelPreset = nullptr;
+    QWidget* modelIntensity = nullptr;
+    QWidget* modelStructure = nullptr;
+    QWidget* modelTone = nullptr;
+    QWidget* modelSkin = nullptr;
+    QWidget* modelGlobalTone = nullptr;
+    QWidget* modelPerfMode = nullptr;
+    QWidget* modelMaskBlend = nullptr;
+    QLabel* perPassNote = nullptr;
 
     ShmBinder* binder = nullptr;
     QString lastSettingsBlob;

@@ -22,6 +22,10 @@ VK_FN(vkGetDeviceQueue) VK_FN(vkCreateCommandPool) VK_FN(vkAllocateCommandBuffer
 VK_FN(vkBeginCommandBuffer) VK_FN(vkEndCommandBuffer) VK_FN(vkQueueSubmit)
 VK_FN(vkCreateFence) VK_FN(vkDestroyFence) VK_FN(vkWaitForFences) VK_FN(vkResetFences)
 VK_FN(vkCmdPipelineBarrier) VK_FN(vkCmdClearColorImage)
+VK_FN(vkCreateBuffer) VK_FN(vkDestroyBuffer) VK_FN(vkGetBufferMemoryRequirements)
+VK_FN(vkGetPhysicalDeviceMemoryProperties)
+VK_FN(vkAllocateMemory) VK_FN(vkFreeMemory) VK_FN(vkBindBufferMemory)
+VK_FN(vkMapMemory) VK_FN(vkUnmapMemory) VK_FN(vkCmdCopyBufferToImage)
 VK_FN(vkCreateWin32SurfaceKHR) VK_FN(vkDestroySurfaceKHR)
 VK_FN(vkCreateSwapchainKHR) VK_FN(vkDestroySwapchainKHR) VK_FN(vkGetSwapchainImagesKHR)
 VK_FN(vkAcquireNextImageKHR) VK_FN(vkQueuePresentKHR) VK_FN(vkDeviceWaitIdle)
@@ -39,6 +43,29 @@ static uint32_t EnvU32(const char* name, uint32_t def) {
 // one convention, so the lambda compiled there and only there.
 static LRESULT CALLBACK SmokeWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
+}
+
+// A flat clear gives neural rendering nothing to work on -- the model legitimately
+// returns its input on a uniform image. Feed it detail plus a small per-frame pan
+// so the synthetic optical-flow path has something to reproject.
+static void FillPattern(uint8_t* p, uint32_t w, uint32_t h, uint32_t phase) {
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t o = (y * w + x) * 4;
+            const uint32_t u = (x + (phase % 5u) * 2u) % w;
+            const uint32_t checker = ((u / 12 + y / 12) & 1u) ? 230u : 45u;
+            const uint32_t stripes = ((u + y / 3) % 10) < 5 ? 245u : 70u;
+            const uint32_t grad = u * 255u / w;
+            const int32_t dx = int32_t(u) - int32_t(w / 2);
+            const int32_t dy = int32_t(y) - int32_t(h / 2);
+            const uint32_t r2 = uint32_t(dx * dx + dy * dy);
+            const uint32_t rings = (r2 / 220u) & 1u ? 210u : 55u;
+            p[o + 0] = uint8_t((checker + rings) / 2);           // B
+            p[o + 1] = uint8_t((stripes + grad) / 2);            // G
+            p[o + 2] = uint8_t((checker + 2u * stripes) / 3);    // R
+            p[o + 3] = 255;                                      // A
+        }
+    }
 }
 
 int main() {
@@ -80,6 +107,10 @@ int main() {
     LOAD(vkAllocateCommandBuffers) LOAD(vkBeginCommandBuffer) LOAD(vkEndCommandBuffer)
     LOAD(vkQueueSubmit) LOAD(vkCreateFence) LOAD(vkDestroyFence) LOAD(vkWaitForFences)
     LOAD(vkResetFences) LOAD(vkCmdPipelineBarrier) LOAD(vkCmdClearColorImage)
+    LOAD(vkCreateBuffer) LOAD(vkDestroyBuffer) LOAD(vkGetBufferMemoryRequirements)
+    LOAD(vkGetPhysicalDeviceMemoryProperties)
+    LOAD(vkAllocateMemory) LOAD(vkFreeMemory) LOAD(vkBindBufferMemory)
+    LOAD(vkMapMemory) LOAD(vkUnmapMemory) LOAD(vkCmdCopyBufferToImage)
     LOAD(vkCreateWin32SurfaceKHR) LOAD(vkDestroySurfaceKHR) LOAD(vkCreateSwapchainKHR)
     LOAD(vkDestroySwapchainKHR) LOAD(vkGetSwapchainImagesKHR) LOAD(vkAcquireNextImageKHR)
     LOAD(vkQueuePresentKHR) LOAD(vkDeviceWaitIdle)
@@ -188,6 +219,39 @@ int main() {
     VkFence fence = VK_NULL_HANDLE;
     CHECK(vkCreateFence(device, &fci, nullptr, &fence));
 
+    // Host-visible upload source for the test pattern. One allocation, rewritten
+    // per frame so the model sees a moving image rather than a frozen flat clear.
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = VkDeviceSize(smW) * smH * 4;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkBuffer patternBuf = VK_NULL_HANDLE;
+    CHECK(vkCreateBuffer(device, &bci, nullptr, &patternBuf));
+    VkMemoryRequirements memReq{};
+    vkGetBufferMemoryRequirements(device, patternBuf, &memReq);
+    VkPhysicalDeviceMemoryProperties memProps{};
+    vkGetPhysicalDeviceMemoryProperties(pd, &memProps);
+    uint32_t memType = UINT32_MAX;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((memReq.memoryTypeBits & (1u << i)) &&
+            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            memType = i;
+            break;
+        }
+    }
+    if (memType == UINT32_MAX) { printf("[smoke] no host-visible coherent memory\n"); return 1; }
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = memReq.size;
+    mai.memoryTypeIndex = memType;
+    VkDeviceMemory patternMem = VK_NULL_HANDLE;
+    CHECK(vkAllocateMemory(device, &mai, nullptr, &patternMem));
+    CHECK(vkBindBufferMemory(device, patternBuf, patternMem, 0));
+    void* patternMap = nullptr;
+    CHECK(vkMapMemory(device, patternMem, 0, memReq.size, 0, &patternMap));
+
     for (uint32_t frame = 0; frame < frames; ++frame) {
         uint32_t index = 0;
         VkResult acq = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, VK_NULL_HANDLE, fence, &index);
@@ -211,18 +275,21 @@ int main() {
         b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &b);
-        VkClearColorValue color{};
-        color.float32[0] = 1.0f;
-        color.float32[1] = 0.0f;
-        color.float32[2] = 1.0f;
-        color.float32[3] = 1.0f;
         VkImageSubresourceRange range{};
         range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         range.baseMipLevel = 0;
         range.levelCount = 1;
         range.baseArrayLayer = 0;
         range.layerCount = 1;
-        vkCmdClearColorImage(cb, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+        FillPattern(static_cast<uint8_t*>(patternMap), smW, smH, frame);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = 0;
+        copy.bufferRowLength = 0;
+        copy.bufferImageHeight = 0;
+        copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        copy.imageExtent = { smW, smH, 1 };
+        vkCmdCopyBufferToImage(cb, patternBuf, images[index],
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         b = {};
         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -256,6 +323,9 @@ int main() {
     }
 
     vkDeviceWaitIdle(device);
+    vkUnmapMemory(device, patternMem);
+    vkDestroyBuffer(device, patternBuf, nullptr);
+    vkFreeMemory(device, patternMem, nullptr);
     vkDestroyFence(device, fence, nullptr);
     vkDestroySwapchainKHR(device, swapchain, nullptr);
     vkDestroyDevice(device, nullptr);

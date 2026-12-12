@@ -27,3 +27,5 @@ pub const LOCK: &str = "\u{E897}";
 pub const PREV: &str = "\u{E5CB}"; // chevron_left
 pub const NEXT: &str = "\u{E5CC}"; // chevron_right
 pub const CHECK: &str = "\u{E5CA}";
+pub const GAME: &str = "\u{E338}"; // videogame_asset
+pub const PEOPLE: &str = "\u{E7FB}"; // people

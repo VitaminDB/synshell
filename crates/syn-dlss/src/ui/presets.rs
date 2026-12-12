@@ -5,9 +5,25 @@ use syngui::prelude::*;
 
 use super::controls as c;
 use super::{boxed, icon_button, W};
-use crate::config::{Preset, BUILTINS};
+use crate::config::{Group, Preset, BUILTINS};
 use crate::icons;
 use crate::state::{Dialog, St};
+
+pub fn group_name(g: Group) -> String {
+    match g {
+        Group::Own => t!("Встроенные"),
+        Group::VanThieu => t!("van-thieu · профили игр (RTX 5090)"),
+        Group::Community => t!("Сообщество"),
+    }
+}
+
+fn group_icon(g: Group) -> &'static str {
+    match g {
+        Group::Own => icons::BRAND,
+        Group::VanThieu => icons::GAME,
+        Group::Community => icons::PEOPLE,
+    }
+}
 
 pub fn builtin_name(id: &str) -> String {
     match id {
@@ -16,6 +32,14 @@ pub fn builtin_name(id: &str) -> String {
         "cinematic" => t!("Кинематографичный"),
         "soft" => t!("Мягкий"),
         "two-pass" => t!("Два прохода"),
+        "vt-natural" => t!("Естественный 310.9"),
+        "vt-marvel" => t!("Кино ×3 · Marvel Rivals"),
+        "vt-archeage" => t!("Кино ×3, 150% · ArcheAge"),
+        "vt-aion" => t!("Кино ×3, 150% · Aion 2"),
+        "c-cinema-1" => t!("Кино, один проход"),
+        "c-cinema-2" => t!("Кино ×2 вполсилы"),
+        "c-enhancer" => t!("Visual Enhancer"),
+        "c-restrained" => t!("Сдержанный (ReShade)"),
         _ => id.to_string(),
     }
 }
@@ -27,6 +51,14 @@ pub fn builtin_hint(id: &str) -> String {
         "cinematic" => t!("С плёночным тоном"),
         "soft" => t!("Слабее правка модели и локальная структура"),
         "two-pass" => t!("Второй проход вполсилы доводит детали; время модели вдвое больше"),
+        "vt-natural" => t!("Проверенный van-thieu: исходная модель, один проход, сила 0,5, структура 1,4, тон 1,2, без автомаски"),
+        "vt-marvel" => t!("Профиль игры van-thieu (RTX 5090): «Кинематографичный», 3 прохода, сила 0,4, структура 1,8, резкость 1 — втрое дороже"),
+        "vt-archeage" => t!("Профиль игры van-thieu (RTX 5090): как Marvel Rivals, но модель в 150% разрешения — очень тяжёлый"),
+        "vt-aion" => t!("Профиль игры van-thieu (RTX 5090): как ArcheAge, цвет модели сильнее (1,5)"),
+        "c-cinema-1" => t!("Из обсуждений: «Кинематографичный», один проход, остальное по умолчанию"),
+        "c-cinema-2" => t!("Из обсуждений: «Кинематографичный», два прохода, сила, структура и тон по 0,6"),
+        "c-enhancer" => t!("Экспорт Visual Enhancer: сила 1,05, тон 0,85, структура 0,9, без автомаски"),
+        "c-restrained" => t!("Руководство ReShade «не перебарщивать»: сила 0,3, структура 0,2, тон 0,5"),
         _ => String::new(),
     }
 }
@@ -40,7 +72,7 @@ pub fn row(st: St) -> W {
         let modified = st.modified.get();
         let mut dd = Dropdown::new().width(230.0).max_height(400.0).placeholder(t!("Свои настройки"));
         for b in BUILTINS {
-            dd = dd.item(DropdownItem::new(Preset::Builtin(b.id).key(), builtin_name(b.id)).icon(icons::BRAND));
+            dd = dd.item(DropdownItem::new(Preset::Builtin(b.id).key(), builtin_name(b.id)).icon(group_icon(b.group)));
         }
         for n in &list {
             dd = dd.item(DropdownItem::new(Preset::User(n.clone()).key(), n.clone()).icon(icons::BOOKMARK));
@@ -81,7 +113,6 @@ pub fn manager(st: St) -> W {
         let users = st.profiles.get();
         let cur = st.preset.get();
         let modified = st.modified.get();
-        let builtin: Vec<W> = BUILTINS.iter().map(|b| item(st, Preset::Builtin(b.id), builtin_name(b.id), builtin_hint(b.id), &cur, modified)).collect();
         // свои — первыми: ими управляют (переименовать, удалить), встроенные только применяют
         let mut col = Column::new().gap(14.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
         col = col.child(Text::new(t!("Свои")).class("group-title"));
@@ -91,7 +122,10 @@ pub fn manager(st: St) -> W {
             let own: Vec<W> = users.iter().map(|n| item(st, Preset::User(n.clone()), n.clone(), String::new(), &cur, modified)).collect();
             col = col.child(c::card(own));
         }
-        col = col.child(Text::new(t!("Встроенные")).class("group-title")).child(c::card(builtin));
+        for g in [Group::Own, Group::VanThieu, Group::Community] {
+            let list: Vec<W> = BUILTINS.iter().filter(|b| b.group == g).map(|b| item(st, Preset::Builtin(b.id), builtin_name(b.id), builtin_hint(b.id), &cur, modified)).collect();
+            col = col.child(Text::new(group_name(g)).class("group-title")).child(c::card(list));
+        }
         vec![boxed(ScrollView::new().vertical().class("preset-scroll").child(col))]
     });
     let dir = crate::paths::profiles_dir().display().to_string();
@@ -104,7 +138,7 @@ pub fn manager(st: St) -> W {
             .gap(12.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .child(Text::new(t!("Пресеты")).class("card-title"))
-            .child(Text::new(t!("Встроенные не меняются. Свои — наборы настроек в {p}; включение, клавиша и сравнение в них не входят.", p = dir)).max_lines(4).class("hint"))
+            .child(Text::new(t!("Готовые не меняются: наши, профили игр форка van-thieu и значения из обсуждений сообщества — подбирайте на глаз. Свои — наборы настроек в {p}; включение, клавиша и сравнение в них не входят.", p = dir)).max_lines(4).class("hint"))
             .child(list)
             .child(
                 Row::new()

@@ -120,6 +120,9 @@ pub fn settings() -> &'static [Setting] {
             s("set_local_tone", fld!(local_tone_bits), true),
             s("set_skin_structure", fld!(skin_structure_bits), true),
             s("set_auto_mask", fld!(auto_mask), false),
+            s("set_global_tone", fld!(global_tone_bits), true),
+            s("set_perf_mode", fld!(perf_mode_bits), false),
+            s("set_mask_blend", fld!(mask_blend_bits), false),
             s("set_sharpness", fld!(sharpness_bits), true),
             s("set_motion_enabled", fld!(mvec_enabled), false),
             s("set_motion_quality", fld!(mvec_quality), false),
@@ -127,6 +130,7 @@ pub fn settings() -> &'static [Setting] {
             s("set_colour_mode", fld!(colour_mode), false),
             s("set_hdr_mode", fld!(hdr_mode), false),
             s("set_sdr_16bit_multipass", fld!(sdr16_multipass), false),
+            s("set_pass_average", fld!(pass_average), false),
             s("set_white_point_source", fld!(white_point_source), false),
             s("set_paper_white", fld!(white_point_bits), true),
             s("set_white_point_scale", fld!(white_point_scale_bits), true),
@@ -359,19 +363,44 @@ pub fn is_look_key(k: &str) -> bool {
     !SERVICE_KEYS.contains(&k)
 }
 
-/// Встроенный пресет: id и отличия от значений по умолчанию (всё прочее «вида» — по умолчанию).
+/// Откуда встроенный пресет.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// Наши.
+    Own,
+    /// Профили игр форка van-thieu/DLSS5VKLayer (game_profiles/rtx5090), как опубликованы.
+    VanThieu,
+    /// Значения из обсуждений и руководств сообщества.
+    Community,
+}
+
+/// Встроенный пресет: id, откуда он и отличия от значений по умолчанию (всё прочее «вида» — по
+/// умолчанию).
 pub struct Builtin {
     pub id: &'static str,
+    pub group: Group,
     pub pairs: &'static [(&'static str, &'static str)],
 }
 
 pub const BUILTINS: &[Builtin] = &[
-    Builtin { id: "standard", pairs: &[] },
-    Builtin { id: "natural", pairs: &[("set_style", "1")] },
-    Builtin { id: "cinematic", pairs: &[("set_style", "2")] },
-    Builtin { id: "soft", pairs: &[("set_intensity", "0.6"), ("set_local_structure", "0.8")] },
+    Builtin { id: "standard", group: Group::Own, pairs: &[] },
+    Builtin { id: "natural", group: Group::Own, pairs: &[("set_style", "1")] },
+    Builtin { id: "cinematic", group: Group::Own, pairs: &[("set_style", "2")] },
+    Builtin { id: "soft", group: Group::Own, pairs: &[("set_intensity", "0.6"), ("set_local_structure", "0.8")] },
     // второй проход доводит детали первого вполсилы
-    Builtin { id: "two-pass", pairs: &[("set_passes", "2"), ("set_pass_1_override_mask", "1"), ("set_pass_1_intensity", "0.5")] },
+    Builtin { id: "two-pass", group: Group::Own, pairs: &[("set_passes", "2"), ("set_pass_1_override_mask", "1"), ("set_pass_1_intensity", "0.5")] },
+    Builtin { id: "vt-natural", group: Group::VanThieu, pairs: &[("set_passes", "1"), ("set_model_resolution", "1"), ("set_down_leg_filter", "4"), ("set_detail_strength", "1"), ("set_colour_strength", "1.2"), ("set_highlight_guard", "2"), ("set_enlargement", "2"), ("set_composition_enabled", "1"), ("set_preset", "1"), ("set_style", "0"), ("set_intensity", "0.5"), ("set_local_structure", "1.4"), ("set_local_tone", "1.2"), ("set_skin_structure", "1"), ("set_auto_mask", "0"), ("set_sharpness", "0"), ("set_motion_enabled", "1"), ("set_motion_quality", "1"), ("set_motion_units", "1"), ("set_colour_mode", "0"), ("set_hdr_mode", "0"), ("set_sdr_16bit_multipass", "0"), ("set_pass_average", "0"), ("set_white_point_source", "0"), ("set_paper_white", "1"), ("set_white_point_scale", "1"), ("set_white_point_trim", "1"), ("set_proxy", "0")] },
+    Builtin { id: "vt-marvel", group: Group::VanThieu, pairs: &[("set_passes", "3"), ("set_model_resolution", "1"), ("set_down_leg_filter", "4"), ("set_detail_strength", "1.00320005"), ("set_colour_strength", "1.30439997"), ("set_highlight_guard", "1.99759996"), ("set_enlargement", "2"), ("set_composition_enabled", "1"), ("set_preset", "0"), ("set_style", "2"), ("set_intensity", "0.40200001"), ("set_local_structure", "1.79879999"), ("set_local_tone", "1.19560003"), ("set_skin_structure", "0.799000025"), ("set_auto_mask", "1"), ("set_sharpness", "1"), ("set_motion_enabled", "1"), ("set_motion_quality", "2"), ("set_motion_units", "1"), ("set_colour_mode", "0"), ("set_hdr_mode", "0"), ("set_sdr_16bit_multipass", "1"), ("set_pass_average", "0"), ("set_white_point_source", "0"), ("set_paper_white", "1.00999498"), ("set_white_point_scale", "0.999900997"), ("set_white_point_trim", "0.999900997"), ("set_proxy", "3")] },
+    Builtin { id: "vt-archeage", group: Group::VanThieu, pairs: &[("set_passes", "3"), ("set_model_resolution", "1.5"), ("set_down_leg_filter", "4"), ("set_detail_strength", "1.00320005"), ("set_colour_strength", "1.20120001"), ("set_highlight_guard", "1.99759996"), ("set_enlargement", "2"), ("set_composition_enabled", "1"), ("set_preset", "0"), ("set_style", "2"), ("set_intensity", "0.40200001"), ("set_local_structure", "1.79879999"), ("set_local_tone", "1.19560003"), ("set_skin_structure", "0.799000025"), ("set_auto_mask", "1"), ("set_sharpness", "1"), ("set_motion_enabled", "1"), ("set_motion_quality", "2"), ("set_motion_units", "1"), ("set_colour_mode", "0"), ("set_hdr_mode", "0"), ("set_sdr_16bit_multipass", "1"), ("set_pass_average", "0"), ("set_white_point_source", "0"), ("set_paper_white", "1.00999498"), ("set_white_point_scale", "0.999900997"), ("set_white_point_trim", "0.999900997"), ("set_proxy", "3")] },
+    Builtin { id: "vt-aion", group: Group::VanThieu, pairs: &[("set_passes", "3"), ("set_model_resolution", "1.5"), ("set_down_leg_filter", "4"), ("set_detail_strength", "1.00320005"), ("set_colour_strength", "1.50479996"), ("set_highlight_guard", "1.99759996"), ("set_enlargement", "2"), ("set_composition_enabled", "1"), ("set_preset", "0"), ("set_style", "2"), ("set_intensity", "0.40200001"), ("set_local_structure", "1.79879999"), ("set_local_tone", "1.19560003"), ("set_skin_structure", "0.799000025"), ("set_auto_mask", "1"), ("set_sharpness", "1"), ("set_motion_enabled", "1"), ("set_motion_quality", "2"), ("set_motion_units", "1"), ("set_colour_mode", "0"), ("set_hdr_mode", "0"), ("set_sdr_16bit_multipass", "1"), ("set_pass_average", "0"), ("set_white_point_source", "0"), ("set_paper_white", "1.00999498"), ("set_white_point_scale", "0.999900997"), ("set_white_point_trim", "0.999900997"), ("set_proxy", "3")] },
+    // «Кинематографичный», один проход, остальное по умолчанию (OptiScaler, Stellar Blade)
+    Builtin { id: "c-cinema-1", group: Group::Community, pairs: &[("set_style", "2")] },
+    // «Кинематографичный» в два прохода, сила, структура и тон по 0,6
+    Builtin { id: "c-cinema-2", group: Group::Community, pairs: &[("set_style", "2"), ("set_passes", "2"), ("set_intensity", "0.6"), ("set_local_structure", "0.6"), ("set_local_tone", "0.6")] },
+    // экспорт Visual Enhancer: сила 1,05, тон 0,85, структура 0,9, без автомаски
+    Builtin { id: "c-enhancer", group: Group::Community, pairs: &[("set_intensity", "1.05"), ("set_local_tone", "0.85"), ("set_local_structure", "0.9"), ("set_auto_mask", "0")] },
+    // руководство ReShade: «не перебарщивать» — сила 20–35%, структура 10–25%, тон низкий–средний
+    Builtin { id: "c-restrained", group: Group::Community, pairs: &[("set_intensity", "0.3"), ("set_local_structure", "0.2"), ("set_local_tone", "0.5")] },
 ];
 
 /// Выбранный пресет: встроенный, свой (файл в profiles/) или никакой.
@@ -693,5 +722,22 @@ mod tests {
         assert_eq!(Preset::parse("b:natural"), Preset::Builtin("natural"));
         assert_eq!(Preset::parse("u:Моё"), Preset::User("Моё".into()));
         assert_eq!(Preset::parse("b:нет"), Preset::None);
+    }
+
+    /// Каждый встроенный пресет: все ключи известны окну, после применения он не «изменён», а
+    /// повторное применение ничего не меняет.
+    #[test]
+    fn builtins_apply_clean() {
+        for b in BUILTINS {
+            let (_buf, h) = header();
+            let ini = Preset::Builtin(b.id).ini().unwrap();
+            for (k, _) in &ini.entries {
+                let known = settings().iter().any(|e| e.key == k) || k.starts_with("set_pass_");
+                assert!(known, "{}: неизвестный ключ {k}", b.id);
+            }
+            apply_preset(h, &ini);
+            assert_eq!(look_pairs(h), preset_look(&ini), "{}", b.id);
+            assert!(!apply_preset(h, &ini), "{}: повтор что-то поменял", b.id);
+        }
     }
 }

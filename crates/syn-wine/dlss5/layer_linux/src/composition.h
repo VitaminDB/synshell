@@ -34,6 +34,11 @@ namespace dlssnr {
 // mid-frame cannot make the encode and the resolve disagree about what they are doing.
 struct FrameSettings {
     float transferStrength = 1.0f;
+    // WWM's DLSSNRGlobalToneStrength has no NGX key -- nvngx_dlssnr.dll has no such parameter and
+    // OptiScaler deliberately does not write it. It is a composition setting, so this layer applies
+    // it as a multiplier on the tone transfer: 1 leaves the picture unchanged, 0 keeps the game's
+    // own light, above 1 pushes the model's relighting further.
+    float globalTone = 1.0f;
     float colourStrength = 1.0f;
     float maxRatio = 2.0f;
     float debugScale = 1.0f;
@@ -73,6 +78,10 @@ struct FrameSettings {
 
     // How much of the relighting ratio comes from the neighbourhood. See ratioSmoothPercent.
     float ratioSmooth = 0.0f;
+
+    // Layer-side unsharp mask strength, 0..1. The model has no sharpening input, so this is applied
+    // to the composed frame by the resolve shader rather than written into the NGX parameter block.
+    float sharpness = 0.0f;
 
 
     static FrameSettings Read(const ShmHeader* h);

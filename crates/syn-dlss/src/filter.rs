@@ -355,11 +355,16 @@ impl Filter {
             return None;
         }
         let mut composed: Option<Arc<[u8]>> = None;
+        // резкость — нерезкая маска слоя (у модели такого параметра нет), читается каждый кадр
+        let sharp = crate::shm::b2f(self.client.header().sharpness_bits.load(std::sync::atomic::Ordering::Relaxed));
         let r = self.client.process(w, h, rgba, timeout, |answer| {
             // ответ сразу в кадр для показа — без промежуточного буфера
             let mut dst = self.take_buffer(n);
             if let Some(d) = Arc::get_mut(&mut dst) {
                 compose(&rgba[..n], answer, d, w as usize, opts);
+                if sharp > 0.0 && !opts.compare {
+                    sharpen(&rgba[..n], d, w as usize, sharp);
+                }
                 self.keep_buffer(&dst);
                 composed = Some(dst);
             }
@@ -425,6 +430,43 @@ fn compose(orig: &[u8], answer: &[u8], dst: &mut [u8], w: usize, o: Opts) {
             }
         }
     }
+}
+
+/// Резкость как у слоя (dlssnr.hlsl): к итоговому кадру добавляется `amount · (центр − среднее четырёх
+/// соседей)` исходного кадра. Полосы строк — по потокам: 4K — 33 млн каналов.
+fn sharpen(orig: &[u8], dst: &mut [u8], w: usize, amount: f32) {
+    let row = w * 4;
+    if row == 0 || orig.len() < row {
+        return;
+    }
+    let h = orig.len() / row;
+    let k = (amount.clamp(0.0, 1.0) * 256.0).round() as i32;
+    if k == 0 {
+        return;
+    }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
+    let band = h.div_ceil(threads).max(1);
+    std::thread::scope(|sc| {
+        for (b, chunk) in dst[..h * row].chunks_mut(band * row).enumerate() {
+            sc.spawn(move || {
+                let y0 = b * band;
+                for (dy, dr) in chunk.chunks_exact_mut(row).enumerate() {
+                    let y = y0 + dy;
+                    let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                    let (cr, ur, lr) = (&orig[y * row..(y + 1) * row], &orig[ym * row..(ym + 1) * row], &orig[yp * row..(yp + 1) * row]);
+                    for x in 0..w {
+                        let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                        for c in 0..3 {
+                            let i = x * 4 + c;
+                            let lap = 4 * cr[i] as i32 - cr[xm * 4 + c] as i32 - cr[xp * 4 + c] as i32 - ur[i] as i32 - lr[i] as i32;
+                            // (центр − среднее) · k/256 = lap · k / 1024
+                            dr[i] = (dr[i] as i32 + ((lap * k) >> 10)).clamp(0, 255) as u8;
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// Помощник не отвечает — запустить (`dlssnr-helper start`), не чаще раза в 20 с: запуск поднимает
@@ -496,6 +538,26 @@ mod tests {
         assert_eq!(&d[0..4], &[100, 100, 100, 100]);
         assert_eq!(&d[4..8], &[235, 235, 235, 255]);
         assert_eq!(&d[4 * 4..4 * 4 + 4], &[200, 200, 200, 200]);
+    }
+
+    #[test]
+    fn sharpen_edges_only() {
+        // ровное поле не меняется, ступенька становится контрастнее
+        let w = 4;
+        let mut orig = vec![100u8; w * 3 * 4];
+        let mut d = orig.clone();
+        sharpen(&orig, &mut d, w, 1.0);
+        assert_eq!(d, orig);
+        for y in 0..3 {
+            for x in 2..4 {
+                for c in 0..3 {
+                    orig[(y * w + x) * 4 + c] = 200;
+                }
+            }
+        }
+        let mut d = orig.clone();
+        sharpen(&orig, &mut d, w, 1.0);
+        assert!(d[4] < 100 && d[8] > 200, "{:?}", &d[..16]);
     }
 
     #[test]

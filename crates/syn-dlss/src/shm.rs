@@ -1,12 +1,12 @@
 //! Общая память DLSS 5: заголовок `ShmHeader` один в один с `crates/syn-wine/dlss5/common/shm_protocol.h`
-//! (v20). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
+//! (v22). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
 //! раскладка сверяется тестом с C++ (`tests` внизу).
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 pub const MAGIC: u32 = 0x3252_4E47;
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 22;
 pub const MAX_W: usize = 7680;
 pub const MAX_H: usize = 4320;
 pub const MAX_FRAME: usize = MAX_W * MAX_H * 8;
@@ -28,6 +28,8 @@ pub const OV_STYLE: u32 = 1 << 4;
 pub const OV_PRESET: u32 = 1 << 5;
 pub const OV_AUTO_MASK: u32 = 1 << 6;
 pub const OV_SHARPNESS: u32 = 1 << 7;
+/// Проход явно на своих настройках (окно форка van-thieu; на расчёт не влияет, слой его не читает).
+pub const PASS_ENABLED: u32 = 1 << 31;
 
 // HelperState.
 pub const HELPER_STARTING: u32 = 0;
@@ -75,6 +77,12 @@ pub struct ShmHeader {
     pub local_structure_bits: AtomicU32,
     pub skin_structure_bits: AtomicU32,
     pub sharpness_bits: AtomicU32,
+    /// Общий тон: множитель силы переноса композиции (не ключ NGX), 1 — как было.
+    pub global_tone_bits: AtomicU32,
+    pub perf_mode_bits: AtomicU32,
+    /// DLSSNR.MaskBlendMode.
+    pub mask_blend_bits: AtomicU32,
+    pub model_mask_bits: AtomicU32,
     // композиция
     pub transfer_strength_bits: AtomicU32,
     pub colour_strength_bits: AtomicU32,
@@ -154,15 +162,17 @@ pub struct ShmHeader {
     pub ratio_smooth_percent: AtomicU32,
     pub sdr16_multipass: AtomicU32,
     pub mvec_pixel_size: AtomicU32,
+    /// Делить силу между действующими проходами (сила / число проходов).
+    pub pass_average: AtomicU32,
 }
 
 // Те же закрепления, что static_assert в shm_protocol.h.
-const _: () = assert!(std::mem::size_of::<ShmHeader>() == 1968);
+const _: () = assert!(std::mem::size_of::<ShmHeader>() == 1988);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, enabled) == 44);
-const _: () = assert!(std::mem::offset_of!(ShmHeader, transfer_strength_bits) == 88);
-const _: () = assert!(std::mem::offset_of!(ShmHeader, helper_state) == 176);
-const _: () = assert!(std::mem::offset_of!(ShmHeader, pass) == 780);
-const _: () = assert!(std::mem::offset_of!(ShmHeader, mvec_enabled) == 1860);
+const _: () = assert!(std::mem::offset_of!(ShmHeader, transfer_strength_bits) == 104);
+const _: () = assert!(std::mem::offset_of!(ShmHeader, helper_state) == 192);
+const _: () = assert!(std::mem::offset_of!(ShmHeader, pass) == 796);
+const _: () = assert!(std::mem::offset_of!(ShmHeader, mvec_enabled) == 1876);
 
 pub fn f2b(f: f32) -> u32 {
     f.to_bits()
@@ -236,12 +246,17 @@ impl ShmHeader {
         s(&self.format, 1);
         s(&self.passes, 1);
         s(&self.enabled, 1);
-        s(&self.auto_mask, 1);
+        // автомаска гасит правку модели при синтетических направляющих (замеры van-thieu)
+        s(&self.auto_mask, 0);
         s(&self.intensity_bits, f2b(1.0));
         s(&self.local_tone_bits, f2b(1.0));
         s(&self.local_structure_bits, f2b(1.0));
         s(&self.skin_structure_bits, f2b(-1.0));
         s(&self.sharpness_bits, f2b(0.0));
+        s(&self.global_tone_bits, f2b(1.0));
+        s(&self.perf_mode_bits, 0);
+        s(&self.mask_blend_bits, 0);
+        s(&self.model_mask_bits, 0xFFFF_FFFF);
         s(&self.transfer_strength_bits, f2b(1.0));
         s(&self.colour_strength_bits, f2b(1.0));
         s(&self.max_ratio_bits, f2b(2.0));
@@ -273,6 +288,7 @@ impl ShmHeader {
         s(&self.colour_trust_percent, 200);
         s(&self.ratio_smooth_percent, 100);
         s(&self.sdr16_multipass, 0);
+        s(&self.pass_average, 0);
         for p in &self.pass {
             s(&p.override_mask, 0);
             s(&p.intensity_bits, f2b(1.0));
@@ -282,7 +298,7 @@ impl ShmHeader {
             s(&p.sharpness_bits, f2b(0.0));
             s(&p.style, 0);
             s(&p.preset, 0);
-            s(&p.auto_mask, 1);
+            s(&p.auto_mask, 0);
         }
     }
 
@@ -514,7 +530,8 @@ mod tests {
             hdr_mode = "hdrMode", hdr_detected = "hdrDetected", hdr_active = "hdrActive", proxy_format = "proxyFormat",
             hdr_encode = "hdrEncode", colour_trust_percent = "colourTrustPercent",
             ratio_smooth_percent = "ratioSmoothPercent", sdr16_multipass = "sdr16Multipass",
-            mvec_pixel_size = "mvecPixelSize",
+            mvec_pixel_size = "mvecPixelSize", global_tone_bits = "globalToneBits", perf_mode_bits = "perfModeBits",
+            mask_blend_bits = "maskBlendBits", model_mask_bits = "modelMaskBits", pass_average = "passAverage",
         ];
         let Ok(cxx) = which("c++") else {
             eprintln!("нет c++ — сверка с C++ пропущена");

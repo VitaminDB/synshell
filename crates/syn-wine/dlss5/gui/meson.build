@@ -6,13 +6,15 @@ gui_sources = files(
   'main.cpp',
   'mainwindow.cpp',
   'passdialog.cpp',
+  'optiscaler_panel.cpp',
   'shm_binder.cpp',
+  'translations.cpp',
   '../layer_linux/src/hotkey.cpp',
   '../common/runner_discovery.cpp',
 )
 
 gui_qt_sources = qt6.preprocess(
-  moc_headers: ['mainwindow.h', 'passdialog.h', 'shm_binder.h'],
+  moc_headers: ['mainwindow.h', 'passdialog.h', 'optiscaler_panel.h', 'shm_binder.h'],
   include_directories: gui_inc,
   dependencies: qt6_dep,
 )

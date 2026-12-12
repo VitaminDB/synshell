@@ -16,3 +16,5 @@ moc_*.cpp
 /packaging/pkg/
 /packaging/*.pkg.tar.zst
 /packaging/*.tar.gz
+# Per-machine NGX/OptiScaler drop used by the DLSS NR helper; never redistributable
+/dlssnr/

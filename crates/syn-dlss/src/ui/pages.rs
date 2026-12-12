@@ -12,11 +12,11 @@ use crate::state::{header, open_path, Dialog, St};
 
 /// Ключи групп — для кнопки «Сбросить группу».
 const K_PICTURE: &[&str] = &["set_style", "set_intensity", "set_sharpness", "set_motion_quality"];
-const K_MODEL: &[&str] = &["set_style", "set_preset", "set_intensity", "set_local_structure", "set_local_tone", "set_skin_structure", "set_auto_mask", "set_sharpness"];
+const K_MODEL: &[&str] = &["set_style", "set_preset", "set_intensity", "set_local_structure", "set_local_tone", "set_skin_structure", "set_auto_mask", "set_mask_blend", "set_sharpness"];
 const K_COST: &[&str] = &["set_model_resolution", "set_down_leg_filter"];
 const K_MOTION: &[&str] = &["set_motion_enabled", "set_motion_quality", "set_motion_units", "set_motion_pixel_size"];
 const K_INPUT: &[&str] = &["set_hdr_mode", "set_sdr_16bit_multipass"];
-const K_COMPOSITION: &[&str] = &["set_composition_enabled", "set_detail_strength", "set_colour_strength", "set_colour_bound", "set_ratio_smooth", "set_highlight_guard", "set_enlargement"];
+const K_COMPOSITION: &[&str] = &["set_composition_enabled", "set_global_tone", "set_detail_strength", "set_colour_strength", "set_colour_bound", "set_ratio_smooth", "set_highlight_guard", "set_enlargement"];
 const K_COLOUR: &[&str] = &["set_colour_mode", "set_white_point_source", "set_paper_white", "set_white_point_scale", "set_white_point_trim"];
 const K_INSPECT: &[&str] = &["set_apply_model", "set_proxy", "set_debug_view", "set_debug_scale", "set_compare", "set_compare_split", "set_compare_zoom", "set_compare_swap"];
 
@@ -146,13 +146,21 @@ pub fn rendering(st: St) -> Vec<W> {
             vec![
                 c::bool_row(st, t!("Включено"), t!("Выключено — игра показывает свой кадр без изменений"), fld!(enabled), Live),
                 c::choice_row(st, t!("Стиль"), t!("Профиль обработки самой модели"), fld!(style), &styles(), AtCreate),
-                c::int_row(st, t!("Вариант модели"), t!("Номер пресета рендеринга самой модели (0–15) — не путать с пресетами настроек"), fld!(preset), 0, 15, AtCreate),
-                c::slider_row(st, t!("Интенсивность"), t!("Насколько сильно работает модель"), fld!(intensity_bits), (0.0, 4.0, 0.05), 2, AtCreate),
+                c::choice_row(
+                    st,
+                    t!("Вариант модели"),
+                    t!("Какую сеть брать из nvngx_dlssnr.dll. В 310.9 их две: исходная (как в 310.8) и облегчённая FP8; «Авто» — исходная. Не путать с пресетами настроек"),
+                    fld!(preset),
+                    &[t!("Авто (исходная)"), t!("Исходная (AARDWOLD)"), t!("Облегчённая FP8 (только 310.9)")],
+                    AtCreate,
+                ),
+                c::slider_row(st, t!("Интенсивность"), t!("Какая доля правки модели доходит до кадра (вес смешения); сама модель работает в полную силу"), fld!(intensity_bits), (0.0, 4.0, 0.05), 2, AtCreate),
                 c::slider_row(st, t!("Локальная структура"), "", fld!(local_structure_bits), (0.0, 4.0, 0.05), 2, AtCreate),
                 c::slider_row(st, t!("Локальный тон"), "", fld!(local_tone_bits), (0.0, 4.0, 0.05), 2, AtCreate),
                 c::slider_row(st, t!("Структура кожи"), t!("−1 — как локальная структура (так по умолчанию у модели), не нулевая сила"), fld!(skin_structure_bits), (-1.0, 4.0, 0.05), 2, AtCreate),
-                c::bool_row(st, t!("Автомаска кожи"), t!("Модель сама находит кожу"), fld!(auto_mask), AtCreate),
-                c::slider_row(st, t!("Резкость"), t!("Единственная сила, которую модель читает каждый кадр — действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
+                c::bool_row(st, t!("Автомаска кожи"), t!("Модель сама находит кожу. Без направляющих от движка почти гасит её правку — лучше выключено"), fld!(auto_mask), AtCreate),
+                c::int_row(st, t!("Смешение маски"), t!("DLSSNR.MaskBlendMode модели; 0 — по умолчанию"), fld!(mask_blend_bits), 0, 3, AtCreate),
+                c::slider_row(st, t!("Резкость"), t!("Нерезкая маска поверх итогового кадра (у самой модели резкости нет) — действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
             ],
         ),
         super::passes::group(st),
@@ -212,6 +220,7 @@ pub fn composition(st: St) -> Vec<W> {
         let mut rows = vec![c::row(t!("Включена"), t!("Выключена — ответ модели показывается как кадр. Включена — ответ смешивается с кадром в пределах ниже"), toggle)];
         if !bypass {
             rows.extend([
+                c::slider_row(st, t!("Общий тон"), t!("Множитель силы деталей; 1 — как есть"), fld!(global_tone_bits), (0.0, 4.0, 0.05), 2, Live),
                 c::slider_row(st, t!("Сила деталей"), t!("Сколько правки модели доходит до кадра; 0 — кадр игры без изменений"), fld!(transfer_strength_bits), (0.0, 4.0, 0.05), 2, Live),
                 c::slider_row(st, t!("Сила цвета"), t!("Сколько цвета модели приходит вместе со светом; 0 — оттенок игры"), fld!(colour_strength_bits), (0.0, 4.0, 0.05), 2, Live),
                 c::int_row(st, t!("Предел цвета, %"), t!("Насколько модель может увести цвет пикселя от игрового; 200 — по умолчанию, ниже — если по краям цветная кайма"), fld!(colour_trust_percent), 0, 800, Live),

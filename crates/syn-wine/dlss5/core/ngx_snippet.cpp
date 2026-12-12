@@ -7,6 +7,8 @@
 #include "logging.h"
 #include "ngx_param.h"
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace dlssnr {
@@ -115,14 +117,90 @@ static bool ParamSetULL(NVSDK_NGX_Parameter* p, const char* n, unsigned long lon
     Guarded([&] { p->Set(n, v); return true; }, false, seh);
     return *seh == 0;
 }
+
+// The C++ declaration of NVSDK_NGX_Parameter says Set(float) is at slot 2 and Get(float) at slot
+// 14, but the block the driver allocates does not have to follow the header. OptiScaler probes for
+// the real slots at runtime for exactly this reason. Our old code wrote every float through the
+// declared slot, which the uint self-test never covered: the round trip silently returned 0, all
+// model strengths were written into a slot nobody reads, and only Intensity appeared to work
+// because the helper uses that value to blend/skip passes on its own.
+using SetFloatFn = void (NVSDK_CONV *)(void*, const char*, float);
+using GetFloatFn = NVSDK_NGX_Result (NVSDK_CONV *)(void*, const char*, void*);
+static int g_floatSetSlot = -1;
+static int g_floatGetSlot = -1;
+
+static void** VTable(NVSDK_NGX_Parameter* p) { return *reinterpret_cast<void***>(p); }
+
+// Try one (setter, getter) pair. The getter may belong to a different C++ overload, so give it a
+// generously sized buffer and only trust a float that reads back exactly.
+static bool ProbeFloatSlot(NVSDK_NGX_Parameter* p, int setSlot, int getSlot, DWORD* seh) {
+    constexpr float kProbe = 0.123456f;
+    unsigned char raw[16] = {};
+    bool ok = false;
+    Guarded([&] {
+        void** vt = VTable(p);
+        if (!vt[setSlot] || !vt[getSlot]) return true;
+        reinterpret_cast<SetFloatFn>(vt[setSlot])(p, "__floatprobe", kProbe);
+        const NVSDK_NGX_Result r =
+            reinterpret_cast<GetFloatFn>(vt[getSlot])(p, "__floatprobe", raw);
+        if (NVSDK_NGX_SUCCEED(r)) {
+            float back = 0.0f;
+            std::memcpy(&back, raw, sizeof(back));
+            ok = std::fabs(back - kProbe) < 1e-5f;
+        }
+        return true;
+    }, false, seh);
+    return *seh == 0 && ok;
+}
+
+// Called once, after the parameter block has been allocated. Falls back to the declared C++
+// overloads only if no pair round-trips (the fallback is what OwnParam uses).
+static void DiscoverFloatSlots(NVSDK_NGX_Parameter* p) {
+    DWORD seh = 0;
+    for (int s = 0; s < 8 && g_floatSetSlot < 0; ++s) {
+        for (int g = 8; g < 16; ++g) {
+            if (ProbeFloatSlot(p, s, g, &seh)) {
+                g_floatSetSlot = s;
+                g_floatGetSlot = g;
+                break;
+            }
+        }
+    }
+    Log("[params] float vtable slots: set=%d get=%d (seh=%#x)", g_floatSetSlot, g_floatGetSlot, seh);
+}
+
+// Some feature-18 keys must be left at the DLL's own default: writing them through the
+// probed slot flips the model into an identity answer. Writing through the declared C++
+// overload lands in a slot this DLL ignores, which is exactly what the working 310.8
+// build did. Only use this for keys whose default we deliberately want to keep.
+static bool ParamSetFDeclared(NVSDK_NGX_Parameter* p, const char* n, float v, DWORD* seh) {
+    return Guarded([&] { p->Set(n, v); return true; }, false, seh);
+}
+
 static bool ParamSetF(NVSDK_NGX_Parameter* p, const char* n, float v, DWORD* seh) {
-    Guarded([&] { p->Set(n, v); return true; }, false, seh);
+    if (g_floatSetSlot >= 0) {
+        Guarded([&] {
+            reinterpret_cast<SetFloatFn>(VTable(p)[g_floatSetSlot])(p, n, v);
+            return true;
+        }, false, seh);
+    } else {
+        Guarded([&] { p->Set(n, v); return true; }, false, seh);
+    }
     return *seh == 0;
 }
 static bool ParamGetUI(NVSDK_NGX_Parameter* p, const char* n, unsigned int* v, DWORD* seh) {
     return Guarded([&] { return NVSDK_NGX_SUCCEED(p->Get(n, v)); }, false, seh);
 }
 static bool ParamGetF(NVSDK_NGX_Parameter* p, const char* n, float* v, DWORD* seh) {
+    if (g_floatGetSlot >= 0) {
+        return Guarded([&] {
+            unsigned char raw[16] = {};
+            const NVSDK_NGX_Result r =
+                reinterpret_cast<GetFloatFn>(VTable(p)[g_floatGetSlot])(p, n, raw);
+            if (NVSDK_NGX_SUCCEED(r)) std::memcpy(v, raw, sizeof(*v));
+            return NVSDK_NGX_SUCCEED(r);
+        }, false, seh);
+    }
     return Guarded([&] { return NVSDK_NGX_SUCCEED(p->Get(n, v)); }, false, seh);
 }
 
@@ -185,6 +263,8 @@ static void RegisterPeRange(const char* name, HMODULE mod) {
 
 // The create contract (extracted_pipeline_notes.md section 4): the raster and the fixed create
 // flags. Written before every first-pass build, at init and on every size change after it.
+static unsigned int NgxUICorrection();
+
 static void ApplyCreateContract(NgxSnippet& s, uint32_t width, uint32_t height, bool wantHdr) {
     DWORD seh = 0;
     bool ps = true;
@@ -201,7 +281,11 @@ static void ApplyCreateContract(NgxSnippet& s, uint32_t width, uint32_t height, 
     ps &= ParamSetF(s.params, "DLSSNR.ScalingRatio", 1.0f, &seh);
     ps &= ParamSetULL(s.params, "DLSSNRComputeScalingRatioCallback",
                       (unsigned long long)(void*)&ScalingRatioCallback, &seh);
+    // The original model in 310.9 is preset 1; preset 0 selects the new FP8 model.
+    // NgxSetCreateTuning writes the effective value again just before CreateFeature.
     ps &= ParamSetUI(s.params, "DLSSNR.Hint.Render.Preset", 0u, &seh);
+    ps &= ParamSetUI(s.params, "DLSSNR.Enabled", 1u, &seh);
+    ps &= ParamSetUI(s.params, "DLSSNR.UICorrection", NgxUICorrection(), &seh);
     ps &= ParamSetUI(s.params, "Width", width, &seh);
     ps &= ParamSetUI(s.params, "Height", height, &seh);
     ps &= ParamSetUI(s.params, "PerfQualityValue", 3u, &seh);  // Balanced
@@ -211,9 +295,10 @@ static void ApplyCreateContract(NgxSnippet& s, uint32_t width, uint32_t height, 
     ps &= ParamSetUI(s.params, "NVSDK_NGX_Parameter_CreationNodeMask", 1u, &seh);
     ps &= ParamSetUI(s.params, "NVSDK_NGX_Parameter_VisibilityNodeMask", 1u, &seh);
 
-    // Create flags: sharpening is applied by the net when the runtime float is
-    // nonzero (see NgxSetSharpness); auto-exposure keeps adaptation state in the
-    // DLL so it survives normal dynamic lighting without host-side resets.
+    // Create flags: auto-exposure keeps adaptation state in the DLL so it survives
+    // normal dynamic lighting without host-side resets. The DoSharpening bit is kept
+    // for parity with DLSS SR, but nvngx_dlssnr.dll exposes no sharpening parameter,
+    // so it does nothing here; the layer applies the GUI's Sharpness setting itself.
     unsigned int createFlags = NVSDK_NGX_DLSS_Feature_Flags_DoSharpening |
                                NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     if (wantHdr) createFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
@@ -233,11 +318,81 @@ static void ApplyCreateContract(NgxSnippet& s, uint32_t width, uint32_t height, 
 }
 
 // ---------------------------------------------------------------------------
+// NGX identity is a property of the installed DLL, not of a particular game.
+// 310.8 (~166 MB) uses the generic app id / API 14 / UICorrection=0 contract the
+// published profiles were calibrated on. 310.9 (~266 MB) needs the WWM app id /
+// API 15 / UICorrection=1 contract that OptiScaler also uses. Detect from the
+// installed file size and leave explicit overrides for unusual setups.
+// ---------------------------------------------------------------------------
+struct NgxContract {
+    unsigned long long appId = 0x0876232Cull;  // generic / 310.8
+    NVSDK_NGX_Version api = NVSDK_NGX_Version_API_14;
+    unsigned int uiCorrection = 0u;
+    bool model3109 = false;
+};
+static NgxContract g_contract;
+
+static void InitNgxContract(const std::wstring& binDir) {
+    g_contract = NgxContract{};
+
+    const std::wstring dll = binDir + L"\\nvngx_dlssnr.dll";
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    if (GetFileAttributesExW(dll.c_str(), GetFileExInfoStandard, &attrs)) {
+        const unsigned long long bytes =
+            (static_cast<unsigned long long>(attrs.nFileSizeHigh) << 32) | attrs.nFileSizeLow;
+        if (bytes >= 200ull * 1024ull * 1024ull) {  // 310.9 ~266 MB, 310.8 ~166 MB
+            g_contract.appId = DLSSNR_SIGNED_SNIPPET_APPLICATION_ID;
+            g_contract.api = NVSDK_NGX_Version_API_15;
+            g_contract.uiCorrection = 1u;
+            g_contract.model3109 = true;
+        }
+        Log("[ngx] nvngx_dlssnr.dll %.0f MB -> %s contract",
+            double(bytes) / 1000000.0, g_contract.model3109 ? "310.9/WWM" : "310.8/generic");
+    }
+
+    char v[32] = {};
+    // One-line preset for testing one model version with the other's contract.
+    // "auto" (the default) is the size-based detection above.
+    if (GetEnvironmentVariableA("DLSSNR_NGX_CONTRACT", v, sizeof(v)) > 0) {
+        if (std::strcmp(v, "generic") == 0) {
+            g_contract.appId = 0x0876232Cull;
+            g_contract.api = NVSDK_NGX_Version_API_14;
+            g_contract.uiCorrection = 0u;
+            g_contract.model3109 = false;
+        } else if (std::strcmp(v, "wwm") == 0 || std::strcmp(v, "3109") == 0) {
+            g_contract.appId = DLSSNR_SIGNED_SNIPPET_APPLICATION_ID;
+            g_contract.api = NVSDK_NGX_Version_API_15;
+            g_contract.uiCorrection = 1u;
+            g_contract.model3109 = true;
+        }
+    }
+    if (GetEnvironmentVariableA("DLSSNR_NGX_APP_ID", v, sizeof(v)) > 0) {
+        // 0 is meaningful: public forwarders init the NR snippet with app id 0.
+        g_contract.appId = std::strtoull(v, nullptr, 0);
+    }
+    if (GetEnvironmentVariableA("DLSSNR_NGX_SDK", v, sizeof(v)) > 0) {
+        if (std::atoi(v) == 15) g_contract.api = NVSDK_NGX_Version_API_15;
+        else if (std::atoi(v) == 14) g_contract.api = NVSDK_NGX_Version_API_14;
+        else if (std::atoi(v) == 13) g_contract.api = NVSDK_NGX_Version_API_13;
+    }
+    if (GetEnvironmentVariableA("DLSSNR_NGX_UICORRECTION", v, sizeof(v)) > 0)
+        g_contract.uiCorrection = (v[0] == '0' || v[0] == '\0') ? 0u : 1u;
+
+    Log("[ngx] effective contract: app=%#llx sdk=0x%x uicorrection=%u",
+        g_contract.appId, unsigned(g_contract.api), g_contract.uiCorrection);
+}
+
+static unsigned long long NgxAppId() { return g_contract.appId; }
+static NVSDK_NGX_Version NgxPreferredApi() { return g_contract.api; }
+static unsigned int NgxUICorrection() { return g_contract.uiCorrection; }
+static bool NgxModelIs3109() { return g_contract.model3109; }
+
+// ---------------------------------------------------------------------------
 // Load + init (everything up to and including CreateFeature(18))
 // ---------------------------------------------------------------------------
 bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkDevice device,
                     uint32_t width, uint32_t height, VkCommandBuffer recordingCmd,
-                    const NgxTuning& tuning) {
+                    const NgxTuning& tuning, float mvecScaleX, float mvecScaleY) {
     if (s.disabled) return false;
     if (s.initDone && s.snippet && s.params) {
         // Already initialised: only the raster changed. Rebuild pass 0 at the new size.
@@ -249,6 +404,7 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
     s.binDir = ResolveBinDir();
     if (s.binDir.empty()) { Log("[ngx] nvngx_dlssnr.dll not found (set DLSSNR_BIN_DIR)"); s.disabled = true; return false; }
     Log("[ngx] bin dir: %ls", s.binDir.c_str());
+    InitNgxContract(s.binDir);
 
     s.snippet = LoadLibraryExW((s.binDir + L"\\nvngx_dlssnr.dll").c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -336,8 +492,8 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
         if (!coreInited && coreInitExt) {
             DWORD seh2 = 0;
             NVSDK_NGX_Result r = Guarded([&] {
-                return coreInitExt(DLSSNR_SIGNED_SNIPPET_APPLICATION_ID, s.binDir.c_str(),
-                    instance, pd, device, NVSDK_NGX_Version_API_14, nullptr);
+                return coreInitExt(NgxAppId(), s.binDir.c_str(),
+                    instance, pd, device, NgxPreferredApi(), nullptr);
             }, NVSDK_NGX_Result_FAIL_SEH, &seh2);
             Log("[core] VULKAN_Init_Ext -> %#x seh=%#x", (uint32_t)r, seh2);
             coreInited = NVSDK_NGX_SUCCEED(r);
@@ -385,13 +541,49 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
             Log("[params] using own NVSDK_NGX_Parameter implementation");
         }
     }
+
+    // The reference direct-NGX forwarder (and the game's own snippets, per the in-game capture)
+    // call PopulateParameters_Impl before writing their values. Feature 18 reads more from the
+    // block than the names we write by hand; an empty block leaves the model with no callbacks
+    // and a feature that returns its input unchanged. Fill the DLL's own defaults first, then let
+    // the contract/tuning writes below override the fields we care about.
+    {
+        using FnPopulate = NVSDK_NGX_Result (*)(NVSDK_NGX_Parameter*);
+        FnPopulate populate = nullptr;
+        if (s.snippet)
+            populate = reinterpret_cast<FnPopulate>(
+                GetProcAddress(s.snippet, "NVSDK_NGX_VULKAN_PopulateParameters_Impl"));
+        if (!populate && s.core)
+            populate = reinterpret_cast<FnPopulate>(
+                GetProcAddress(s.core, "NVSDK_NGX_VULKAN_PopulateParameters_Impl"));
+        if (populate) {
+            DWORD seh2 = 0;
+            NVSDK_NGX_Result r = Guarded([&] { return populate(s.params); },
+                                         NVSDK_NGX_Result_FAIL_SEH, &seh2);
+            Log("[params] PopulateParameters_Impl -> %#x seh=%#x", (uint32_t)r, seh2);
+        } else {
+            Log("[params] PopulateParameters_Impl not exported; using hand-written contract only");
+        }
+    }
+    DiscoverFloatSlots(s.params);
     {
         DWORD seh2 = 0;
         bool ok = ParamSetUI(s.params, "__selftest", 0xC0FFEE, &seh2);
         unsigned int back = 0;
         ok = ok && ParamGetUI(s.params, "__selftest", &back, &seh2) && back == 0xC0FFEE;
-        Log("[params] round-trip self-test: %s (seh=%#x)", ok ? "PASS" : "FAIL", seh2);
+        Log("[params] round-trip self-test (uint): %s back=%#x (seh=%#x)", ok ? "PASS" : "FAIL",
+            back, seh2);
         if (!ok) { s.disabled = true; return false; }
+
+        // OptiScaler found that the driver's parameter block does not keep a float at the slot the
+        // public header declares, and probes for the real one. Our uint round trip above proves only
+        // that slot; check the float path too, because every model strength is written through it.
+        const float probe = 0.123456f;
+        float fback = 0.0f;
+        bool fok = ParamSetF(s.params, "__floattest", probe, &seh2);
+        fok = fok && ParamGetF(s.params, "__floattest", &fback, &seh2);
+        Log("[params] round-trip self-test (float): %s sent=%.6f back=%.6f (seh=%#x)",
+            fok && std::fabs(fback - probe) < 1e-5f ? "PASS" : "FAIL", probe, fback, seh2);
     }
 
     const char* hdrEnv = getenv("DLSSNR_HDR");
@@ -401,21 +593,21 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
 
     // Snippet Init_Ext: (appId, path, instance, pd, device, version, featureInfo=nullptr)
     NVSDK_NGX_Result initResult = NVSDK_NGX_Result_FAIL_NotInitialized;
-    for (NVSDK_NGX_Version ver : { NVSDK_NGX_Version_API_14, NVSDK_NGX_Version_API_13 }) {
+    for (NVSDK_NGX_Version ver : { NgxPreferredApi(), NVSDK_NGX_Version_API_14, NVSDK_NGX_Version_API_13 }) {
         if (s.initExt) {
-            initResult = CallInitExtSafely(s.initExt, DLSSNR_SIGNED_SNIPPET_APPLICATION_ID,
+            initResult = CallInitExtSafely(s.initExt, NgxAppId(),
                 s.binDir.c_str(), instance, pd, device, ver, &seh);
             Log("[ngx] VULKAN_Init_Ext(ver=0x%x) -> %#x seh=%#x", ver, (uint32_t)initResult, seh);
             if (NVSDK_NGX_SUCCEED(initResult)) break;
         }
         if (!NVSDK_NGX_SUCCEED(initResult) && s.initExt2) {
-            initResult = CallInitExtSafely(s.initExt2, DLSSNR_SIGNED_SNIPPET_APPLICATION_ID,
+            initResult = CallInitExtSafely(s.initExt2, NgxAppId(),
                 s.binDir.c_str(), instance, pd, device, ver, &seh);
             Log("[ngx] VULKAN_Init_Ext2(ver=0x%x) -> %#x seh=%#x", ver, (uint32_t)initResult, seh);
             if (NVSDK_NGX_SUCCEED(initResult)) break;
         }
         if (!NVSDK_NGX_SUCCEED(initResult) && s.initPlain) {
-            initResult = CallInitExtSafely(s.initPlain, DLSSNR_SIGNED_SNIPPET_APPLICATION_ID,
+            initResult = CallInitExtSafely(s.initPlain, NgxAppId(),
                 s.binDir.c_str(), instance, pd, device, ver, &seh);
             Log("[ngx] VULKAN_Init(ver=0x%x) -> %#x seh=%#x", ver, (uint32_t)initResult, seh);
             if (NVSDK_NGX_SUCCEED(initResult)) break;
@@ -458,6 +650,16 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
         Log("[params] tonemap hint: %s (featureFlags=%#x)", hdrPath ? "HDR" : "SDR", s.featureFlags);
     }
 
+    // Motion units belong to the create contract too: set them before pass 0 is
+    // built, so a feature latched at create gets the selected mode as well.
+    {
+        DWORD seh2 = 0;
+        ParamSetF(s.params, "DLSSNR.MVecScaleX", mvecScaleX, &seh2);
+        ParamSetF(s.params, "DLSSNR.MVecScaleY", mvecScaleY, &seh2);
+        Log("[params] create MVecScaleX=%.6f MVecScaleY=%.6f (seh=%#x)",
+            mvecScaleX, mvecScaleY, seh2);
+    }
+
     // Last, so neither the create contract above nor the tonemap hint can overwrite it. Its preset
     // write in particular used to land after everything the caller chose.
     NgxSetCreateTuning(s, tuning);
@@ -479,22 +681,52 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
     return created;
 }
 
+// 310.9 ships two networks behind one key: preset 1 is the original AARDWOLD
+// weights also present in 310.8, preset 2 is the smaller FP8 network and is what
+// preset 0 (the runtime default) selects. The FP8 network returns an identity
+// frame with the synthetic guides this helper supplies, so treat 0 as "automatic"
+// and choose the original network on 310.9. 1 and 2 stay explicit choices.
+static uint32_t EffectiveRenderPreset(const NgxTuning& t) {
+    return (NgxModelIs3109() && t.preset == 0) ? 1u : t.preset;
+}
+
+// The keys the model actually has. A scan of nvngx_dlssnr.dll finds 61 DLSSNR.* names and these are
+// among them; GlobalToneStrength, PerformanceMode and ModelMask are not, so writing them here only
+// made the controls look alive in the log. Global tone is applied by the layer's composition, and
+// performance mode / model mask are WWM-side settings with no NGX counterpart.
+static bool SetModelTuning(NgxSnippet& s, const NgxTuning& t, bool includePreset, DWORD* seh) {
+    bool ok = true;
+    if (includePreset) ok &= ParamSetUI(s.params, "DLSSNR.Hint.Render.Preset", EffectiveRenderPreset(t), seh);
+    ok &= ParamSetUI(s.params, "DLSSNR.Style", t.style, seh);
+    // A/B on both DLL versions: writing these two through the probed slot makes the
+    // model return its input unchanged. Keep the DLL defaults; the layer's blend
+    // weight and composition sliders are what the GUI actually controls.
+    ok &= ParamSetFDeclared(s.params, "DLSSNR.Intensity", t.intensity, seh);
+    ok &= ParamSetFDeclared(s.params, "DLSSNR.LocalStructureStrength", t.localStructure, seh);
+    ok &= ParamSetF(s.params, "DLSSNR.LocalToneStrength", t.localTone, seh);
+    ok &= ParamSetF(s.params, "DLSSNR.SkinStructureStrength", t.skinStructure, seh);
+    ok &= ParamSetUI(s.params, "DLSSNR.UseAutoMask", t.autoMask, seh);
+    ok &= ParamSetUI(s.params, "DLSSNR.MaskBlendMode", t.maskBlend, seh);
+    return ok;
+}
+
 void NgxSetCreateTuning(NgxSnippet& s, const NgxTuning& t) {
     if (!s.params) return;
     DWORD seh = 0;
-    bool ok = true;
-    ok &= ParamSetUI(s.params, "DLSSNR.Hint.Render.Preset", t.preset, &seh);
-    ok &= ParamSetUI(s.params, "DLSSNR.Style", t.style, &seh);
-    ok &= ParamSetF(s.params, "DLSSNR.Intensity", t.intensity, &seh);
-    ok &= ParamSetF(s.params, "DLSSNR.LocalToneStrength", t.localTone, &seh);
-    ok &= ParamSetF(s.params, "DLSSNR.LocalStructureStrength", t.localStructure, &seh);
-    ok &= ParamSetF(s.params, "DLSSNR.SkinStructureStrength", t.skinStructure, &seh);
-    ok &= ParamSetUI(s.params, "DLSSNR.UseAutoMask", t.autoMask, &seh);
+    const bool ok = SetModelTuning(s, t, true, &seh);
     if (!ok) Log("[params] create tuning FAILED (seh=%#x)", seh);
     else
-        Log("[params] create tuning: preset=%u style=%u intensity=%.2f tone=%.2f structure=%.2f "
-            "skin=%.2f automask=%u",
-            t.preset, t.style, t.intensity, t.localTone, t.localStructure, t.skinStructure, t.autoMask);
+        Log("[params] create tuning: preset=%u (requested=%u) style=%u intensity=%.2f tone=%.2f "
+            "structure=%.2f skin=%.2f automask=%u maskblend=%u",
+            EffectiveRenderPreset(t), t.preset, t.style, t.intensity, t.localTone,
+            t.localStructure, t.skinStructure, t.autoMask, t.maskBlend);
+}
+
+void NgxSetEvaluateTuning(NgxSnippet& s, const NgxTuning& t) {
+    if (!s.params) return;
+    DWORD seh = 0;
+    const bool ok = SetModelTuning(s, t, false, &seh);
+    if (!ok && Verbose()) Log("[params] evaluate tuning FAILED (seh=%#x)", seh);
 }
 
 void NgxReleasePass(NgxSnippet& s, uint32_t pass, VkDevice device) {
@@ -618,6 +850,9 @@ void NgxSetResources(NgxSnippet& s, const NVSDK_NGX_Resource_VK& color,
         ParamSetUI(s.params, n[2], width, &seh);
         ParamSetUI(s.params, n[3], height, &seh);
     }
+    // The motion units come from the selected mode, not from a per-frame constant.
+    // Writing 1.0 here used to undo ApplyMotionScale on every evaluate, which made
+    // the "Motion units" control do nothing at all.
     bool ps = true;
     ps &= ParamSetF(s.params, "DLSSNR.Jitter.Offset.X", 0.0f, &seh);
     ps &= ParamSetF(s.params, "DLSSNR.Jitter.Offset.Y", 0.0f, &seh);
@@ -627,24 +862,20 @@ void NgxSetResources(NgxSnippet& s, const NVSDK_NGX_Resource_VK& color,
     ps &= ParamSetF(s.params, "Sharpness", 0.0f, &seh);
     ps &= ParamSetUI(s.params, "Width", width, &seh);
     ps &= ParamSetUI(s.params, "Height", height, &seh);
-    ps &= ParamSetF(s.params, "DLSSNR.MVecScaleX", 1.0f, &seh);
-    ps &= ParamSetF(s.params, "DLSSNR.MVecScaleY", 1.0f, &seh);
     ps &= ParamSetUI(s.params, "DLSSNR.DepthInverted", 1u, &seh);
     ps &= ParamSetUI(s.params, "DLSS.Indicator.Invert.X.Axis", 0u, &seh);
     ps &= ParamSetUI(s.params, "DLSS.Indicator.Invert.Y.Axis", 0u, &seh);
     ps &= ParamSetUI(s.params, "DLSSNR.Enabled", 1u, &seh);
     ps &= ParamSetUI(s.params, "DLSSNR.Reset", 1u, &seh);
-    ps &= ParamSetUI(s.params, "DLSSNR.UICorrection", 0u, &seh);
+    ps &= ParamSetUI(s.params, "DLSSNR.UICorrection", NgxUICorrection(), &seh);
 
-    // Style, Intensity, LocalTone, LocalStructure, SkinStructure and UseAutoMask are deliberately
-    // absent. They used to be written here, every frame, as constants -- which did two harmful
-    // things: it had no effect on the running feature, because the model latches them at creation,
-    // and it left the parameter block holding those constants for whatever created a feature next.
-    // A feature built at any moment other than immediately after NgxSetCreateTuning therefore got
-    // defaults no matter what the user had chosen. They belong to NgxTuning and to create time.
-    //
-    // UseAutoMask was the clearest case: the constant written here was 0, so the automatic skin mask
-    // was forced off regardless of the setting, whose default is on.
+    // Style, Intensity, LocalTone, LocalStructure, SkinStructure, UseAutoMask and MaskBlendMode are
+    // written by NgxSetEvaluateTuning immediately before each dispatch, with the tuning of the pass
+    // being evaluated. They are not constants: writing a fixed set here used to make whichever pass
+    // happened to be built next inherit those values, and leaving them out altogether made the
+    // running feature ignore slider changes until it happened to be rebuilt. Both halves of the
+    // contract are needed -- create time and evaluate time -- which is what the reference Vulkan
+    // forwarder does.
     // Read back once per change rather than once per pass per frame: this runs on every evaluate in
     // a multipass chain, and the readback is a diagnostic, not a step.
     unsigned int autoMask = 0;
@@ -692,8 +923,10 @@ void NgxSetMotionScale(NgxSnippet& s, float scaleX, float scaleY) {
 void NgxSetSharpness(NgxSnippet& s, float sharpness) {
     if (!s.params) return;
     DWORD seh = 0;
-    // The runtime sharpness float has to reach the DLL on every evaluate dispatch: DoSharpening is
-    // enabled at create, and this is the per-frame amount it applies.
+    // Kept so the parameter block reflects the setting, but nvngx_dlssnr.dll has no
+    // "Sharpness" input: a scan of its 61 DLSSNR.* names finds none, and unlike the
+    // string-keyed block the model never reads this key. The layer applies the GUI's
+    // Sharpness as an unsharp mask on the composed frame.
     ParamSetF(s.params, "Sharpness", sharpness, &seh);
     if (Verbose()) {
         float back = 0.0f;

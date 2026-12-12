@@ -42,7 +42,7 @@ fn items() -> &'static [PassItem] {
             PassItem { label: || t!("Локальный тон"), bit: shm::OV_LOCAL_TONE, pass: pfld!(local_tone_bits), global: fld!(local_tone_bits), kind: Kind::Float(0.0, 4.0) },
             PassItem { label: || t!("Структура кожи"), bit: shm::OV_SKIN_STRUCTURE, pass: pfld!(skin_structure_bits), global: fld!(skin_structure_bits), kind: Kind::Float(-1.0, 4.0) },
             PassItem { label: || t!("Резкость"), bit: shm::OV_SHARPNESS, pass: pfld!(sharpness_bits), global: fld!(sharpness_bits), kind: Kind::Float(0.0, 1.0) },
-            PassItem { label: || t!("Вариант модели"), bit: shm::OV_PRESET, pass: pfld!(preset), global: fld!(preset), kind: Kind::Int(0, 15) },
+            PassItem { label: || t!("Вариант модели"), bit: shm::OV_PRESET, pass: pfld!(preset), global: fld!(preset), kind: Kind::Int(0, 2) },
             PassItem { label: || t!("Автомаска кожи"), bit: shm::OV_AUTO_MASK, pass: pfld!(auto_mask), global: fld!(auto_mask), kind: Kind::Bool },
         ]
     })
@@ -93,14 +93,23 @@ pub fn group(st: St) -> W {
         let add = Button::new(t!("Добавить проход")).icon(icons::ADD).class("btn").disabled(n >= shm::MAX_PASSES).on_click(move || st.add_pass(None));
         let cost = if n == 1 { t!("Каждый проход — ещё один полный запуск модели") } else { t!("Время модели — примерно ×{n} к одному проходу", n = n) };
         rows.push(boxed(Row::new().gap(12.0).cross_axis_alignment(CrossAxisAlignment::Center).class("setting-row").child(add).child(Text::new(cost).max_lines(2).class("row-hint grow"))));
-        let any_own = (0..n).any(|i| h.pass[i].override_mask.load(SeqCst) != 0);
+        // делить силу между проходами — только когда их больше одного
+        if n > 1 {
+            let avg = h.pass_average.load(SeqCst) != 0;
+            rows.push(c::row(
+                t!("Делить силу между проходами"),
+                t!("Каждый проход берёт свою долю силы (сила / число проходов), а не всю — цепочка мягче"),
+                Toggle::with_state(avg).on_change(move |v| st.write(fld!(pass_average), u32::from(v), true)),
+            ));
+        }
+        let any_own = (0..n).any(|i| h.pass[i].override_mask.load(SeqCst) & !shm::PASS_ENABLED != 0);
         let reset = (n > 1 || any_own).then(|| icon_button(icons::RESET, t!("Сбросить проходы: один, как общие настройки"), "tb-btn small", move || st.reset_passes()));
         vec![c::group_with(t!("Проходы модели"), reset, rows)]
     }))
 }
 
 fn pass_row(st: St, h: &ShmHeader, i: usize, n: usize) -> W {
-    let own = h.pass[i].override_mask.load(SeqCst) != 0;
+    let own = h.pass[i].override_mask.load(SeqCst) & !shm::PASS_ENABLED != 0;
     let num = DecoratedBox::new().class(if own { "pass-num own" } else { "pass-num" }).child(Text::new((i + 1).to_string()).class("pass-num-text"));
     let text = Column::new()
         .gap(2.0)

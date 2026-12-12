@@ -392,7 +392,10 @@ impl St {
 
     /// Один проход без своих значений.
     pub fn reset_passes(self) {
-        self.passes_op(|h| h.passes_reset());
+        self.passes_op(|h| {
+            h.passes_reset();
+            h.pass_average.store(0, std::sync::atomic::Ordering::SeqCst);
+        });
         self.toast(t!("Проходы сброшены: один, как общие настройки"));
     }
 
