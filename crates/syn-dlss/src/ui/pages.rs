@@ -11,7 +11,7 @@ use crate::icons;
 use crate::state::{header, open_path, Dialog, St};
 
 /// Ключи групп — для кнопки «Сбросить группу».
-const K_PICTURE: &[&str] = &["set_style", "set_intensity", "set_sharpness", "set_motion_quality"];
+const K_PICTURE: &[&str] = &["set_style", "set_intensity", "set_local_tone", "set_sharpness", "set_motion_quality"];
 const K_MODEL: &[&str] = &["set_style", "set_preset", "set_intensity", "set_local_structure", "set_local_tone", "set_skin_structure", "set_auto_mask", "set_mask_blend", "set_sharpness"];
 const K_COST: &[&str] = &["set_model_resolution", "set_down_leg_filter"];
 const K_MOTION: &[&str] = &["set_motion_enabled", "set_motion_quality", "set_motion_units", "set_motion_pixel_size"];
@@ -74,6 +74,7 @@ pub fn simple(st: St) -> Vec<W> {
         c::choice_row(st, t!("Стиль"), t!("«Естественный» бережнее к лицам, «Кинематографичный» — с плёночным тоном"), fld!(style), &styles(), AtCreate),
         c::row(t!("Качество"), t!("Точность оценки движения"), quality),
         c::slider_row(st, t!("Сила эффекта"), t!("0 — кадр как есть, 1 — как задумано моделью"), fld!(intensity_bits), (0.0, 2.0, 0.05), 2, AtCreate),
+        c::slider_row(st, t!("Проявка"), t!("Локальный тон модели: свет, тени и цвет по участкам кадра; 0 — без него"), fld!(local_tone_bits), (0.0, 2.0, 0.05), 2, AtCreate),
         c::slider_row(st, t!("Резкость"), t!("Действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
         c::row(t!("Сравнение"), t!("Шторка в кадре: слева — без DLSS 5"), compare),
     ];
@@ -96,7 +97,7 @@ pub fn simple(st: St) -> Vec<W> {
         vulkan_games_rows(st),
     ];
 
-    let mut out = vec![super::presets::group(st), c::group_reset(st, t!("Картинка"), K_PICTURE, look), super::passes::group(st), c::group(t!("Где работает"), where_rows)];
+    let mut out = vec![super::presets::group(st), c::group_reset(st, t!("Картинка"), K_PICTURE, look), super::passes::group(st), super::sr::group(st), c::group(t!("Где работает"), where_rows)];
 
     // игра со слоем (не видеоплеер): свои настройки для неё
     let s = st.status.get_untracked();
@@ -180,9 +181,8 @@ pub fn rendering(st: St) -> Vec<W> {
                     AtCreate,
                 ),
                 c::slider_row(st, t!("Интенсивность"), t!("Какая доля правки модели доходит до кадра (вес смешения); сама модель работает в полную силу"), fld!(intensity_bits), (0.0, 4.0, 0.05), 2, AtCreate),
-                c::slider_row(st, t!("Локальная структура"), "", fld!(local_structure_bits), (0.0, 4.0, 0.05), 2, AtCreate),
-                c::slider_row(st, t!("Локальный тон"), "", fld!(local_tone_bits), (0.0, 4.0, 0.05), 2, AtCreate),
-                c::slider_row(st, t!("Структура кожи"), t!("−1 — как локальная структура (так по умолчанию у модели), не нулевая сила"), fld!(skin_structure_bits), (-1.0, 4.0, 0.05), 2, AtCreate),
+                c::slider_row(st, t!("Локальный тон"), t!("Главная ручка «проявки» модели: свет, тени и цвет по участкам кадра; 0 — без неё"), fld!(local_tone_bits), (0.0, 4.0, 0.05), 2, AtCreate),
+                c::slider_row(st, t!("Структура кожи"), t!("−1 — значение самой модели"), fld!(skin_structure_bits), (-1.0, 4.0, 0.05), 2, AtCreate),
                 c::bool_row(st, t!("Автомаска кожи"), t!("Модель сама находит кожу. Без направляющих от движка почти гасит её правку — лучше выключено"), fld!(auto_mask), AtCreate),
                 c::int_row(st, t!("Смешение маски"), t!("DLSSNR.MaskBlendMode модели; 0 — по умолчанию"), fld!(mask_blend_bits), 0, 3, AtCreate),
                 c::slider_row(st, t!("Резкость"), t!("Нерезкая маска поверх итогового кадра (у самой модели резкости нет) — действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
@@ -397,10 +397,11 @@ pub fn helper(st: St) -> Vec<W> {
         let dir2 = dir.clone();
         let buttons = Row::new()
             .gap(8.0)
-            .child(Button::new(t!("Импортировать…")).icon(icons::IMPORT).class(if model { "btn" } else { "btn primary" }).on_click(move || st.dialog.set(Dialog::Import)))
+            .child(Button::new(t!("Импортировать…")).icon(icons::IMPORT).class(if model { "btn" } else { "btn primary" }).on_click(move || st.dialog.set(Dialog::Import(false))))
             .child(icon_button(icons::FOLDER, t!("Открыть каталог"), "tb-btn", move || open_path(std::path::Path::new(&dir2))));
         vec![
             c::row(t!("DLL NVIDIA NGX"), format!("{dir}\n{state}"), buttons),
+            super::sr::model_row(st),
         ]
     });
 

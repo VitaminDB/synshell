@@ -126,6 +126,9 @@ impl Pace {
     }
 }
 
+/// Потолок высоты кадра после SR в видео (больше 4K экранов почти нет, а память и время растут).
+pub const SR_MAX_H: u32 = 2160;
+
 pub struct Filter {
     client: VideoClient,
     opts: Mutex<Opts>,
@@ -331,6 +334,38 @@ impl Filter {
 
     /// [`Filter::process`] без отметки времени (её даёт [`Filter::note_time`]).
     pub fn process_frame(&self, w: u32, h: u32, rgba: &[u8], generation: u64) -> Option<Arc<[u8]>> {
+        self.run(w, h, (0, 0), rgba, generation).map(|(px, _, _)| px)
+    }
+
+    /// Как [`Filter::process`], но с DLSS Super Resolution, если она включена в настройках профиля:
+    /// ответ — в размере режима (Качество ×1,5 … Ультра ×3, по высоте не больше [`SR_MAX_H`]).
+    /// Возвращает кадр и его размер.
+    pub fn process_sized(&self, w: u32, h: u32, rgba: &[u8], t_sec: f64, generation: u64) -> Option<(Arc<[u8]>, u32, u32)> {
+        self.note_time(t_sec);
+        let out = self.sr_size(w, h);
+        self.run(w, h, out, rgba, generation)
+    }
+
+    /// Размер ответа SR для кадра `w×h`: `(0, 0)` — SR выключена.
+    pub fn sr_size(&self, w: u32, h: u32) -> (u32, u32) {
+        let hd = self.client.header();
+        if hd.sr_enabled.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return (0, 0);
+        }
+        let q = hd.sr_quality.load(std::sync::atomic::Ordering::Relaxed);
+        if q == crate::shm::SR_QUALITY_DLAA {
+            return (w, h);
+        }
+        let mut k = 1.0 / crate::shm::sr_render_scale(q);
+        k = k.min(SR_MAX_H as f32 / h as f32).min(crate::shm::MAX_W as f32 / w as f32);
+        if k < 1.05 {
+            return (0, 0);
+        }
+        let even = |v: f32| ((v / 2.0).round() as u32) * 2;
+        (even(w as f32 * k), even(h as f32 * k))
+    }
+
+    fn run(&self, w: u32, h: u32, out: (u32, u32), rgba: &[u8], generation: u64) -> Option<(Arc<[u8]>, u32, u32)> {
         let gate = self.gate.lock().unwrap();
         if !*gate {
             return None;
@@ -357,13 +392,24 @@ impl Filter {
         let mut composed: Option<Arc<[u8]>> = None;
         // резкость — нерезкая маска слоя (у модели такого параметра нет), читается каждый кадр
         let sharp = crate::shm::b2f(self.client.header().sharpness_bits.load(std::sync::atomic::Ordering::Relaxed));
-        let r = self.client.process(w, h, rgba, timeout, |answer| {
+        let sr = out != (0, 0);
+        let (ow, oh) = if sr { out } else { (w, h) };
+        let on = ow as usize * oh as usize * 4;
+        let r = self.client.process_scaled(w, h, out, rgba, timeout, |answer| {
             // ответ сразу в кадр для показа — без промежуточного буфера
-            let mut dst = self.take_buffer(n);
+            let mut dst = self.take_buffer(on);
             if let Some(d) = Arc::get_mut(&mut dst) {
-                compose(&rgba[..n], answer, d, w as usize, opts);
-                if sharp > 0.0 && !opts.compare {
-                    sharpen(&rgba[..n], d, w as usize, sharp);
+                if sr {
+                    // кадр другого размера: доля силы и шторка сравнения к нему не применимы
+                    d.copy_from_slice(&answer[..on]);
+                    if sharp > 0.0 {
+                        sharpen(&answer[..on], d, ow as usize, sharp);
+                    }
+                } else {
+                    compose(&rgba[..n], answer, d, w as usize, opts);
+                    if sharp > 0.0 && !opts.compare {
+                        sharpen(&rgba[..n], d, w as usize, sharp);
+                    }
                 }
                 self.keep_buffer(&dst);
                 composed = Some(dst);
@@ -379,7 +425,7 @@ impl Filter {
                 let cut = self.pace_after(generation);
                 let budget_ms = self.pace.lock().unwrap().period_ms;
                 self.set_status(Status::Active { total_ms: t.total_ms, helper_ms: t.helper_ms, fps, size, cut, budget_ms });
-                Some(px)
+                Some((px, ow, oh))
             }
             (Ok(_), None) => None,
             (Err(e), _) => {

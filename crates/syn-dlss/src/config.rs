@@ -353,6 +353,12 @@ pub fn rename_profile(old: &str, new: &str) -> std::io::Result<()> {
 const SERVICE_KEYS: &[&str] = &[
     "set_enabled",
     "set_toggle_key",
+    // Super Resolution — не внешний вид: пресеты её не включают и не выключают
+    "set_sr_enabled",
+    "set_sr_quality",
+    "set_sr_order",
+    "set_sr_preset",
+    "set_sr_motion",
     "set_rebuild_settle_ms",
     "set_compare",
     "set_compare_split",

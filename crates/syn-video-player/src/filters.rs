@@ -248,6 +248,32 @@ fn dlss_card(st: St) -> W {
         ));
         rows.push(hint(&t!("Точность оценки движения: быстро, баланс или максимум. Проходы модели и пресеты — в окне DLSS 5; не успевает — плеер сам временно снижает проходы до одного.")));
 
+        // DLSS Super Resolution: выкл или режим (значение NGX — индекс сегмента минус один)
+        let sr_on = crate::dlss::profile_value("set_sr_enabled").unwrap_or(0.0) != 0.0;
+        let sr_q = crate::dlss::profile_value("set_sr_quality").map(|v| v as usize).unwrap_or(1).min(4);
+        rows.push(label(&t!("Увеличение")));
+        rows.push(Box::new(
+            SegmentedButton::new(vec![
+                Segment::new(t!("Нет")),
+                Segment::new(t!("DLAA")),
+                Segment::new(t!("×1,5")),
+                Segment::new(t!("×1,7")),
+                Segment::new(t!("×2")),
+                Segment::new(t!("×3")),
+            ])
+            .selected(if sr_on { sr_q + 1 } else { 0 })
+            .on_change(move |i| {
+                let pairs: Vec<(&str, String)> = if i == 0 {
+                    vec![("set_sr_enabled", "0".into())]
+                } else {
+                    vec![("set_sr_enabled", "1".into()), ("set_sr_quality", (i - 1).min(4).to_string())]
+                };
+                crate::dlss::set_profile(&pairs, false);
+                redraw_paused(st);
+            }),
+        ));
+        rows.push(hint(&t!("DLSS Super Resolution: модель NVIDIA увеличивает кадр ролика (DLAA — только сглаживает). Нужен nvngx_dlss.dll — «Подключить» в окне DLSS 5. С «Чёткостью» не совмещайте: увеличение сложится.")));
+
         let strength = use_signal(s.dlss_strength.min(100));
         rows.push(Box::new(
             Row::new()

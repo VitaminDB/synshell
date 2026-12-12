@@ -181,8 +181,9 @@ impl VideoClient {
         self.process_scaled(w, h, (0, 0), rgba, timeout, answer_to)
     }
 
-    /// Как [`VideoClient::process`], но ответ просится в размере `out` (DLSS Super Resolution, если она
-    /// включена в настройках; `(0, 0)` — в размере кадра). `answer_to` получает RGBA8 `out`.
+    /// Как [`VideoClient::process`], но ответ просится в размере `out` через DLSS Super Resolution:
+    /// `(0, 0)` — без неё, `(w, h)` — DLAA (сглаживание без увеличения), больше кадра — увеличение.
+    /// `answer_to` получает RGBA8 размера ответа.
     pub fn process_scaled(
         &self,
         w: u32,
@@ -196,7 +197,8 @@ impl VideoClient {
         if w < MIN_SIDE || h < MIN_SIDE || w as usize > MAX_W || h as usize > MAX_H || rgba.len() < bytes {
             return Err(FrameError::BadSize);
         }
-        let (aw, ah) = if out.0 >= w && out.1 >= h && (out.0 > w || out.1 > h) { out } else { (w, h) };
+        let want_sr = out.0 >= w && out.1 >= h;
+        let (aw, ah) = if want_sr { out } else { (w, h) };
         if aw as usize > MAX_W || ah as usize > MAX_H {
             return Err(FrameError::BadSize);
         }
@@ -217,10 +219,9 @@ impl VideoClient {
         input.copy_from_slice(&rgba[..bytes]);
         hd.width.store(w, SC);
         hd.height.store(h, SC);
-        // увеличение — только если попросили (иначе помощник отвечает в размере кадра)
-        let scaled = (aw, ah) != (w, h);
-        hd.sr_out_w.store(if scaled { aw } else { 0 }, SC);
-        hd.sr_out_h.store(if scaled { ah } else { 0 }, SC);
+        // SR — только если попросили (иначе помощник отвечает в размере кадра)
+        hd.sr_out_w.store(if want_sr { aw } else { 0 }, SC);
+        hd.sr_out_h.store(if want_sr { ah } else { 0 }, SC);
         // 8 бит, дисплейный сигнал, обмен — общей памятью (не dma-buf)
         hd.hdr_detected.store(0, SC);
         hd.hdr_active.store(0, SC);

@@ -5,6 +5,7 @@ mod controls;
 mod pages;
 mod passes;
 mod presets;
+mod sr;
 
 use syngui::overlay::{ControlsSide, SystemWindowControls, WindowDragRegion, WindowResizeRegion};
 use syngui::prelude::*;
@@ -234,7 +235,7 @@ fn status_card(st: St) -> W {
                                 .child(Text::new(t!("Нет модели nvngx_dlssnr.dll")).class("banner-title"))
                                 .child(Text::new(t!("Без неё нейрорендеринг выключен и игры показывают свои кадры. Это проприетарный файл NVIDIA, в пакет он не входит — импортируйте свой.")).max_lines(3).class("hint")),
                         )
-                        .child(Button::new(t!("Импортировать…")).icon(icons::IMPORT).class("btn primary").on_click(move || st.dialog.set(Dialog::Import))),
+                        .child(Button::new(t!("Импортировать…")).icon(icons::IMPORT).class("btn primary").on_click(move || st.dialog.set(Dialog::Import(false)))),
                 ),
             );
         }
@@ -305,7 +306,7 @@ fn dialogs(st: St) -> W {
         syngui::i18n::subscribe();
         match st.dialog.get() {
             Dialog::None => vec![],
-            Dialog::Import => {
+            Dialog::Import(sr) => {
                 let start = st.binaries_dir();
                 let home = std::env::var("HOME").unwrap_or_default();
                 // picked — выбранное в диалоге (поле перестраивается), typed — набранное (без перестройки)
@@ -316,10 +317,10 @@ fn dialogs(st: St) -> W {
                     vec![boxed(
                         TextField::new()
                             .text(p)
-                            .placeholder(t!("Каталог или файл nvngx_dlssnr.dll"))
+                            .placeholder(if sr { t!("Файл nvngx_dlss.dll или каталог с ним") } else { t!("Каталог или файл nvngx_dlssnr.dll") })
                             .autofocus(true)
                             .on_change(move |t| typed.set(t.to_string()))
-                            .on_submit(move |t| st.import(t))
+                            .on_submit(move |t| if sr { st.import_sr(t) } else { st.import(t) })
                             .on_escape(move || st.dialog.set(Dialog::None))
                             .class("field"),
                     )]
@@ -335,12 +336,16 @@ fn dialogs(st: St) -> W {
                         }
                     });
                 });
-                let search = Button::new(t!("Найти на диске")).icon(icons::SEARCH).class("btn flat").on_click(move || st.search_model(picked, typed));
+                let search = Button::new(t!("Найти на диске")).icon(icons::SEARCH).class("btn flat").on_click(move || if sr { st.search_sr_model(picked, typed) } else { st.search_model(picked, typed) });
                 let card = Column::new()
                     .gap(14.0)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .child(Text::new(t!("Импорт DLL NVIDIA NGX")).class("card-title"))
-                    .child(Text::new(t!("Нужен каталог с nvngx_dlssnr.dll; вместе с ней копируются nvngx.dll, nvapi64.dll, sl.*.dll и лицензии, если есть. Файлы попадают в {p}.", p = crate::paths::default_binaries().display())).max_lines(5).class("hint"))
+                    .child(Text::new(if sr { t!("Модель Super Resolution") } else { t!("Импорт DLL NVIDIA NGX") }).class("card-title"))
+                    .child(Text::new(if sr {
+                        t!("nvngx_dlss.dll — модель DLSS Super Resolution; есть у многих игр с DLSS и в Streamline SDK. «Найти на диске» подставит самую новую версию. Файл попадает в {p}.", p = crate::paths::default_binaries().display())
+                    } else {
+                        t!("Нужен каталог с nvngx_dlssnr.dll; вместе с ней копируются nvngx.dll, nvapi64.dll, sl.*.dll и лицензии, если есть. Файлы попадают в {p}.", p = crate::paths::default_binaries().display())
+                    }).max_lines(5).class("hint"))
                     .child(Row::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Center).child(DecoratedBox::new().class("grow").child(field)).child(browse))
                     .child(Row::new().child(search))
                     .child(
@@ -348,7 +353,7 @@ fn dialogs(st: St) -> W {
                             .gap(8.0)
                             .main_axis_alignment(MainAxisAlignment::End)
                             .child(Button::new(t!("Отмена")).class("btn flat").on_click(move || st.dialog.set(Dialog::None)))
-                            .child(Button::new(t!("Импортировать")).class("btn primary").on_click(move || st.import(&typed.get_untracked()))),
+                            .child(Button::new(if sr { t!("Подключить") } else { t!("Импортировать") }).class("btn primary").on_click(move || if sr { st.import_sr(&typed.get_untracked()) } else { st.import(&typed.get_untracked()) })),
                     );
                 vec![modal(st, card)]
             }

@@ -93,7 +93,9 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     None,
-    Import,
+    /// Импорт DLL NGX: `false` — модель DLSS 5 (nvngx_dlssnr.dll и спутники), `true` — модель
+    /// Super Resolution (nvngx_dlss.dll).
+    Import(bool),
     /// Сохранить нынешние настройки новым пресетом.
     SavePreset,
     RenamePreset(String),
@@ -605,6 +607,71 @@ impl St {
         PathBuf::from(self.binaries.get_untracked())
     }
 
+    /// Модель DLSS Super Resolution в каталоге моделей.
+    pub fn sr_model(self) -> PathBuf {
+        self.binaries_dir().join(SR_DLL)
+    }
+
+    /// Импорт nvngx_dlss.dll (файл или каталог с ним) рядом с моделью DLSS 5.
+    pub fn import_sr(self, src: &str) {
+        let src = PathBuf::from(src.trim());
+        let file = if src.is_dir() { src.join(SR_DLL) } else { src.clone() };
+        if !file.is_file() {
+            return self.toast(t!("Нет {f} в {p}", f = SR_DLL, p = src.display()));
+        }
+        let dest = paths::default_binaries();
+        if let Err(e) = std::fs::create_dir_all(&dest) {
+            return self.toast(t!("Не создать {p}: {e}", p = dest.display(), e = e));
+        }
+        let tmp = dest.join(format!(".{SR_DLL}.new"));
+        if let Err(e) = std::fs::copy(&file, &tmp).and_then(|_| std::fs::rename(&tmp, dest.join(SR_DLL))) {
+            return self.toast(t!("Не скопировать {f}: {e}", f = SR_DLL, e = e));
+        }
+        // лицензия рядом, если есть
+        if let Some(dir) = file.parent() {
+            let lic = dir.join("nvngx_dlss.license.txt");
+            if lic.is_file() {
+                let _ = std::fs::copy(&lic, dest.join("nvngx_dlss.license.txt"));
+            }
+        }
+        if self.binaries.get_untracked() != dest.display().to_string() {
+            self.binaries.set(dest.display().to_string());
+            let mut ini = config::Ini::load();
+            ini.set("binaries", dest.display().to_string());
+            let _ = ini.save_to(&paths::config_file(), "");
+        }
+        self.save();
+        self.dialog.set(Dialog::None);
+        let v = dll_version(&dest.join(SR_DLL)).unwrap_or_default();
+        // помощник грузит модель SR один раз — новую увидит после перезапуска
+        self.toast(if self.status.get_untracked().running {
+            t!("Модель SR {v} подключена — перезапустите помощник", v = v)
+        } else {
+            t!("Модель SR {v} подключена", v = v)
+        });
+        self.rev.update(|r| *r += 1);
+    }
+
+    /// Поиск nvngx_dlss.dll в играх и загрузках: самая новая версия — в поле импорта.
+    pub fn search_sr_model(self, found: RwSignal<String>, typed: RwSignal<String>) {
+        self.busy.set(Some(t!("Ищу nvngx_dlss.dll в играх и загрузках…")));
+        std::thread::spawn(move || {
+            let list = find_sr_models();
+            run_on_main_thread(move || {
+                self.busy.set(None);
+                match list.first() {
+                    Some((p, v)) => {
+                        let s = p.display().to_string();
+                        typed.set(s.clone());
+                        found.set(s);
+                        self.toast(t!("Найдено файлов: {n}; подставлен самый новый — {v}", n = list.len(), v = v));
+                    }
+                    None => self.toast(t!("nvngx_dlss.dll не нашлась — укажите файл вручную")),
+                }
+            });
+        });
+    }
+
     pub fn model_missing(self) -> bool {
         !self.binaries_dir().join("nvngx_dlssnr.dll").is_file()
     }
@@ -901,6 +968,72 @@ fn steam_libraries() -> Vec<PathBuf> {
 }
 
 /// Найти nvngx_dlssnr.dll в играх Steam и в загрузках (не глубже 6 уровней) — каталоги с моделью.
+/// Модель DLSS Super Resolution.
+pub const SR_DLL: &str = "nvngx_dlss.dll";
+
+/// Версия PE-файла из его ресурса (FileVersion), например «310.8.0.0».
+pub fn dll_version(path: &std::path::Path) -> Option<String> {
+    let b = std::fs::read(path).ok()?;
+    let key: Vec<u8> = "FileVersion".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let mut i = b.windows(key.len()).position(|w| w == key.as_slice())? + key.len();
+    // после имени — нули выравнивания, затем значение UTF-16 до нуля
+    while i + 1 < b.len() && b[i] == 0 && b[i + 1] == 0 {
+        i += 2;
+    }
+    let mut v = String::new();
+    while i + 1 < b.len() {
+        let c = u16::from_le_bytes([b[i], b[i + 1]]);
+        if c == 0 {
+            break;
+        }
+        v.push(char::from_u32(c as u32)?);
+        i += 2;
+    }
+    let v = v.trim().replace(',', ".").replace(' ', "");
+    (!v.is_empty()).then_some(v)
+}
+
+fn version_key(v: &str) -> Vec<u32> {
+    v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+/// nvngx_dlss.dll в играх (Steam, ~/Storage/Games) и загрузках — по убыванию версии.
+pub fn find_sr_models() -> Vec<(PathBuf, String)> {
+    fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
+        if depth > 8 || out.len() >= 200 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                walk(&e.path(), depth + 1, out);
+            } else if e.file_name().to_string_lossy().eq_ignore_ascii_case(SR_DLL) {
+                out.push(e.path());
+            }
+        }
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let mut roots = steam_libraries();
+    for d in ["Downloads", "Загрузки", "Storage/Games", "Games"] {
+        roots.push(home.join(d));
+    }
+    let own = paths::default_binaries().join(SR_DLL);
+    let mut files = Vec::new();
+    for r in roots {
+        walk(&r, 0, &mut files);
+    }
+    files.retain(|f| f != &own);
+    files.sort();
+    files.dedup();
+    let mut out: Vec<(PathBuf, String)> = files.into_iter().map(|f| {
+        let v = dll_version(&f).unwrap_or_default();
+        (f, v)
+    }).collect();
+    out.sort_by(|a, b| version_key(&b.1).cmp(&version_key(&a.1)));
+    out
+}
+
 pub fn find_models() -> Vec<PathBuf> {
     fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
         if depth > 6 || out.len() >= 20 {

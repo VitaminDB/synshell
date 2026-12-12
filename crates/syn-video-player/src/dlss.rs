@@ -29,8 +29,11 @@ impl DlssFilter {
 
 impl FrameFilter for DlssFilter {
     fn apply(&self, f: &mut VideoFrame) {
-        if let Some(px) = self.0.process(f.width, f.height, &f.rgba, f.pts_sec, f.seek_generation) {
+        // с DLSS Super Resolution кадр приходит больше исходного
+        if let Some((px, w, h)) = self.0.process_sized(f.width, f.height, &f.rgba, f.pts_sec, f.seek_generation) {
             f.rgba = px;
+            f.width = w;
+            f.height = h;
         }
     }
 }
