@@ -1,15 +1,22 @@
 @tag = "it"
 @name = "Italiano"
 
-# src/dlss.rs
-"Видеоплеер" = "Lettore video"
+# ../syn-dlss/src/filter.rs
 "Запускаю помощник DLSS 5…" = "Avvio dell'helper DLSS 5…"
+"Модели DLSS 5 нет — импортируйте её в окне syn-dlss" = "Nessun modello DLSS 5 — importalo nella finestra di syn-dlss"
 "Модель DLSS 5 не загрузилась — откройте окно DLSS 5." = "Il modello DLSS 5 non si è caricato: apri la finestra DLSS 5."
 "Модель DLSS 5 не загрузилась: {r}" = "Il modello DLSS 5 non si è caricato: {r}"
 "DLSS 5 сейчас занят: {game}" = "DLSS 5 è occupato: {game}"
 "Размер кадра не подходит модели" = "Le dimensioni del fotogramma non sono adatte al modello"
 "Модель не успевает — кадры идут как есть" = "Il modello non sta al passo: i fotogrammi sono mostrati così come sono"
 "Модель пересобирается…" = "Ricostruzione del modello…"
+
+# src/chrome.rs
+"Выйти из полноэкранного режима (F11)" = "Esci da schermo intero (F11)"
+"Во весь экран (F11)" = "Schermo intero (F11)"
+
+# src/dlss.rs
+"Видеоплеер" = "Lettore video"
 
 # src/edit.rs
 "в файле нет видео" = "il file non contiene video"
@@ -85,7 +92,7 @@
 "Качество" = "Qualità"
 "Баланс" = "Bilanciato"
 "Максимум" = "Massimo"
-"Точность оценки движения: быстро, баланс или максимум. Модель — один проход: 4K укладывается в ~25 мс на кадр." = "Precisione della stima del movimento: veloce, bilanciata o massima. Il modello fa un solo passaggio: il 4K sta in ~25 ms per fotogramma."
+"Точность оценки движения: быстро, баланс или максимум. Проходы модели и пресеты — в окне DLSS 5; не успевает — плеер сам временно снижает проходы до одного." = "Precisione della stima del movimento: veloce, bilanciato o massimo. I passaggi del modello e i preset sono nella finestra DLSS 5; se non sta al passo, il lettore scende temporaneamente a un solo passaggio."
 "Сила" = "Intensità"
 "Работает: {w}×{h}, {ms} мс на кадр (модель и оптический поток — {hms} мс), {fps} кадр/с." = "In esecuzione: {w}×{h}, {ms} ms per fotogramma (modello e flusso ottico — {hms} ms), {fps} fps."
 "Помощник DLSS 5 готовит модель…" = "L'helper DLSS 5 sta preparando il modello…"
@@ -190,6 +197,15 @@
 "Интерфейс" = "Interfaccia"
 "Показывать способ воспроизведения" = "Mostra il metodo di riproduzione"
 "Чип вверху: кодек, размер, аппаратно или программно." = "Etichetta in alto: codec, dimensioni, hardware o software."
+"×2" = "×2"
+"{n} к/с" = "{n} fps"
+"Промежуточные кадры строятся по движению в кадре, как в SVP, — без нейросетей, на процессоре. На смене сцены их нет." = "I fotogrammi intermedi sono calcolati dal movimento nell'immagine, come in SVP — senza reti neurali, sul processore. Ai cambi di scena non ce ne sono."
+"Работает: {fps} к/с на выходе, {ms} мс из {b} мс кадра ролика." = "In esecuzione: {fps} fps in uscita, {ms} ms su {b} ms per fotogramma del video."
+"Включается…" = "Attivazione…"
+"Не успевает ({ms} мс при {b} мс на кадр): кадры идут как есть до перемотки. Попробуйте частоту ниже." = "Non sta al passo ({ms} ms con fotogrammi da {b} ms): i fotogrammi scorrono così come sono fino al prossimo spostamento. Prova una frequenza più bassa."
+"Плавность" = "Fluidità"
+"Промежуточные кадры" = "Fotogrammi intermedi"
+"Ролик идёт с большей частотой кадров: движение плавнее." = "Il video scorre a una frequenza più alta: il movimento è più fluido."
 "DLSS 5 и нейросети…" = "DLSS 5 e reti neurali…"
 "Улучшение кадров DLSS 5, сравнение с исходным и нагрузка — в панели фильтров (кнопка в шапке плеера)." = "Miglioramento DLSS 5, confronto con l'originale e carico sono nel pannello dei filtri (pulsante nell'intestazione del lettore)."
 
@@ -294,6 +310,7 @@
 "Звуковая дорожка" = "Traccia audio"
 
 # src/ui.rs
+"Не удалось открыть видео: {e}" = "Impossibile aprire il video: {e}"
 "Обновить" = "Aggiorna"
 "Видео не найдено.\nПрограмма ищет в: {v}" = "Nessun video trovato.\nCartelle di ricerca: {v}"
 
@@ -303,8 +320,3 @@
 "Освободить" = "Libera"
 "Освобождаю видеопамять…" = "Liberazione della memoria video…"
 "Выгружаю модели synaptixd." = "Scaricamento dei modelli synaptixd."
-
-# src/chrome.rs
-"Во весь экран (F11)" = "Schermo intero (F11)"
-"Выйти из полноэкранного режима (F11)" = "Esci da schermo intero (F11)"
-"Модели DLSS 5 нет — импортируйте её в окне syn-dlss" = "Nessun modello DLSS 5 — importalo nella finestra di syn-dlss"

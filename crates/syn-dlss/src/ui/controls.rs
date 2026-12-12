@@ -36,6 +36,19 @@ pub fn row<M>(label: impl Into<String>, hint: impl Into<String>, control: impl I
 
 /// Группа: заголовок и карточка со строками через разделители.
 pub fn group(title: impl Into<String>, rows: Vec<W>) -> W {
+    group_with(title, None, rows)
+}
+
+/// Группа с кнопкой «Сбросить» в заголовке: ключи `set_*` группы — к значениям по умолчанию.
+pub fn group_reset(st: St, title: impl Into<String>, keys: &'static [&'static str], rows: Vec<W>) -> W {
+    let title = title.into();
+    let what = title.clone();
+    let reset = super::icon_button(crate::icons::RESET, t!("Сбросить группу «{g}»", g = title), "tb-btn small", move || st.reset_keys(keys, &what));
+    group_with(title, Some(reset), rows)
+}
+
+/// Карточка со строками без заголовка.
+pub fn card(rows: Vec<W>) -> W {
     let mut card = Column::new().cross_axis_alignment(CrossAxisAlignment::Stretch).class("group-card");
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -44,7 +57,24 @@ pub fn group(title: impl Into<String>, rows: Vec<W>) -> W {
             card = card.child(DecoratedBox::new().class("row-sep"));
         }
     }
-    boxed(Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch).child(Text::new(title.into()).class("group-title")).child(card))
+    boxed(card)
+}
+
+/// Группа: заголовок (справа — `action`, если есть) и карточка со строками через разделители.
+pub fn group_with(title: impl Into<String>, action: Option<W>, rows: Vec<W>) -> W {
+    let mut head = Row::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Center).class("group-head").child(Text::new(title.into()).class("group-title grow"));
+    if let Some(a) = action {
+        head = head.child(a);
+    }
+    let mut card = Column::new().cross_axis_alignment(CrossAxisAlignment::Stretch).class("group-card");
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        card = card.child(r);
+        if i + 1 < n {
+            card = card.child(DecoratedBox::new().class("row-sep"));
+        }
+    }
+    boxed(Column::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Stretch).child(head).child(card))
 }
 
 pub fn switch(st: St, f: Field, latch: Latch, invert: bool) -> impl Widget {

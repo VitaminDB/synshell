@@ -152,22 +152,25 @@ pub struct PassSetting {
     pub suffix: &'static str,
     pub float: bool,
     pub field: PassField,
+    /// Бит переопределения (`OV_*`); у самой маски — 0.
+    pub bit: u32,
 }
 
 pub fn pass_settings() -> &'static [PassSetting] {
     static T: std::sync::OnceLock<Vec<PassSetting>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
-        let p = |suffix, float, field| PassSetting { suffix, float, field };
+        use crate::shm::*;
+        let p = |suffix, float, field, bit| PassSetting { suffix, float, field, bit };
         vec![
-            p("override_mask", false, pfld!(override_mask)),
-            p("intensity", true, pfld!(intensity_bits)),
-            p("local_structure", true, pfld!(local_structure_bits)),
-            p("local_tone", true, pfld!(local_tone_bits)),
-            p("skin_structure", true, pfld!(skin_structure_bits)),
-            p("sharpness", true, pfld!(sharpness_bits)),
-            p("style", false, pfld!(style)),
-            p("preset", false, pfld!(preset)),
-            p("auto_mask", false, pfld!(auto_mask)),
+            p("override_mask", false, pfld!(override_mask), 0),
+            p("intensity", true, pfld!(intensity_bits), OV_INTENSITY),
+            p("local_structure", true, pfld!(local_structure_bits), OV_LOCAL_STRUCTURE),
+            p("local_tone", true, pfld!(local_tone_bits), OV_LOCAL_TONE),
+            p("skin_structure", true, pfld!(skin_structure_bits), OV_SKIN_STRUCTURE),
+            p("sharpness", true, pfld!(sharpness_bits), OV_SHARPNESS),
+            p("style", false, pfld!(style), OV_STYLE),
+            p("preset", false, pfld!(preset), OV_PRESET),
+            p("auto_mask", false, pfld!(auto_mask), OV_AUTO_MASK),
         ]
     })
 }
@@ -320,6 +323,146 @@ pub fn save_profile(h: &ShmHeader, name: &str) -> std::io::Result<()> {
 
 pub fn load_profile(h: &ShmHeader, name: &str) -> usize {
     apply_settings(h, &Ini::load_from(&profile_path(name)))
+}
+
+/// Переименовать профиль (пресет). Имя занято — ошибка `AlreadyExists`.
+pub fn rename_profile(old: &str, new: &str) -> std::io::Result<()> {
+    let (from, to) = (profile_path(old), profile_path(new));
+    if from == to {
+        return Ok(());
+    }
+    if to.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, new.to_string()));
+    }
+    std::fs::rename(from, to)
+}
+
+// ─── пресеты ────────────────────────────────────────────────────────────────
+
+/// Ключи, которые пресет не трогает: включение, клавиша, пауза пересборки и инструменты проверки —
+/// это не «вид» картинки, а то, как пользователь работает с окном.
+const SERVICE_KEYS: &[&str] = &[
+    "set_enabled",
+    "set_toggle_key",
+    "set_rebuild_settle_ms",
+    "set_compare",
+    "set_compare_split",
+    "set_compare_zoom",
+    "set_compare_swap",
+    "set_debug_view",
+    "set_debug_scale",
+    "set_apply_model",
+];
+
+/// Входит ли ключ в пресет.
+pub fn is_look_key(k: &str) -> bool {
+    !SERVICE_KEYS.contains(&k)
+}
+
+/// Встроенный пресет: id и отличия от значений по умолчанию (всё прочее «вида» — по умолчанию).
+pub struct Builtin {
+    pub id: &'static str,
+    pub pairs: &'static [(&'static str, &'static str)],
+}
+
+pub const BUILTINS: &[Builtin] = &[
+    Builtin { id: "standard", pairs: &[] },
+    Builtin { id: "natural", pairs: &[("set_style", "1")] },
+    Builtin { id: "cinematic", pairs: &[("set_style", "2")] },
+    Builtin { id: "soft", pairs: &[("set_intensity", "0.6"), ("set_local_structure", "0.8")] },
+    // второй проход доводит детали первого вполсилы
+    Builtin { id: "two-pass", pairs: &[("set_passes", "2"), ("set_pass_1_override_mask", "1"), ("set_pass_1_intensity", "0.5")] },
+];
+
+/// Выбранный пресет: встроенный, свой (файл в profiles/) или никакой.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Preset {
+    #[default]
+    None,
+    Builtin(&'static str),
+    User(String),
+}
+
+impl Preset {
+    /// Значение для списка: `b:id`, `u:имя`, пусто.
+    pub fn key(&self) -> String {
+        match self {
+            Preset::None => String::new(),
+            Preset::Builtin(id) => format!("b:{id}"),
+            Preset::User(n) => format!("u:{n}"),
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        if let Some(id) = s.strip_prefix("b:") {
+            if let Some(b) = BUILTINS.iter().find(|b| b.id == id) {
+                return Preset::Builtin(b.id);
+            }
+        }
+        match s.strip_prefix("u:") {
+            Some(n) if !n.is_empty() => Preset::User(n.to_string()),
+            _ => Preset::None,
+        }
+    }
+
+    /// Содержимое пресета (`None` — файла нет).
+    pub fn ini(&self) -> Option<Ini> {
+        match self {
+            Preset::None => None,
+            Preset::Builtin(id) => BUILTINS.iter().find(|b| b.id == *id).map(|b| Ini { entries: b.pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }),
+            Preset::User(n) => {
+                let p = profile_path(n);
+                p.is_file().then(|| Ini::load_from(&p))
+            }
+        }
+    }
+}
+
+/// Значения по умолчанию всех ключей «вида».
+fn default_look() -> Ini {
+    with_scratch(|h| Ini { entries: settings_pairs(h).into_iter().filter(|(k, _)| is_look_key(k)).collect() })
+}
+
+/// Применить пресет: всё «вида» — по умолчанию, поверх — пресет; служебные ключи не трогаются.
+/// `true` — что-то изменилось.
+pub fn apply_preset(h: &ShmHeader, preset: &Ini) -> bool {
+    let mut ini = default_look();
+    for (k, v) in &preset.entries {
+        if is_look_key(k) {
+            ini.set(k, v.clone());
+        }
+    }
+    apply_if_changed(h, &ini)
+}
+
+/// «Вид» заголовка в сравнимой форме: без служебных ключей, только действующие проходы и только
+/// переопределённые поля проходов (прочие значения прохода ничего не значат).
+pub fn look_pairs(h: &ShmHeader) -> Vec<(String, String)> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut out: Vec<(String, String)> = settings_pairs(h).into_iter().filter(|(k, _)| is_look_key(k) && !k.starts_with("set_pass_")).collect();
+    for (i, pc) in h.pass.iter().enumerate().take(h.pass_count()) {
+        let mask = pc.override_mask.load(SeqCst);
+        for e in pass_settings() {
+            if e.bit == 0 || mask & e.bit != 0 {
+                out.push((format!("set_pass_{i}_{}", e.suffix), num_text((e.field)(pc).load(SeqCst), e.float)));
+            }
+        }
+    }
+    out
+}
+
+/// «Вид», который даёт пресет (для сравнения с тем, что сейчас в общей памяти).
+pub fn preset_look(preset: &Ini) -> Vec<(String, String)> {
+    with_scratch(|h| {
+        apply_preset(h, preset);
+        look_pairs(h)
+    })
+}
+
+/// Сбросить к значениям по умолчанию только эти ключи. `true` — что-то изменилось.
+pub fn reset_keys(h: &ShmHeader, keys: &[&str]) -> bool {
+    let ini = with_scratch(|s| Ini { entries: settings_pairs(s).into_iter().filter(|(k, _)| keys.contains(&k.as_str())).collect() });
+    apply_if_changed(h, &ini)
 }
 
 // ─── видеопрофиль ───────────────────────────────────────────────────────────
@@ -525,5 +668,30 @@ mod tests {
         let (_b2, b) = header();
         assert!(apply_settings(b, &ini) > 0);
         assert_eq!(settings_blob(a), settings_blob(b));
+    }
+
+    #[test]
+    fn presets() {
+        let (_b, h) = header();
+        h.set(fld!(intensity_bits), f2b(1.75), true);
+        h.set(fld!(toggle_key), 88, false);
+        let two = Preset::Builtin("two-pass").ini().unwrap();
+        assert!(apply_preset(h, &two));
+        assert_eq!(h.pass_count(), 2);
+        assert_eq!(b2f(h.intensity_bits.load(std::sync::atomic::Ordering::SeqCst)), 1.0);
+        // клавиша — не «вид», пресет её не трогает
+        assert_eq!(h.toggle_key.load(std::sync::atomic::Ordering::SeqCst), 88);
+        assert_eq!(look_pairs(h), preset_look(&two));
+        // неактивные значения прохода не делают пресет «изменённым»
+        h.pass[1].sharpness_bits.store(f2b(0.9), std::sync::atomic::Ordering::SeqCst);
+        h.pass[7].override_mask.store(3, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(look_pairs(h), preset_look(&two));
+        h.set(fld!(style), 2, true);
+        assert_ne!(look_pairs(h), preset_look(&two));
+        assert!(reset_keys(h, &["set_style"]));
+        assert_eq!(look_pairs(h), preset_look(&two));
+        assert_eq!(Preset::parse("b:natural"), Preset::Builtin("natural"));
+        assert_eq!(Preset::parse("u:Моё"), Preset::User("Моё".into()));
+        assert_eq!(Preset::parse("b:нет"), Preset::None);
     }
 }

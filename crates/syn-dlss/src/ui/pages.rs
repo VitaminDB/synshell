@@ -6,17 +6,26 @@ use syngui::widgets::SegmentedButton;
 
 use super::controls::{self as c, Latch::*};
 use super::{boxed, icon_button, W};
-use syn_dlss::{fld, pfld};
+use syn_dlss::fld;
 use crate::icons;
-use crate::shm::{self, b2f, f2b};
 use crate::state::{header, open_path, Dialog, St};
+
+/// Ключи групп — для кнопки «Сбросить группу».
+const K_PICTURE: &[&str] = &["set_style", "set_intensity", "set_sharpness", "set_motion_quality"];
+const K_MODEL: &[&str] = &["set_style", "set_preset", "set_intensity", "set_local_structure", "set_local_tone", "set_skin_structure", "set_auto_mask", "set_sharpness"];
+const K_COST: &[&str] = &["set_model_resolution", "set_down_leg_filter"];
+const K_MOTION: &[&str] = &["set_motion_enabled", "set_motion_quality", "set_motion_units", "set_motion_pixel_size"];
+const K_INPUT: &[&str] = &["set_hdr_mode", "set_sdr_16bit_multipass"];
+const K_COMPOSITION: &[&str] = &["set_composition_enabled", "set_detail_strength", "set_colour_strength", "set_colour_bound", "set_ratio_smooth", "set_highlight_guard", "set_enlargement"];
+const K_COLOUR: &[&str] = &["set_colour_mode", "set_white_point_source", "set_paper_white", "set_white_point_scale", "set_white_point_trim"];
+const K_INSPECT: &[&str] = &["set_apply_model", "set_proxy", "set_debug_view", "set_debug_scale", "set_compare", "set_compare_split", "set_compare_zoom", "set_compare_swap"];
 
 fn opts(list: &[String]) -> Vec<String> {
     list.to_vec()
 }
 
 fn styles() -> Vec<String> {
-    vec![t!("Обычный"), t!("Естественный"), t!("Кинематографичный")]
+    super::passes::styles()
 }
 
 /// «Игры syn-wine»: флаг, по которому наш Wine сам включает слой своим программам.
@@ -44,7 +53,7 @@ fn syn_wine_row() -> W {
     )
 }
 
-/// Качество: точность оптического потока; модель — один проход (второй вдвое дороже), разрешение 100%.
+/// Качество: точность оптического потока (проходы задаются своей группой).
 const QUALITY: [u32; 3] = [0, 1, 2];
 
 /// Страница «Главное»: то, что нужно, чтобы включить и настроить на глаз.
@@ -53,10 +62,7 @@ pub fn simple(st: St) -> Vec<W> {
     let mq = h.map(|h| h.get(fld!(mvec_quality))).unwrap_or(1);
     let q = QUALITY.iter().position(|x| *x == mq).unwrap_or(1);
     let quality = SegmentedButton::new(vec![t!("Быстро"), t!("Баланс"), t!("Максимум")]).selected(q).on_change(move |i| {
-        let m = QUALITY[i.min(2)];
-        st.write(fld!(passes), 1, true);
-        st.write(fld!(mvec_quality), m, false);
-        st.write(fld!(working_scale_bits), f2b(1.0), false);
+        st.write(fld!(mvec_quality), QUALITY[i.min(2)], false);
     });
     let compare_on = h.map(|h| h.get(fld!(compare_mode)) != 0).unwrap_or(false);
     let compare = Toggle::with_state(compare_on).on_change(move |on| {
@@ -66,7 +72,7 @@ pub fn simple(st: St) -> Vec<W> {
     let mut look = vec![
         c::bool_row(st, t!("Включено"), t!("Выключено — игры и видео показывают свои кадры без изменений"), fld!(enabled), Live),
         c::choice_row(st, t!("Стиль"), t!("«Естественный» бережнее к лицам, «Кинематографичный» — с плёночным тоном"), fld!(style), &styles(), AtCreate),
-        c::row(t!("Качество"), t!("Точность оценки движения. Модель — один проход"), quality),
+        c::row(t!("Качество"), t!("Точность оценки движения"), quality),
         c::slider_row(st, t!("Сила эффекта"), t!("0 — кадр как есть, 1 — как задумано моделью"), fld!(intensity_bits), (0.0, 2.0, 0.05), 2, AtCreate),
         c::slider_row(st, t!("Резкость"), t!("Действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
         c::row(t!("Сравнение"), t!("Шторка в кадре: слева — без DLSS 5"), compare),
@@ -89,7 +95,7 @@ pub fn simple(st: St) -> Vec<W> {
         c::row(t!("Видеоплеер"), t!("Кнопка «Фильтры» в шапке плеера. У видео свой профиль — эти настройки на него не действуют"), Text::new("").class("hint")),
     ];
 
-    let mut out = vec![c::group(t!("Картинка"), look), c::group(t!("Где работает"), where_rows)];
+    let mut out = vec![super::presets::group(st), c::group_reset(st, t!("Картинка"), K_PICTURE, look), super::passes::group(st), c::group(t!("Где работает"), where_rows)];
 
     // игра со слоем (не видеоплеер): свои настройки для неё
     let s = st.status.get_untracked();
@@ -116,18 +122,31 @@ pub fn simple(st: St) -> Vec<W> {
         }
         st.save();
     });
-    out.push(c::group(t!("Ещё"), vec![language_row(), c::row(t!("Все настройки"), t!("Вкладки с тонкой настройкой модели, движения, композиции, отладки и помощника"), adv)]));
+    out.push(c::group(
+        t!("Ещё"),
+        vec![
+            language_row(),
+            c::row(t!("Все настройки"), t!("Вкладки с тонкой настройкой модели, движения, композиции, отладки и помощника"), adv),
+            reset_all_row(st),
+        ],
+    ));
     out
+}
+
+fn reset_all_row(st: St) -> W {
+    c::row(t!("Сбросить всё"), t!("Все настройки и проходы — по умолчанию; свои пресеты останутся"), Button::new(t!("Сбросить…")).icon(icons::RESET).class("btn ghost").on_click(move || st.reset_open.set(true)))
 }
 
 pub fn rendering(st: St) -> Vec<W> {
     vec![
-        c::group(
+        c::group_reset(
+            st,
             t!("Нейрорендеринг"),
+            K_MODEL,
             vec![
                 c::bool_row(st, t!("Включено"), t!("Выключено — игра показывает свой кадр без изменений"), fld!(enabled), Live),
                 c::choice_row(st, t!("Стиль"), t!("Профиль обработки самой модели"), fld!(style), &styles(), AtCreate),
-                c::int_row(st, t!("Пресет"), t!("Пресет рендеринга модели"), fld!(preset), 0, 15, AtCreate),
+                c::int_row(st, t!("Вариант модели"), t!("Номер пресета рендеринга самой модели (0–15) — не путать с пресетами настроек"), fld!(preset), 0, 15, AtCreate),
                 c::slider_row(st, t!("Интенсивность"), t!("Насколько сильно работает модель"), fld!(intensity_bits), (0.0, 4.0, 0.05), 2, AtCreate),
                 c::slider_row(st, t!("Локальная структура"), "", fld!(local_structure_bits), (0.0, 4.0, 0.05), 2, AtCreate),
                 c::slider_row(st, t!("Локальный тон"), "", fld!(local_tone_bits), (0.0, 4.0, 0.05), 2, AtCreate),
@@ -136,10 +155,12 @@ pub fn rendering(st: St) -> Vec<W> {
                 c::slider_row(st, t!("Резкость"), t!("Единственная сила, которую модель читает каждый кадр — действует сразу"), fld!(sharpness_bits), (0.0, 1.0, 0.05), 2, Live),
             ],
         ),
-        c::group(
+        super::passes::group(st),
+        c::group_reset(
+            st,
             t!("Стоимость"),
+            K_COST,
             vec![
-                c::int_row(st, t!("Проходы"), t!("Сколько раз модель обрабатывает кадр; каждый проход — ещё один полный запуск"), fld!(passes), 1, shm::MAX_PASSES as u32, AtCreate),
                 c::percent_row(st, t!("Разрешение модели, %"), t!("Доля разрешения кадра, на которой работает модель; сам кадр не уменьшается. Выше 100% — суперсэмплинг"), fld!(working_scale_bits), 25.0, 200.0, Live),
                 c::choice_row(
                     st,
@@ -151,95 +172,15 @@ pub fn rendering(st: St) -> Vec<W> {
                 ),
             ],
         ),
-        passes(st),
     ]
-}
-
-/// Отдельные проходы: проход следует общим настройкам во всём, что у него не переопределено.
-fn passes(st: St) -> W {
-    let body = Reactive::new(move || -> Vec<W> {
-        syngui::i18n::subscribe();
-        let _ = st.rev.get();
-        let sel = st.pass_sel.get();
-        let Some(h) = header() else { return vec![] };
-        let pc = &h.pass[sel];
-        let mask = pc.override_mask.load(std::sync::atomic::Ordering::SeqCst);
-        let mut pick = Dropdown::new().width(160.0).max_height(360.0);
-        for i in 0..shm::MAX_PASSES {
-            pick = pick.item(DropdownItem::new(i.to_string(), t!("Проход {n}", n = i + 1)));
-        }
-        let pick = pick.selected(sel.to_string()).on_change(move |v: &str| {
-            if let Ok(i) = v.parse::<usize>() {
-                st.pass_sel.set(i.min(shm::MAX_PASSES - 1));
-            }
-        });
-        let mut rows: Vec<W> = vec![c::row(t!("Проход"), t!("Значения читаются при сборке функции прохода — изменение появится не сразу"), pick)];
-        type PF = crate::shm::PassField;
-        let float_ov = |label: String, bit: u32, f: PF, min: f32, max: f32| -> W {
-            let on = mask & bit != 0;
-            let v = b2f(f(pc).load(std::sync::atomic::Ordering::SeqCst)).clamp(min, max);
-            let slider = Slider::new().range(min, max).step(0.05).value(v).show_value(2).width(200.0).disabled(!on).on_change(move |x| {
-                st.write_pass(sel, bit, true, Some((f, f2b((x * 100.0).round() / 100.0))));
-            });
-            let toggle = Toggle::with_state(on).on_change(move |x| {
-                st.write_pass(sel, bit, x, None);
-                st.rev.update(|r| *r += 1);
-            });
-            c::row(label, "", Row::new().gap(12.0).cross_axis_alignment(CrossAxisAlignment::Center).child(toggle).child(slider))
-        };
-        rows.push(float_ov(t!("Интенсивность"), shm::OV_INTENSITY, pfld!(intensity_bits), 0.0, 4.0));
-        rows.push(float_ov(t!("Локальная структура"), shm::OV_LOCAL_STRUCTURE, pfld!(local_structure_bits), 0.0, 4.0));
-        rows.push(float_ov(t!("Локальный тон"), shm::OV_LOCAL_TONE, pfld!(local_tone_bits), 0.0, 4.0));
-        rows.push(float_ov(t!("Структура кожи"), shm::OV_SKIN_STRUCTURE, pfld!(skin_structure_bits), -1.0, 4.0));
-        rows.push(float_ov(t!("Резкость"), shm::OV_SHARPNESS, pfld!(sharpness_bits), 0.0, 1.0));
-        {
-            let on = mask & shm::OV_STYLE != 0;
-            let mut dd = Dropdown::new().width(200.0).disabled(!on);
-            for (i, s) in styles().into_iter().enumerate() {
-                dd = dd.item(DropdownItem::new(i.to_string(), s));
-            }
-            let dd = dd.selected(pc.style.load(std::sync::atomic::Ordering::SeqCst).min(2).to_string()).on_change(move |v: &str| {
-                if let Ok(i) = v.parse::<u32>() {
-                    st.write_pass(sel, shm::OV_STYLE, true, Some((pfld!(style), i)));
-                }
-            });
-            let tg = Toggle::with_state(on).on_change(move |x| {
-                st.write_pass(sel, shm::OV_STYLE, x, None);
-                st.rev.update(|r| *r += 1);
-            });
-            rows.push(c::row(t!("Стиль"), "", Row::new().gap(12.0).cross_axis_alignment(CrossAxisAlignment::Center).child(tg).child(dd)));
-        }
-        {
-            let on = mask & shm::OV_PRESET != 0;
-            let sp = SpinBox::new().range(0.0, 15.0).step(1.0).value(pc.preset.load(std::sync::atomic::Ordering::SeqCst).min(15) as f64).width(120.0).disabled(!on).on_change(move |v| {
-                st.write_pass(sel, shm::OV_PRESET, true, Some((pfld!(preset), v.round().max(0.0) as u32)));
-            });
-            let tg = Toggle::with_state(on).on_change(move |x| {
-                st.write_pass(sel, shm::OV_PRESET, x, None);
-                st.rev.update(|r| *r += 1);
-            });
-            rows.push(c::row(t!("Пресет"), "", Row::new().gap(12.0).cross_axis_alignment(CrossAxisAlignment::Center).child(tg).child(sp)));
-        }
-        {
-            let on = mask & shm::OV_AUTO_MASK != 0;
-            let am = Toggle::with_state(pc.auto_mask.load(std::sync::atomic::Ordering::SeqCst) != 0).disabled(!on).on_change(move |v| {
-                st.write_pass(sel, shm::OV_AUTO_MASK, true, Some((pfld!(auto_mask), u32::from(v))));
-            });
-            let tg = Toggle::with_state(on).on_change(move |x| {
-                st.write_pass(sel, shm::OV_AUTO_MASK, x, None);
-                st.rev.update(|r| *r += 1);
-            });
-            rows.push(c::row(t!("Автомаска кожи"), "", Row::new().gap(12.0).cross_axis_alignment(CrossAxisAlignment::Center).child(tg).child(am)));
-        }
-        vec![c::group(t!("Отдельные проходы"), rows)]
-    });
-    boxed(body)
 }
 
 pub fn quality(st: St) -> Vec<W> {
     vec![
-        c::group(
+        c::group_reset(
+            st,
             t!("Движение"),
+            K_MOTION,
             vec![
                 c::bool_row(st, t!("Оценивать векторы движения"), t!("Слой не получает векторы от движка — они оцениваются оптическим потоком GPU по двум кадрам. Выключено — модель получает нулевое поле"), fld!(mvec_enabled), Live),
                 c::choice_row(st, t!("Качество оценки"), t!("Какую долю времени кадра может занять оптический поток"), fld!(mvec_quality), &[t!("Быстро"), t!("Сбалансировано"), t!("Качество")], Live),
@@ -247,8 +188,10 @@ pub fn quality(st: St) -> Vec<W> {
                 c::choice_row(st, t!("Шаг сетки"), t!("Шаг сетки оптического потока в пикселях исходного кадра"), fld!(mvec_pixel_size), &["1 px".into(), "2 px".into(), "4 px".into(), "8 px".into()], Live),
             ],
         ),
-        c::group(
+        c::group_reset(
+            st,
             t!("Ввод и точность"),
+            K_INPUT,
             vec![
                 c::choice_row(st, t!("HDR-вход"), t!("Авто — модель видит настоящий свет кадра, когда swapchain в HDR (float или 10 бит PQ). Принудительно — и для SDR, для сравнения"), fld!(hdr_mode), &[t!("Авто"), t!("Выключен"), t!("Принудительно float16")], Live),
                 c::bool_row(st, t!("16-битные промежуточные SDR"), t!("Кадры между проходами в 16 битах; выключено — 8 бит, меньше видеопамяти. HDR всегда float16"), fld!(sdr16_multipass), AtCreate),
@@ -277,12 +220,14 @@ pub fn composition(st: St) -> Vec<W> {
                 c::choice_row(st, t!("Как применяется ответ"), t!("Если модель работала не в разрешении кадра. «Кадр + правка» — без деления, края остаются родной резкости"), fld!(transfer), &[t!("Классически"), t!("Согласованный остаток"), t!("Кадр + правка")], Live),
             ]);
         }
-        vec![c::group(t!("Композиция"), rows)]
+        vec![c::group_reset(st, t!("Композиция"), K_COMPOSITION, rows)]
     });
     vec![
         boxed(comp),
-        c::group(
+        c::group_reset(
+            st,
             t!("Цвет"),
+            K_COLOUR,
             vec![
                 c::choice_row(st, t!("В кадре"), t!("Готовая картинка (игра уже тонировала) или линейный свет; «Авто» решает по формату"), fld!(colour_mode), &[t!("Авто"), t!("Готовая картинка"), t!("Линейный свет")], Live),
                 c::choice_row(st, t!("Белая точка"), t!("Имеет смысл только для линейного кадра"), fld!(white_point_source), &[t!("Из поля ниже"), t!("Измерять по кадру")], Live),
@@ -342,8 +287,10 @@ pub fn inspect(st: St) -> Vec<W> {
             }
         }));
     vec![
-        c::group(
+        c::group_reset(
+            st,
             t!("Проверка"),
+            K_INSPECT,
             vec![
                 c::bool_row(st, t!("Применять правку модели"), t!("Выключено — проход работает целиком, но показывается чистый кадр: честное сравнение при той же цене"), fld!(apply_model), Live),
                 c::bool_row(st, t!("Заморозить кадр"), t!("Смена настройки пересчитывается на той же картинке — единственный чистый способ сравнить две настройки"), fld!(hold_frame), Live),
@@ -402,26 +349,6 @@ pub fn helper(st: St) -> Vec<W> {
         }
     });
 
-    let profiles = Reactive::new(move || -> Vec<W> {
-        syngui::i18n::subscribe();
-        let list = st.profiles.get();
-        let cur = st.profile.get();
-        let mut dd = Dropdown::new().width(220.0).max_height(360.0).item(DropdownItem::new("", t!("(по умолчанию)")));
-        for p in &list {
-            dd = dd.item(DropdownItem::new(p.clone(), p.clone()));
-        }
-        let dd = dd.selected(cur.clone()).on_change(move |v: &str| st.load_profile(v));
-        let mut row = Row::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Center).child(dd);
-        row = row.child(icon_button(icons::SAVE, t!("Сохранить профиль…"), "tb-btn", move || st.dialog.set(Dialog::SaveProfile)));
-        if !cur.is_empty() {
-            let name = cur.clone();
-            row = row.child(icon_button(icons::REFRESH, t!("Загрузить профиль заново"), "tb-btn", move || st.load_profile(&name)));
-            let name = cur.clone();
-            row = row.child(icon_button(icons::DELETE, t!("Удалить профиль"), "tb-btn", move || st.dialog.set(Dialog::DeleteProfile(name.clone()))));
-        }
-        vec![c::row(t!("Профиль"), t!("Наборы настроек в ~/.config/dlssnr/profiles; «по умолчанию» — сброс"), row)]
-    });
-
     let bins = Reactive::new(move || -> Vec<W> {
         syngui::i18n::subscribe();
         let dir = st.binaries.get();
@@ -458,6 +385,14 @@ pub fn helper(st: St) -> Vec<W> {
                 ),
             ],
         ),
-        c::group(t!("Настройки"), vec![language_row(), boxed(profiles), boxed(bins), c::row(t!("Сбросить всё"), t!("Все настройки — по умолчанию; помощник пересоберёт функции"), Button::new(t!("Сбросить…")).class("btn ghost").on_click(move || st.reset_open.set(true)))]),
+        c::group(
+            t!("Настройки"),
+            vec![
+                language_row(),
+                super::presets::row(st),
+                boxed(bins),
+                reset_all_row(st),
+            ],
+        ),
     ]
 }

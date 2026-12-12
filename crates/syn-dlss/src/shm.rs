@@ -308,6 +308,110 @@ impl ShmHeader {
         self.tuning_seq.store(tuning.wrapping_add(1), SC);
     }
 
+    /// Число проходов, которое реально выполнится (ShmPasses: 0 — один, больше потолка — потолок).
+    pub fn pass_count(&self) -> usize {
+        (self.passes.load(SC) as usize).clamp(1, MAX_PASSES)
+    }
+
+    /// Поля прохода в порядке `PassControl`.
+    fn pass_words(p: &PassControl) -> [&AtomicU32; 9] {
+        [&p.override_mask, &p.intensity_bits, &p.local_tone_bits, &p.local_structure_bits, &p.skin_structure_bits, &p.sharpness_bits, &p.style, &p.preset, &p.auto_mask]
+    }
+
+    fn pass_snapshot(&self, i: usize) -> [u32; 9] {
+        Self::pass_words(&self.pass[i]).map(|a| a.load(SC))
+    }
+
+    fn pass_store(&self, i: usize, v: [u32; 9]) {
+        for (a, x) in Self::pass_words(&self.pass[i]).into_iter().zip(v) {
+            a.store(x, SC);
+        }
+    }
+
+    /// Проход `i` — без переопределений (следует общим настройкам); значения — общие, чтобы
+    /// включённое потом поле начиналось с того, что кадр уже делает (как ShmInitDefaults).
+    pub fn pass_clear(&self, i: usize) {
+        if i >= MAX_PASSES {
+            return;
+        }
+        let p = &self.pass[i];
+        p.override_mask.store(0, SC);
+        p.intensity_bits.store(self.intensity_bits.load(SC), SC);
+        p.local_tone_bits.store(self.local_tone_bits.load(SC), SC);
+        p.local_structure_bits.store(self.local_structure_bits.load(SC), SC);
+        p.skin_structure_bits.store(self.skin_structure_bits.load(SC), SC);
+        p.sharpness_bits.store(self.sharpness_bits.load(SC), SC);
+        p.style.store(self.style.load(SC), SC);
+        p.preset.store(self.preset.load(SC), SC);
+        p.auto_mask.store(self.auto_mask.load(SC), SC);
+    }
+
+    /// Вставить проход на место `at` (сдвинув следующие): копия прохода `copy_of` или чистый.
+    /// `false` — проходов уже максимум.
+    pub fn pass_insert(&self, at: usize, copy_of: Option<usize>) -> bool {
+        let n = self.pass_count();
+        if n >= MAX_PASSES {
+            return false;
+        }
+        let at = at.min(n);
+        let src = copy_of.filter(|&c| c < n).map(|c| self.pass_snapshot(c));
+        for i in (at..n).rev() {
+            self.pass_store(i + 1, self.pass_snapshot(i));
+        }
+        match src {
+            Some(v) => self.pass_store(at, v),
+            None => self.pass_clear(at),
+        }
+        self.passes.store(n as u32 + 1, SC);
+        self.bump_tuning();
+        true
+    }
+
+    /// Убрать проход `i` (следующие сдвигаются). Последний оставшийся не убирается — он очищается.
+    pub fn pass_remove(&self, i: usize) {
+        let n = self.pass_count();
+        if i >= n {
+            return;
+        }
+        if n == 1 {
+            self.pass_clear(0);
+        } else {
+            for j in i..n - 1 {
+                self.pass_store(j, self.pass_snapshot(j + 1));
+            }
+            self.pass_clear(n - 1);
+            self.passes.store(n as u32 - 1, SC);
+        }
+        self.bump_tuning();
+    }
+
+    /// Поменять местами проходы `a` и `b`.
+    pub fn pass_swap(&self, a: usize, b: usize) {
+        let n = self.pass_count();
+        if a >= n || b >= n || a == b {
+            return;
+        }
+        let (va, vb) = (self.pass_snapshot(a), self.pass_snapshot(b));
+        self.pass_store(a, vb);
+        self.pass_store(b, va);
+        self.bump_tuning();
+    }
+
+    /// Один проход без переопределений, остальные слоты очищены.
+    pub fn passes_reset(&self) {
+        for i in 0..MAX_PASSES {
+            self.pass_clear(i);
+        }
+        self.passes.store(1, SC);
+        self.bump_tuning();
+    }
+
+    /// Проходы читаются моделью при сборке функции — помощнику пересобрать.
+    pub fn bump_tuning(&self) {
+        self.control_seq.fetch_add(1, SC);
+        self.tuning_seq.fetch_add(1, SC);
+    }
+
     /// Поля, которые пишут о себе слой и помощник (ShmResetSettings их сохраняет).
     fn status_fields(&self) -> Vec<&AtomicU32> {
         vec![
@@ -447,6 +551,41 @@ mod tests {
         std::env::var_os("PATH")
             .and_then(|p| std::env::split_paths(&p).map(|d| d.join(cmd)).find(|p| p.is_file()))
             .ok_or(())
+    }
+
+    #[test]
+    fn pass_ops() {
+        let mut buf = vec![0u32; std::mem::size_of::<ShmHeader>() / 4 + 2];
+        let h = unsafe { &*(buf.as_mut_ptr() as *const ShmHeader) };
+        h.init_defaults();
+        // проход 1: своя интенсивность 0,5
+        h.pass[0].override_mask.store(OV_INTENSITY, SC);
+        h.pass[0].intensity_bits.store(f2b(0.5), SC);
+        assert!(h.pass_insert(1, Some(0)));
+        assert_eq!(h.pass_count(), 2);
+        assert_eq!(h.pass[1].override_mask.load(SC), OV_INTENSITY);
+        assert!(h.pass_insert(0, None));
+        assert_eq!(h.pass_count(), 3);
+        assert_eq!(h.pass[0].override_mask.load(SC), 0);
+        assert_eq!(b2f(h.pass[1].intensity_bits.load(SC)), 0.5);
+        h.pass_swap(0, 2);
+        assert_eq!(h.pass[0].override_mask.load(SC), OV_INTENSITY);
+        assert_eq!(h.pass[2].override_mask.load(SC), 0);
+        h.pass_remove(0);
+        assert_eq!(h.pass_count(), 2);
+        assert_eq!(h.pass[0].override_mask.load(SC), OV_INTENSITY);
+        assert_eq!(h.pass[1].override_mask.load(SC), 0);
+        assert_eq!(h.pass[2].override_mask.load(SC), 0);
+        h.pass_remove(0);
+        h.pass_remove(0);
+        assert_eq!(h.pass_count(), 1);
+        for _ in 0..MAX_PASSES {
+            h.pass_insert(99, None);
+        }
+        assert_eq!(h.pass_count(), MAX_PASSES);
+        assert!(!h.pass_insert(0, None));
+        h.passes_reset();
+        assert_eq!(h.pass_count(), 1);
     }
 
     #[test]

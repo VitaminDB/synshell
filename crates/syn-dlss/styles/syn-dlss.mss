@@ -129,3 +129,26 @@ TextField.field:focus { border-color: var(--accent); }
 /* SegmentedButton — без правила виджет рисует белую подложку и чужой синий акцент. */
 SegmentedButton { background-color: var(--input-bg); color: var(--fg); border-width: 1px; border-color: var(--border); border-radius: 10px; accent-color: var(--accent); font-size: 13px; }
 .link { color: var(--accent); }
+
+/* группы со сбросом, проходы, пресеты */
+.group-head { padding: 0px 0px 0px 4px; min-height: 30px; }
+.btn.tb-btn.small { padding: 5px; icon-size: 18px; }
+.dialog-card.wide { width: 600px; }
+.pass-num { width: 28px; height: 28px; border-radius: 14px; background-color: var(--content); border: 1px solid var(--border); justify-content: center; align-items: center; }
+.pass-num.own { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-width: 0px; }
+.pass-num-text { font-size: 12px; font-weight: 600; color: var(--fg); }
+.pass-num.own .pass-num-text { color: var(--accent-fg); }
+.chip { padding: 2px 8px; border-radius: 8px; border: 1px solid var(--border); }
+.chip.own { background-color: var(--accent-dim); border-color: var(--accent); }
+.chip.warn { border-color: var(--warning); }
+.chip-text { font-size: 11px; color: var(--muted); }
+.chip.own .chip-text { color: var(--accent); }
+.chip.warn .chip-text { color: var(--warning); }
+.undo-gap { width: 36px; height: 32px; }
+.small-ic { icon-size: 16px; }
+.ok-ic { icon-color: #43a047; icon-size: 18px; }
+.row-label.strong { font-weight: 600; }
+.warn-text { color: var(--warning); }
+.preset-scroll { max-height: 460px; }
+.btn.danger { background-color: #e53935; color: #ffffff; icon-color: #ffffff; }
+.btn.danger:hover { background-color: #c62828; }

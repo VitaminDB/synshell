@@ -1,15 +1,22 @@
 @tag = "tr"
 @name = "Türkçe"
 
-# src/dlss.rs
-"Видеоплеер" = "Video oynatıcı"
+# ../syn-dlss/src/filter.rs
 "Запускаю помощник DLSS 5…" = "DLSS 5 yardımcısı başlatılıyor…"
+"Модели DLSS 5 нет — импортируйте её в окне syn-dlss" = "DLSS 5 modeli yok — syn-dlss penceresinde içe aktarın"
 "Модель DLSS 5 не загрузилась — откройте окно DLSS 5." = "DLSS 5 modeli yüklenmedi — DLSS 5 penceresini açın."
 "Модель DLSS 5 не загрузилась: {r}" = "DLSS 5 modeli yüklenmedi: {r}"
 "DLSS 5 сейчас занят: {game}" = "DLSS 5 şu an meşgul: {game}"
 "Размер кадра не подходит модели" = "Kare boyutu modele uygun değil"
 "Модель не успевает — кадры идут как есть" = "Model yetişemiyor — kareler olduğu gibi gösteriliyor"
 "Модель пересобирается…" = "Model yeniden oluşturuluyor…"
+
+# src/chrome.rs
+"Выйти из полноэкранного режима (F11)" = "Tam ekrandan çık (F11)"
+"Во весь экран (F11)" = "Tam ekran (F11)"
+
+# src/dlss.rs
+"Видеоплеер" = "Video oynatıcı"
 
 # src/edit.rs
 "в файле нет видео" = "dosyada video yok"
@@ -85,7 +92,7 @@
 "Качество" = "Kalite"
 "Баланс" = "Dengeli"
 "Максимум" = "En yüksek"
-"Точность оценки движения: быстро, баланс или максимум. Модель — один проход: 4K укладывается в ~25 мс на кадр." = "Hareket tahmini doğruluğu: hızlı, dengeli veya en yüksek. Model tek geçiş yapar: 4K kare başına ~25 ms'ye sığar."
+"Точность оценки движения: быстро, баланс или максимум. Проходы модели и пресеты — в окне DLSS 5; не успевает — плеер сам временно снижает проходы до одного." = "Hareket tahmini hassasiyeti: hızlı, dengeli veya en yüksek. Model geçişleri ve ön ayarlar DLSS 5 penceresinde; yetişemezse oynatıcı geçişleri geçici olarak bire düşürür."
 "Сила" = "Güç"
 "Работает: {w}×{h}, {ms} мс на кадр (модель и оптический поток — {hms} мс), {fps} кадр/с." = "Çalışıyor: {w}×{h}, kare başına {ms} ms (model ve optik akış — {hms} ms), {fps} kare/sn."
 "Помощник DLSS 5 готовит модель…" = "DLSS 5 yardımcısı modeli hazırlıyor…"
@@ -190,6 +197,15 @@
 "Интерфейс" = "Arayüz"
 "Показывать способ воспроизведения" = "Oynatma yöntemini göster"
 "Чип вверху: кодек, размер, аппаратно или программно." = "Üstte etiket: kodek, boyut, donanım veya yazılım."
+"×2" = "×2"
+"{n} к/с" = "{n} fps"
+"Промежуточные кадры строятся по движению в кадре, как в SVP, — без нейросетей, на процессоре. На смене сцены их нет." = "Ara kareler, SVP'deki gibi görüntüdeki harekete göre oluşturulur — sinir ağı olmadan, işlemcide. Sahne geçişlerinde oluşturulmaz."
+"Работает: {fps} к/с на выходе, {ms} мс из {b} мс кадра ролика." = "Çalışıyor: çıkışta {fps} fps, {b} ms'lik video karesinin {ms} ms'si."
+"Включается…" = "Açılıyor…"
+"Не успевает ({ms} мс при {b} мс на кадр): кадры идут как есть до перемотки. Попробуйте частоту ниже." = "Yetişemiyor ({b} ms'lik karede {ms} ms): sarana kadar kareler olduğu gibi gösterilir. Daha düşük bir hız deneyin."
+"Плавность" = "Akıcılık"
+"Промежуточные кадры" = "Ara kareler"
+"Ролик идёт с большей частотой кадров: движение плавнее." = "Video daha yüksek kare hızında oynar: hareket daha akıcı."
 "DLSS 5 и нейросети…" = "DLSS 5 ve sinir ağları…"
 "Улучшение кадров DLSS 5, сравнение с исходным и нагрузка — в панели фильтров (кнопка в шапке плеера)." = "DLSS 5 kare iyileştirme, özgünle karşılaştırma ve yük — filtreler panelinde (oynatıcı başlığındaki düğme)."
 
@@ -294,6 +310,7 @@
 "Звуковая дорожка" = "Ses parçası"
 
 # src/ui.rs
+"Не удалось открыть видео: {e}" = "Video açılamadı: {e}"
 "Обновить" = "Yenile"
 "Видео не найдено.\nПрограмма ищет в: {v}" = "Video bulunamadı.\nŞurada aranıyor: {v}"
 
@@ -303,8 +320,3 @@
 "Освободить" = "Boşalt"
 "Освобождаю видеопамять…" = "Video belleği boşaltılıyor…"
 "Выгружаю модели synaptixd." = "synaptixd modelleri kaldırılıyor."
-
-# src/chrome.rs
-"Во весь экран (F11)" = "Tam ekran (F11)"
-"Выйти из полноэкранного режима (F11)" = "Tam ekrandan çık (F11)"
-"Модели DLSS 5 нет — импортируйте её в окне syn-dlss" = "DLSS 5 modeli yok — syn-dlss penceresinde içe aktarın"

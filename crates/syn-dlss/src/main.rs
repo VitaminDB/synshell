@@ -2,7 +2,8 @@
 //! все настройки нейрорендеринга (через общую память `/tmp/dlssnr-$UID/shm.bin`), профили, импорт DLL NGX.
 //! Замена Qt-окна `dlssnr-gui` форка DLSS5VKLayer (`crates/syn-wine/dlss5`); config.ini и профили — общие с ним.
 //!
-//!   syn-dlss [--screenshot СНИМОК.png [--size ШxВ] [--scale N] [--tab rendering|quality|composition|inspect|helper]]
+//!   syn-dlss [--screenshot СНИМОК.png [--size ШxВ] [--scale N] [--tab rendering|quality|composition|inspect|helper]
+//!            [--dialog presets|save-preset|pass:N]]
 
 mod icons;
 mod state;
@@ -50,6 +51,7 @@ fn main() {
     let mut scale = 1.0f64;
     let mut tab = state::Tab::Rendering;
     let mut tab_given = false;
+    let mut dialog = state::Dialog::None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -64,6 +66,14 @@ fn main() {
                 }
             }
             "--scale" => scale = args.next().and_then(|s| s.parse().ok()).unwrap_or(scale),
+            "--dialog" => {
+                dialog = match args.next().as_deref() {
+                    Some("presets") => state::Dialog::Presets,
+                    Some("save-preset") => state::Dialog::SavePreset,
+                    Some(p) if p.starts_with("pass:") => state::Dialog::Pass(p[5..].parse::<usize>().unwrap_or(1).saturating_sub(1)),
+                    _ => state::Dialog::None,
+                }
+            }
             "--tab" => {
                 tab = args.next().as_deref().and_then(state::Tab::parse).unwrap_or(tab);
                 tab_given = true;
@@ -82,6 +92,7 @@ fn main() {
                 if tab_given && tab != state::Tab::Simple {
                     st.advanced.set(true);
                 }
+                st.dialog.set(dialog.clone());
                 ui::root(st)
             },
             &mss,

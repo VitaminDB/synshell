@@ -3,6 +3,8 @@
 
 mod controls;
 mod pages;
+mod passes;
+mod presets;
 
 use syngui::overlay::{ControlsSide, SystemWindowControls, WindowDragRegion, WindowResizeRegion};
 use syngui::prelude::*;
@@ -265,9 +267,16 @@ fn toast_layer(st: St) -> W {
     boxed(Column::new().main_axis_alignment(MainAxisAlignment::End).cross_axis_alignment(CrossAxisAlignment::Center).class("toast-wrap").child(toast))
 }
 
-fn modal(st: St, card: impl Widget + 'static) -> W {
+fn modal<M>(st: St, card: impl syngui::IntoWidget<M>) -> W {
     let scrim = GestureDetector::new().on_click(move || st.dialog.set(Dialog::None)).child(DecoratedBox::new().class("scrim"));
     let centered = Column::new().main_axis_alignment(MainAxisAlignment::Center).cross_axis_alignment(CrossAxisAlignment::Center).class("dialog-wrap").child(DecoratedBox::new().class("dialog-card").child(card));
+    boxed(Stack::new().fit(StackFit::Expand).child(scrim).child(centered))
+}
+
+/// Широкое окно (редактор прохода, список пресетов).
+fn modal_wide<M>(st: St, card: impl syngui::IntoWidget<M>) -> W {
+    let scrim = GestureDetector::new().on_click(move || st.dialog.set(Dialog::None)).child(DecoratedBox::new().class("scrim"));
+    let centered = Column::new().main_axis_alignment(MainAxisAlignment::Center).cross_axis_alignment(CrossAxisAlignment::Center).class("dialog-wrap").child(DecoratedBox::new().class("dialog-card wide").child(card));
     boxed(Stack::new().fit(StackFit::Expand).child(scrim).child(centered))
 }
 
@@ -323,50 +332,14 @@ fn dialogs(st: St) -> W {
                     );
                 vec![modal(st, card)]
             }
-            Dialog::SaveProfile => {
-                let cur = st.profile.get_untracked();
-                let name = use_signal(cur.clone());
-                let card = Column::new()
-                    .gap(14.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .child(Text::new(t!("Сохранить профиль")).class("card-title"))
-                    .child(
-                        TextField::new()
-                            .text(cur)
-                            .placeholder(t!("Название"))
-                            .autofocus(true)
-                            .on_change(move |t| name.set(t.to_string()))
-                            .on_submit(move |t| st.save_profile(t))
-                            .on_escape(move || st.dialog.set(Dialog::None))
-                            .class("field"),
-                    )
-                    .child(
-                        Row::new()
-                            .gap(8.0)
-                            .main_axis_alignment(MainAxisAlignment::End)
-                            .child(Button::new(t!("Отмена")).class("btn flat").on_click(move || st.dialog.set(Dialog::None)))
-                            .child(Button::new(t!("Сохранить")).class("btn primary").on_click(move || st.save_profile(&name.get_untracked()))),
-                    );
-                vec![modal(st, card)]
-            }
-            Dialog::DeleteProfile(n) => {
-                let n2 = n.clone();
-                let card = Column::new()
-                    .gap(14.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .child(Text::new(t!("Удалить профиль «{n}»?", n = n)).class("card-title"))
-                    .child(
-                        Row::new()
-                            .gap(8.0)
-                            .main_axis_alignment(MainAxisAlignment::End)
-                            .child(Button::new(t!("Отмена")).class("btn flat").on_click(move || st.dialog.set(Dialog::None)))
-                            .child(Button::new(t!("Удалить")).class("btn primary").on_click(move || st.delete_profile(&n2))),
-                    );
-                vec![modal(st, card)]
-            }
+            Dialog::SavePreset => vec![modal(st, presets::name_dialog(st, None))],
+            Dialog::RenamePreset(n) => vec![modal(st, presets::name_dialog(st, Some(n)))],
+            Dialog::DeletePreset(n) => vec![modal(st, presets::delete_dialog(st, n))],
+            Dialog::Presets => vec![modal_wide(st, presets::manager(st))],
+            Dialog::Pass(i) => vec![modal_wide(st, passes::editor(st, i))],
         }
     });
-    let reset = ConfirmDialog::new(t!("Сбросить все настройки?"), t!("Все настройки вернутся к значениям по умолчанию; помощник пересоберёт функции модели."), st.reset_open, move |ok| {
+    let reset = ConfirmDialog::new(t!("Сбросить все настройки?"), t!("Все настройки и проходы вернутся к значениям по умолчанию; свои пресеты останутся. Помощник пересоберёт функции модели."), st.reset_open, move |ok| {
         if ok {
             st.reset_all();
         }

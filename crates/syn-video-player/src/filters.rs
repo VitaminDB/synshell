@@ -242,11 +242,11 @@ fn dlss_card(st: St) -> W {
                 .selected(q)
                 .on_change(move |i| {
                     let mvec = QUALITY[i.min(2)];
-                    crate::dlss::set_profile(&[("set_passes", "1".into()), ("set_motion_quality", mvec.to_string()), ("set_model_resolution", "1".into())], true);
+                    crate::dlss::set_profile(&[("set_motion_quality", mvec.to_string())], true);
                     redraw_paused(st);
                 }),
         ));
-        rows.push(hint(&t!("Точность оценки движения: быстро, баланс или максимум. Модель — один проход: 4K укладывается в ~25 мс на кадр.")));
+        rows.push(hint(&t!("Точность оценки движения: быстро, баланс или максимум. Проходы модели и пресеты — в окне DLSS 5; не успевает — плеер сам временно снижает проходы до одного.")));
 
         let strength = use_signal(s.dlss_strength.min(100));
         rows.push(Box::new(

@@ -12,10 +12,13 @@ syn-dlss is the window of the `syn-wine-dlss5` package — a fork of [DLSS5VKLay
 
 ## Features
 
+- **Presets** — built-in (Standard, Natural, Cinematic, Soft, Two passes) and your own: save the current settings, update, rename, delete (`~/.config/dlssnr/profiles`, compatible with the fork's Qt window). Changes after picking one are marked “modified” — undo them or write them into the preset. On/off, the toggle key and comparison are not part of a preset.
+- **Model passes** — a chain of passes: add, duplicate, reorder, remove; any field of a pass (style, strength, local structure and tone, skin, sharpness, model variant, auto mask) is either its own or taken from the shared settings — “own”/“shared” shows at the field, ↺ returns it to shared. Every pass is one more full model run, so the time grows with each.
+- **Resets** — every settings group has its own reset button, passes reset to “one, like the shared settings”, plus “Reset everything”.
 - **Main page** — neural rendering on or off, style (Default, Natural — gentler with faces, Cinematic — with a film tone), motion quality (Fast, Balanced, Maximum), effect strength and sharpness (applied at once), a before/after wipe in the frame.
 - **Where it works** — “syn-wine games”: the layer in every program of syn-wine without any variable, from its next start; Steam games: a launch-options line `VKLayer_DLSS5=1 %command%` to copy; the [video player](../syn-video-player/README.md): the “Filters” button in its header, with its own video profile.
-- **Per-game settings** — the layer reports the running game; “Save for this game” keeps its own settings, “Forget” returns it to the shared ones. Named profiles in `~/.config/dlssnr/profiles`.
-- **All settings** — tabs for fine tuning: Rendering (preset, intensity, local structure and tone, skin, passes, model resolution up to supersampling), Quality (motion vectors estimated by the GPU optical flow, HDR input, 16-bit intermediates), Composition (detail and colour strength, colour bound, highlight guard, how the answer is applied, white point), Inspect (side-by-side and wipe comparison, hold frame, debug views, toggle key, before/after frame captures), Helper (runner, rebuild spacing, log, reset).
+- **Per-game settings** — the layer reports the running game; “Save for this game” keeps its own settings, “Forget” returns it to the shared ones. Game profiles live next to the presets.
+- **All settings** — tabs for fine tuning: Rendering (model variant, intensity, local structure and tone, skin, passes, model resolution up to supersampling), Quality (motion vectors estimated by the GPU optical flow, HDR input, 16-bit intermediates), Composition (detail and colour strength, colour bound, highlight guard, how the answer is applied, white point), Inspect (side-by-side and wipe comparison, hold frame, debug views, toggle key, before/after frame captures), Helper (runner, rebuild spacing, log, reset).
 - **Helper status** — start, stop and restart the helper; the model time per frame, upload and readback, video memory and NGX features. When the synaptixd neural networks keep the video memory busy, “Free” asks synaptixd to unload them.
 - **Model import** — the model `nvngx_dlssnr.dll` is NVIDIA's proprietary file and is not shipped: “Import…” takes a folder or file (with `nvngx.dll`, `nvapi64.dll`, `sl.*.dll` and licenses if present), “Find on disk” looks for it in Steam games and downloads.
 - **Computer window** — its own title bar, the desktop theme follows live; 14 languages.
@@ -43,6 +46,7 @@ dlssnr-helper import-binaries DIR # import nvngx_dlssnr.dll and companions
 VKLayer_DLSS5=1 game              # the layer in a Linux game; in Steam: VKLayer_DLSS5=1 %command%
 syn-dlss --screenshot shot.png --size 760x860 --tab quality
                                   # window snapshot (tabs: rendering, quality, composition, inspect, helper)
+syn-dlss --screenshot shot.png --dialog pass:2   # snapshot with a pass dialog (or presets, save-preset)
 ```
 
 ## Part of synshell

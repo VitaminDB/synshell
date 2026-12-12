@@ -94,8 +94,14 @@ pub struct Status {
 pub enum Dialog {
     None,
     Import,
-    SaveProfile,
-    DeleteProfile(String),
+    /// Сохранить нынешние настройки новым пресетом.
+    SavePreset,
+    RenamePreset(String),
+    DeletePreset(String),
+    /// Список пресетов: применить, переименовать, удалить.
+    Presets,
+    /// Редактор прохода (номер с нуля).
+    Pass(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -105,13 +111,20 @@ pub struct St {
     /// Перестроить страницы настроек (настройку поменяли снаружи).
     pub rev: RwSignal<u64>,
     pub bypass: RwSignal<bool>,
-    pub pass_sel: RwSignal<usize>,
     pub busy: RwSignal<Option<String>>,
     pub toast: RwSignal<Option<(u64, String)>>,
     pub dialog: RwSignal<Dialog>,
     pub reset_open: RwSignal<bool>,
+    /// Свои пресеты (файлы в profiles/).
     pub profiles: RwSignal<Vec<String>>,
-    pub profile: RwSignal<String>,
+    /// Выбранный пресет.
+    pub preset: RwSignal<config::Preset>,
+    /// Настройки разошлись с выбранным пресетом.
+    pub modified: RwSignal<bool>,
+    /// Проходы поменялись (из окна): список и редактор проходов перестраивают подписи.
+    pub pass_rev: RwSignal<u64>,
+    /// Редактор прохода перечитывает значения (сброс поля, другой проход).
+    pub pass_dlg_rev: RwSignal<u64>,
     pub runner: RwSignal<(String, String)>,
     pub binaries: RwSignal<String>,
     pub window: RwSignal<syngui::window::WindowState>,
@@ -148,13 +161,15 @@ impl St {
             status: use_signal(Status::default()),
             rev: use_signal(0),
             bypass: use_signal(true),
-            pass_sel: use_signal(0),
             busy: use_signal(None),
             toast: use_signal(None),
             dialog: use_signal(Dialog::None),
             reset_open: use_signal(false),
             profiles: use_signal(config::profiles()),
-            profile: use_signal(ini.get("profile").map(profile_name).unwrap_or_default()),
+            preset: use_signal(saved_preset(&ini)),
+            modified: use_signal(false),
+            pass_rev: use_signal(0),
+            pass_dlg_rev: use_signal(0),
             runner: use_signal(runner),
             binaries: use_signal(binaries),
             window: use_signal(syngui::window::WindowState::default()),
@@ -186,6 +201,7 @@ impl St {
             POLL.lock().unwrap().blob = config::settings_blob(h);
         }
         st.poll();
+        st.refresh_modified();
         st
     }
 
@@ -259,6 +275,10 @@ impl St {
             p.dirty = true;
             self.bypass.set(ld(&h.composition_bypass) != 0);
             self.rev.update(|r| *r += 1);
+            self.pass_rev.update(|r| *r += 1);
+            drop(p);
+            self.refresh_modified();
+            p = POLL.lock().unwrap();
         }
         if p.dirty {
             p.dirty = false;
@@ -274,9 +294,44 @@ impl St {
             return;
         }
         h.set(f, raw, latch);
-        let mut p = POLL.lock().unwrap();
-        p.blob = config::settings_blob(h);
-        p.dirty = true;
+        self.touched(h);
+    }
+
+    /// После правки из окна: отпечаток, сохранение с опросом, признак «пресет изменён».
+    fn touched(self, h: &ShmHeader) {
+        {
+            let mut p = POLL.lock().unwrap();
+            p.blob = config::settings_blob(h);
+            p.dirty = true;
+        }
+        self.refresh_modified();
+    }
+
+    /// Сравнить «вид» с выбранным пресетом (пресет считается один раз, до смены).
+    pub fn refresh_modified(self) {
+        static CACHE: Mutex<Option<(config::Preset, Option<Vec<(String, String)>>)>> = Mutex::new(None);
+        let Some(h) = header() else { return };
+        let preset = self.preset.get_untracked();
+        let mut c = CACHE.lock().unwrap();
+        if c.as_ref().map(|(p, _)| p) != Some(&preset) {
+            *c = Some((preset.clone(), preset.ini().map(|i| config::preset_look(&i))));
+        }
+        let modified = match &c.as_ref().unwrap().1 {
+            Some(look) => config::look_pairs(h) != *look,
+            None => false,
+        };
+        if self.modified.get_untracked() != modified {
+            self.modified.set(modified);
+        }
+    }
+
+    /// Пресет на диске поменялся (сохранили поверх): пересчитать его «вид».
+    fn preset_changed(self) {
+        let p = self.preset.get_untracked();
+        self.preset.set(config::Preset::None);
+        self.refresh_modified();
+        self.preset.set(p);
+        self.refresh_modified();
     }
 
     /// Переопределения прохода: маска и значение, `tuningSeq` (модель читает их при создании функции).
@@ -289,11 +344,67 @@ impl St {
         }
         let mask = pc.override_mask.load(SeqCst);
         pc.override_mask.store(if on { mask | bit } else { mask & !bit }, SeqCst);
-        h.control_seq.fetch_add(1, SeqCst);
-        h.tuning_seq.fetch_add(1, SeqCst);
-        let mut p = POLL.lock().unwrap();
-        p.blob = config::settings_blob(h);
-        p.dirty = true;
+        h.bump_tuning();
+        self.touched(h);
+        self.pass_rev.update(|r| *r += 1);
+    }
+
+    /// Изменить список проходов (добавить, убрать, переставить) и перестроить страницы.
+    fn passes_op(self, f: impl FnOnce(&ShmHeader)) {
+        let Some(h) = header() else { return };
+        f(h);
+        self.touched(h);
+        self.pass_rev.update(|r| *r += 1);
+        self.rev.update(|r| *r += 1);
+    }
+
+    /// Новый проход в конце: копия `copy_of` (встаёт сразу за ним) или чистый.
+    pub fn add_pass(self, copy_of: Option<usize>) {
+        let mut ok = true;
+        self.passes_op(|h| ok = h.pass_insert(copy_of.map(|c| c + 1).unwrap_or(shm::MAX_PASSES), copy_of));
+        if !ok {
+            self.toast(t!("Проходов уже {n} — это предел", n = shm::MAX_PASSES));
+        }
+    }
+
+    pub fn remove_pass(self, i: usize) {
+        self.passes_op(|h| h.pass_remove(i));
+        if let Dialog::Pass(_) = self.dialog.get_untracked() {
+            self.dialog.set(Dialog::None);
+        }
+    }
+
+    pub fn move_pass(self, i: usize, up: bool) {
+        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+        if let Some(j) = j {
+            self.passes_op(|h| h.pass_swap(i, j));
+        }
+    }
+
+    /// Проход `i` снова как общие настройки.
+    pub fn clear_pass(self, i: usize) {
+        self.passes_op(|h| {
+            h.pass_clear(i);
+            h.bump_tuning();
+        });
+        self.pass_dlg_rev.update(|r| *r += 1);
+    }
+
+    /// Один проход без своих значений.
+    pub fn reset_passes(self) {
+        self.passes_op(|h| h.passes_reset());
+        self.toast(t!("Проходы сброшены: один, как общие настройки"));
+    }
+
+    /// Сбросить группу настроек к значениям по умолчанию.
+    pub fn reset_keys(self, keys: &[&str], what: &str) {
+        let Some(h) = header() else { return };
+        if config::reset_keys(h, keys) {
+            self.reloaded();
+            self.toast(t!("«{g}» — по умолчанию", g = what));
+        } else {
+            self.toast(t!("«{g}» и так по умолчанию", g = what));
+        }
     }
 
     /// После массовой перемены (профиль, сброс): страницы перечитываются, файл сохраняется.
@@ -304,13 +415,25 @@ impl St {
             p.dirty = true;
             self.bypass.set(h.composition_bypass.load(std::sync::atomic::Ordering::SeqCst) != 0);
         }
+        self.refresh_pages();
+    }
+
+    /// Страницы, проходы и признак «изменён» — заново (настройки сменились целиком).
+    pub fn refresh_pages(self) {
         self.rev.update(|r| *r += 1);
+        self.pass_rev.update(|r| *r += 1);
+        self.pass_dlg_rev.update(|r| *r += 1);
+        self.refresh_modified();
     }
 
     pub fn save(self) {
         let (rt, rp) = self.runner.get_untracked();
-        let profile = self.profile.get_untracked();
-        let profile = if profile.is_empty() { String::new() } else { config::profile_path(&profile).display().to_string() };
+        // profile= — путь к своему пресету (как у Qt-окна), preset= — встроенный
+        let (profile, builtin) = match self.preset.get_untracked() {
+            config::Preset::User(n) => (config::profile_path(&n).display().to_string(), String::new()),
+            config::Preset::Builtin(id) => (String::new(), id.to_string()),
+            config::Preset::None => (String::new(), String::new()),
+        };
         let h = header();
         // видеоплеер держит канал: в общей памяти видеопрофиль — он и сохраняется, config.ini игр не трогаем
         let video = h.filter(|h| config::video_owner(h).is_some());
@@ -318,7 +441,7 @@ impl St {
         let game = if video.is_none() { self.game_profile.get_untracked() } else { None };
         let adv = if self.advanced.get_untracked() { "1" } else { "0" }.to_string();
         let own = video.is_some() || game.is_some();
-        config::save_config(if own { None } else { h }, &[("runner_type", rt), ("runner_path", rp), ("profile", profile), ("ui_advanced", adv)]);
+        config::save_config(if own { None } else { h }, &[("runner_type", rt), ("runner_path", rp), ("profile", profile), ("preset", builtin), ("ui_advanced", adv)]);
         if let Some(h) = video {
             config::save_owner_profile(h);
         } else if let (Some(h), Some(g)) = (h, game) {
@@ -342,7 +465,7 @@ impl St {
                 // в config.ini — общие настройки, профиль игры уже сохранён
                 config::apply_if_changed(h, &config::Ini::load());
                 POLL.lock().unwrap().blob = config::settings_blob(h);
-                self.rev.update(|r| *r += 1);
+                self.refresh_pages();
                 self.follow_game(h);
             }
             None if !game.is_empty() && config::profile_path(&game).is_file() => {
@@ -352,7 +475,7 @@ impl St {
                 POLL.lock().unwrap().blob = config::settings_blob(h);
                 let _ = std::fs::write(paths::game_profile_mark(), &game);
                 self.game_profile.set(Some(game.clone()));
-                self.rev.update(|r| *r += 1);
+                self.refresh_pages();
                 self.toast(t!("Свои настройки игры «{g}»", g = game));
             }
             _ => {}
@@ -579,48 +702,105 @@ impl St {
         if let Some(h) = header() {
             h.reset_settings();
         }
-        self.profile.set(String::new());
+        self.preset.set(config::Preset::Builtin("standard"));
         self.reloaded();
+        self.save();
         self.toast(t!("Настройки сброшены"));
     }
 
-    pub fn load_profile(self, name: &str) {
+    /// Применить пресет (служебные настройки — включение, клавиша, сравнение — не меняются).
+    pub fn apply_preset(self, p: config::Preset) {
         let Some(h) = header() else { return };
-        if name.is_empty() {
-            h.reset_settings();
-        } else if config::load_profile(h, name) == 0 {
-            return self.toast(t!("Профиль «{n}» пуст или не читается", n = name));
-        }
-        self.profile.set(name.to_string());
+        let Some(ini) = p.ini() else {
+            self.profiles.set(config::profiles());
+            return self.toast(t!("Пресет не найден"));
+        };
+        config::apply_preset(h, &ini);
+        self.preset.set(p);
         self.reloaded();
+        self.save();
     }
 
-    pub fn save_profile(self, name: &str) {
+    /// Вернуть настройки выбранного пресета (отменить правки после него).
+    pub fn revert_preset(self) {
+        self.apply_preset(self.preset.get_untracked());
+        self.toast(t!("Правки отменены — снова как в пресете"));
+    }
+
+    /// Сохранить нынешние настройки новым пресетом (или поверх своего с тем же именем).
+    pub fn save_preset(self, name: &str) {
         let name = name.trim();
         let Some(h) = header() else { return };
         if name.is_empty() {
-            return;
+            return self.toast(t!("Введите название пресета"));
         }
         match config::save_profile(h, name) {
             Ok(()) => {
                 self.profiles.set(config::profiles());
-                self.profile.set(name.to_string());
+                self.preset.set(config::Preset::User(name.to_string()));
+                self.preset_changed();
                 self.save();
                 self.dialog.set(Dialog::None);
-                self.toast(t!("Профиль «{n}» сохранён", n = name));
+                self.toast(t!("Пресет «{n}» сохранён", n = name));
             }
-            Err(e) => self.toast(t!("Профиль не сохранён: {e}", e = e)),
+            Err(e) => self.toast(t!("Пресет не сохранён: {e}", e = e)),
         }
     }
 
-    pub fn delete_profile(self, name: &str) {
+    /// Записать правки в выбранный свой пресет.
+    pub fn overwrite_preset(self) {
+        if let config::Preset::User(n) = self.preset.get_untracked() {
+            let Some(h) = header() else { return };
+            match config::save_profile(h, &n) {
+                Ok(()) => {
+                    self.preset_changed();
+                    self.toast(t!("Пресет «{n}» обновлён", n = n));
+                }
+                Err(e) => self.toast(t!("Пресет не сохранён: {e}", e = e)),
+            }
+        }
+    }
+
+    pub fn rename_preset(self, old: &str, new: &str) {
+        let new = new.trim();
+        if new.is_empty() {
+            return self.toast(t!("Введите название пресета"));
+        }
+        match config::rename_profile(old, new) {
+            Ok(()) => {
+                self.profiles.set(config::profiles());
+                if self.preset.get_untracked() == config::Preset::User(old.to_string()) {
+                    self.preset.set(config::Preset::User(new.to_string()));
+                    self.save();
+                }
+                self.dialog.set(Dialog::Presets);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.toast(t!("Пресет «{n}» уже есть", n = new)),
+            Err(e) => self.toast(t!("Не переименовать: {e}", e = e)),
+        }
+    }
+
+    pub fn delete_preset(self, name: &str) {
         let _ = std::fs::remove_file(config::profile_path(name));
         self.profiles.set(config::profiles());
-        if self.profile.get_untracked() == name {
-            self.profile.set(String::new());
+        if self.preset.get_untracked() == config::Preset::User(name.to_string()) {
+            self.preset.set(config::Preset::None);
+            self.refresh_modified();
             self.save();
         }
-        self.dialog.set(Dialog::None);
+        self.dialog.set(Dialog::Presets);
+        self.toast(t!("Пресет «{n}» удалён", n = name));
+    }
+}
+
+/// Пресет из config.ini: `preset=` — встроенный, иначе `profile=` — путь к своему.
+fn saved_preset(ini: &config::Ini) -> config::Preset {
+    if let Some(id) = ini.get("preset").filter(|s| !s.is_empty()) {
+        return config::Preset::parse(&format!("b:{id}"));
+    }
+    match ini.get("profile").map(profile_name) {
+        Some(n) if !n.is_empty() && config::profile_path(&n).is_file() => config::Preset::User(n),
+        _ => config::Preset::None,
     }
 }
 
