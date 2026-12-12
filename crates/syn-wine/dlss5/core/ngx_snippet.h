@@ -2,6 +2,7 @@
 #include "ngx_abi.h"
 #include <windows.h>
 #include <string>
+#include <vector>
 #include <vulkan/vulkan.h>
 #include "../common/shm_protocol.h"
 
@@ -67,6 +68,10 @@ struct NgxSnippet {
     NVSDK_NGX_Resource_VK resColor{}, resOut{}, resMV{}, resDepth{};
 
     std::wstring binDir;
+    bool coreInited = false;  // the driver NGX core accepted Init: DLSS SR can run
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
 };
 
 // Layer module handle (set in DllMain), used as the spoofed caller identity.
@@ -134,5 +139,29 @@ void NgxSetSharpness(NgxSnippet& s, float sharpness);
 void NgxSetMotionScale(NgxSnippet& s, float scaleX, float scaleY);
 bool NgxEvaluatePass(NgxSnippet& s, uint32_t pass, VkCommandBuffer recordingCmd);
 void NgxTeardown(NgxSnippet& s, VkDevice device);
+
+// DLSS Super Resolution through the driver's NGX core: its own parameter block and feature.
+struct NgxSr {
+    HMODULE snippet = nullptr;  // nvngx_dlss.dll
+    FnVkCreateFeature create = nullptr;
+    FnVkEvaluateFeature evaluate = nullptr;
+    FnVkReleaseFeature release = nullptr;
+    NVSDK_NGX_Parameter* params = nullptr;
+    NVSDK_NGX_Handle* feature = nullptr;
+    uint32_t inW = 0, inH = 0, outW = 0, outH = 0, quality = 0, preset = 0;
+    bool hdr = false;
+    uint32_t frame = 0;
+    bool failed = false;   // latched: the core cannot do it at all
+    bool noModel = false;  // nvngx_dlss.dll is not in the model directory
+    char reason[160] = {};
+    NVSDK_NGX_Resource_VK resColor{}, resOut{}, resMV{}, resDepth{};
+};
+bool NgxSrEnsure(NgxSnippet& s, NgxSr& sr, VkCommandBuffer cmd, uint32_t inW, uint32_t inH,
+                 uint32_t outW, uint32_t outH, uint32_t quality, uint32_t preset, bool hdr);
+bool NgxSrEvaluate(NgxSnippet& s, NgxSr& sr, VkCommandBuffer cmd, const NVSDK_NGX_Resource_VK& color,
+                   const NVSDK_NGX_Resource_VK& out, const NVSDK_NGX_Resource_VK& mv,
+                   const NVSDK_NGX_Resource_VK& depth, float mvScaleX, float mvScaleY, bool reset);
+void NgxSrRelease(NgxSnippet& s, NgxSr& sr);
+void NgxRequiredExtensions(std::vector<std::string>& instanceExts, std::vector<std::string>& deviceExts);
 
 }  // namespace dlssnr

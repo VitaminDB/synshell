@@ -314,15 +314,30 @@ static bool CreateContext(VkCtx& c) {
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "dlssnr_helper";
     app.apiVersion = VK_API_VERSION_1_3;
-    const char* instExts[] = { "VK_KHR_get_physical_device_properties2", "VK_EXT_debug_utils" };
+    // What the NGX core wants for DLSS SR, asked before the instance and device exist.
+    static std::vector<std::string> ngxInst, ngxDev;
+    ngxInst.clear(); ngxDev.clear();
+    NgxRequiredExtensions(ngxInst, ngxDev);
+    std::vector<const char*> instList = { "VK_KHR_get_physical_device_properties2" };
+    {
+        uint32_t n = 0;
+        auto enumExt = (PFN_vkEnumerateInstanceExtensionProperties)g_gipa(nullptr, "vkEnumerateInstanceExtensionProperties");
+        std::vector<VkExtensionProperties> props;
+        if (enumExt && enumExt(nullptr, &n, nullptr) == VK_SUCCESS) { props.resize(n); enumExt(nullptr, &n, props.data()); }
+        const auto has = [&](const char* e) { for (auto& p : props) if (!std::strcmp(p.extensionName, e)) return true; return false; };
+        for (auto& e : ngxInst)
+            if (has(e.c_str()) && std::find_if(instList.begin(), instList.end(), [&](const char* x) { return e == x; }) == instList.end())
+                instList.push_back(e.c_str());
+    }
+    instList.push_back("VK_EXT_debug_utils");
     VkInstanceCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
-    ici.enabledExtensionCount = 2;
-    ici.ppEnabledExtensionNames = instExts;
+    ici.enabledExtensionCount = (uint32_t)instList.size();
+    ici.ppEnabledExtensionNames = instList.data();
     if (vkCreateInstance(&ici, nullptr, &c.instance) != VK_SUCCESS) {
         // debug_utils unavailable: retry without it
-        ici.enabledExtensionCount = 1;
+        ici.enabledExtensionCount = (uint32_t)instList.size() - 1;
         if (vkCreateInstance(&ici, nullptr, &c.instance) != VK_SUCCESS) { Log("[helper] vkCreateInstance failed"); return false; }
     }
 
@@ -423,6 +438,10 @@ static bool CreateContext(VkCtx& c) {
                            VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
                            VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME })
         if (HasDeviceExt(c.physical, e)) enabled.push_back(e);
+    for (auto& e : ngxDev)
+        if (HasDeviceExt(c.physical, e.c_str()) &&
+            std::find_if(enabled.begin(), enabled.end(), [&](const char* x) { return e == x; }) == enabled.end())
+            enabled.push_back(e.c_str());
     c.sync2 = HasDeviceExt(c.physical, "VK_KHR_synchronization2");
     VkPhysicalDeviceOpticalFlowFeaturesNV flowFeatures{};
     flowFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPTICAL_FLOW_FEATURES_NV;
@@ -431,10 +450,20 @@ static bool CreateContext(VkCtx& c) {
     sync2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
     sync2Features.synchronization2 = VK_TRUE;
     if (c.opticalFlow && c.sync2) flowFeatures.pNext = &sync2Features;
+    // DLSS SR addresses its buffers by device address: the feature, not just the extension.
+    VkPhysicalDeviceBufferDeviceAddressFeatures bdaFeatures{};
+    bdaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+    bdaFeatures.bufferDeviceAddress = VK_TRUE;
+    const bool bda = HasDeviceExt(c.physical, "VK_KHR_buffer_device_address");
+    if (bda) {
+        if (c.sync2) { bdaFeatures.pNext = sync2Features.pNext; sync2Features.pNext = &bdaFeatures; }
+        else if (c.opticalFlow) { bdaFeatures.pNext = flowFeatures.pNext; flowFeatures.pNext = &bdaFeatures; }
+    }
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     if (c.opticalFlow) dci.pNext = &flowFeatures;
     else if (c.sync2) dci.pNext = &sync2Features;
+    else if (bda) dci.pNext = &bdaFeatures;
     dci.queueCreateInfoCount = (uint32_t)qcis.size();
     dci.pQueueCreateInfos = qcis.data();
     dci.enabledExtensionCount = (uint32_t)enabled.size();
@@ -1314,6 +1343,11 @@ struct NeuralState {
     uint32_t lastResetLogged = 0xFFFFFFFFu;
     bool mvecResetPending = false;
     bool pendingMvClear = false;  // scene cut: zero MVec inside the prep cmd
+
+    // DLSS Super Resolution: the last surface of the chain, upscaled to the size the client asked for.
+    NgxSr sr{};
+    GpuImage srOut{};
+    bool srNeedsReset = true;
 };
 
 // How long to wait after a change before rebuilding, and between one rebuild and the next, is now
@@ -2287,14 +2321,16 @@ static bool ForceMvShaderRead(NeuralState& ns) {
     return SubmitAndWait(ns.vk, ns.vk.cmdScratch);
 }
 
-static bool ClearMotionVectors(NeuralState& ns) {
+static bool ClearMotionVectors(NeuralState& ns, float x = 0.0f, float y = 0.0f) {
     if (!BeginCmd(ns.vk.cmdScratch)) return false;
     VkCommandBuffer cb = ns.vk.cmdScratch;
     VkAccessFlags srcA; VkPipelineStageFlags srcS;
     SrcAccessForLayout(ns.mv.layout, &srcA, &srcS);
     TransitionImage(ns.vk, cb, ns.mv, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, srcA,
                     VK_ACCESS_TRANSFER_WRITE_BIT, srcS, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    const VkClearColorValue zero{};
+    VkClearColorValue zero{};
+    zero.float32[0] = x;
+    zero.float32[1] = y;
     const VkImageSubresourceRange range = { ns.mv.aspect(), 0, 1, 0, 1 };
     vkCmdClearColorImage(cb, ns.mv.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
     TransitionImage(ns.vk, cb, ns.mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -2784,14 +2820,108 @@ static uint32_t ReadLinuxPid() {
     return matches == 1 ? found : 0;
 }
 
+static bool ClearMotionVectors(NeuralState& ns, float x, float y);
+// Motion units for DLSS SR: it wants pixels of the input raster.
+static void SrMotionScale(uint32_t mode, uint32_t w, uint32_t h, float* sx, float* sy) {
+    float sign = 1.0f;
+    char v[16];
+    if (GetEnvironmentVariableA("DLSSNR_SR_MV_SIGN", v, sizeof(v)) && v[0] == '-') sign = -1.0f;
+    if (GetEnvironmentVariableA("DLSSNR_SR_MV_GAIN", v, sizeof(v))) sign *= (float)atof(v);
+    if (mode == kMVecPixels) { *sx = sign; *sy = sign; return; }
+    *sx = sign * float(w);
+    *sy = sign * float(h);
+}
+
+// Upscale `in` (w x h) into ns.srOut (ow x oh) with DLSS SR. False -- the frame goes back unscaled
+// is not possible (the answer was promised at ow x oh), so the caller fails the frame.
+static bool RunSuperResolution(NeuralState& ns, ShmMap& shm, GpuImage* in, uint32_t w, uint32_t h,
+                               uint32_t ow, uint32_t oh, VkFormat fmt, bool reset) {
+    if (!ns.srOut.image || ns.srOut.width != ow || ns.srOut.height != oh || ns.srOut.format != fmt) {
+        DestroyImage2D(ns.vk, ns.srOut);
+        if (!CreateImage2DUsage(ns.vk, fmt, ow, oh,
+                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, ns.srOut)) {
+            Log("[sr] output image %ux%u failed", ow, oh);
+            return false;
+        }
+        ns.srNeedsReset = true;
+    }
+    {
+        // DLSSNR_SR_MV_CONST=x,y: a known constant field in place of the estimate (test sequences).
+        char cv[32] = {};
+        if (GetEnvironmentVariableA("DLSSNR_SR_MV_CONST", cv, sizeof(cv))) {
+            float cx = 0, cy = 0;
+            sscanf(cv, "%f,%f", &cx, &cy);
+            if (!ClearMotionVectors(ns, cx, cy)) return false;
+        }
+    }
+    if (!BeginCmd(ns.vk.cmdEval)) return false;
+    const uint32_t quality = shm.hdr->srQuality.load();
+    const uint32_t preset = shm.hdr->srPreset.load();
+    const bool built = NgxSrEnsure(ns.ngx, ns.sr, ns.vk.cmdEval, w, h, ow, oh, quality, preset,
+                                   ns.hdrBuilt != 0);
+    if (!built) {
+        vkEndCommandBuffer(ns.vk.cmdEval);
+        shm.hdr->srState.store(ns.sr.noModel ? kSrStateNoModel : kSrStateFailed);
+        static uint32_t logged = 0;
+        if (logged++ < 3) Log("[sr] not available: %s", ns.sr.noModel ? "no nvngx_dlss.dll" : ns.sr.reason);
+        return false;
+    }
+    {
+        VkAccessFlags sa = 0; VkPipelineStageFlags ss = 0;
+        SrcAccessForLayout(in->layout, &sa, &ss);
+        TransitionImage(ns.vk, ns.vk.cmdEval, *in, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            sa, VK_ACCESS_SHADER_READ_BIT, ss, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+    {
+        VkAccessFlags sa = 0; VkPipelineStageFlags ss = 0;
+        SrcAccessForLayout(ns.srOut.layout, &sa, &ss);
+        TransitionImage(ns.vk, ns.vk.cmdEval, ns.srOut, VK_IMAGE_LAYOUT_GENERAL,
+            sa, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            ss, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+    NVSDK_NGX_Resource_VK rc{}, ro{}, rm{}, rd{};
+    FillResource(rc, *in, false);
+    FillResource(ro, ns.srOut, true);
+    FillResource(rm, ns.mv, false);
+    FillResource(rd, ns.depth, false);
+    float sx = 1.0f, sy = 1.0f;
+    SrMotionScale(ns.mvecScaleMode, w, h, &sx, &sy);
+    static const bool forceReset = getenv("DLSSNR_SR_RESET") && getenv("DLSSNR_SR_RESET")[0] == '1';
+    const bool r = forceReset || reset || ns.srNeedsReset;  // with motion off the field is cleared: zero motion, history kept
+    {
+        static uint32_t n = 0;
+        if (n++ < 8 || (n % 120) == 0)
+            Log("[sr] eval %u r=%d mv=%ux%u f%d v=%p l=%d s=%.2f", n, int(r), ns.mv.width, ns.mv.height,
+                int(ns.mv.format), (void*)ns.mv.view, int(ns.mv.layout), sx);
+    }
+    if (!NgxSrEvaluate(ns.ngx, ns.sr, ns.vk.cmdEval, rc, ro, rm, rd, sx, sy, r)) {
+        vkEndCommandBuffer(ns.vk.cmdEval);
+        shm.hdr->srState.store(kSrStateFailed);
+        return false;
+    }
+    if (!SubmitAndWait(ns.vk, ns.vk.cmdEval)) return false;
+    ns.srNeedsReset = false;
+    shm.hdr->srState.store(kSrStateRunning);
+    return true;
+}
+
 static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     uint32_t w = shm.hdr->width.load(), h = shm.hdr->height.load();
     if (!w || !h || w > kMaxW || h > kMaxH) return false;
     // Echo the raster this call answers before seq_resp announces it, so a swapchain waiting on a
     // different request (another swapchain's, or its own before a resize) can refuse an answer that
     // was not made for it instead of copying the wrong number of bytes.
-    shm.hdr->answeredW.store(w);
-    shm.hdr->answeredH.store(h);
+    // DLSS SR: the client asks for the answer at srOutW x srOutH (0 -- at the input size).
+    const uint32_t srOw = shm.hdr->srOutW.load(), srOh = shm.hdr->srOutH.load();
+    const bool srWant = shm.hdr->srEnabled.load() != 0 && srOw >= w && srOh >= h &&
+                        srOw <= kMaxW && srOh <= kMaxH &&
+                        (srOw > w || srOh > h || shm.hdr->srQuality.load() == kSrQualityDlaa);
+    if (!srWant && shm.hdr->srState.load() != kSrStateOff) shm.hdr->srState.store(kSrStateOff);
+    // The size of the answer this frame promises.
+    const uint32_t aw = srWant ? srOw : w, ah = srWant ? srOh : h;
+    shm.hdr->answeredW.store(aw);
+    shm.hdr->answeredH.store(ah);
 
     const size_t px = size_t(w) * h;
 
@@ -2838,7 +2968,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     // process's current sequence to be the one echoed back.
     if (ns.vk.dmaBuf) {
         EnsureProxyOut(ns.vk, shm.hdr, w, h, xferFmt);
-        EnsureAnswerOut(ns.vk, shm.hdr, w, h, xferFmt);
+        EnsureAnswerOut(ns.vk, shm.hdr, aw, ah, xferFmt);
     }
     ns.proxyActive = ns.vk.dmaBuf && ns.vk.proxyIn.image && ns.vk.proxyW == w && ns.vk.proxyH == h &&
                      ns.vk.proxySeq != 0 && shm.hdr->layerProxySeq.load() == ns.vk.proxySeq;
@@ -2854,7 +2984,8 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         return false;
     }
 
-    if (!ShmNeuralEnabled(shm.hdr)) {
+    const bool nrOn = ShmNeuralEnabled(shm.hdr);
+    if (!nrOn && !srWant) {
         // The pass-through answer is a copy of the shared-memory proxy -- which the dma-buf path
         // leaves unwritten. Failing the frame gives the same result the bypass intends: the game's
         // own frame, presented as it is.
@@ -2880,7 +3011,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
 
     if (!EnsureNeural(ns, shm, w, h)) return false;
     MaintainPasses(ns, shm, wanted);
-    if (!ns.ready || ns.livePasses == 0) return false;
+    if (!ns.ready || (ns.livePasses == 0 && !srWant)) return false;
     shm.hdr->proxyFormat.store(ns.hdrBuilt ? kProxyRgba16F : kProxyRgba8);
 
     // Every pass failed to build under the float contract: the model said no after all. Drop back;
@@ -2974,7 +3105,8 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         return false;
     }
 
-    const uint32_t passes = std::min(wanted, ns.livePasses);
+    // Neural rendering off with DLSS SR on: the chain is empty and only the upscale runs.
+    const uint32_t passes = nrOn ? std::min(wanted, ns.livePasses) : 0;
     // The chain used to be a fixed ping-pong (BindPass). With a blend step between
     // passes that no longer works: the intermediate result can live in a blend
     // surface, so each pass now picks its input from wherever the last one left it.
@@ -3105,17 +3237,29 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         }
         last = current;
     }
+    const bool srReset = ns.mvecResetPending || ns.firstFrame || sceneCut;
     ns.mvecResetPending = false;
     ns.firstFrame = false;
-    const double tEval = time ? NowMs() : 0.0;
 
     if (!last) return false;
+
+    // DLSS SR, after the neural rendering passes: they run on the small frame, the model then
+    // brings the result up to the size the client asked for.
+    uint32_t ow = w, oh = h;
+    if (srWant) {
+        if (!RunSuperResolution(ns, shm, last, w, h, srOw, srOh, xferFmt, srReset)) return false;
+        last = &ns.srOut;
+        ow = srOw;
+        oh = srOh;
+    }
+    const size_t outBytes = size_t(ow) * oh * (hdrEncode ? 8 : 4);
+    const double tEval = time ? NowMs() : 0.0;
 
     // Read-only diagnostic: every 120 frames, copy a small centre patch of the model's input and
     // its final output into the existing readback staging buffer and log their mean difference.
     // This changes no NGX parameter and no rendered pixel; it only says whether the feature is
     // returning an identity answer or whether the wrong surface is being handed back.
-    if ((ns.evaluates % 120) == 0 && ns.vk.readStaging && ns.vk.readMap) {
+    if (ow == w && oh == h && (ns.evaluates % 120) == 0 && ns.vk.readStaging && ns.vk.readMap) {
         constexpr uint32_t kPatch = 16;
         constexpr size_t kPatchBytes = kPatch * kPatch * 8;
         const bool out16 = last->format == VK_FORMAT_R16G16B16A16_UNORM ||
@@ -3219,7 +3363,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     // proxy still rides shared memory, and the echo says so per direction.
     const bool wantFdAnswer = ns.vk.answerSeq != 0 &&
                               shm.hdr->layerAnswerSeq.load() == ns.vk.answerSeq;
-    const bool fdAnswer = wantFdAnswer && EnsureAnswerOut(ns.vk, shm.hdr, w, h, xferFmt);
+    const bool fdAnswer = wantFdAnswer && EnsureAnswerOut(ns.vk, shm.hdr, ow, oh, xferFmt);
     if (wantFdAnswer && !fdAnswer) return false;
     if (fdAnswer) {
         if (!BeginCmd(ns.vk.cmdScratch)) return false;
@@ -3247,7 +3391,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         VkImageCopy cp{};
         cp.srcSubresource = { last->aspect(), 0, 0, 1 };
         cp.dstSubresource = { ns.vk.answerOut.aspect(), 0, 0, 1 };
-        cp.extent = { w, h, 1 };
+        cp.extent = { ow, oh, 1 };
         vkCmdCopyImage(cb, last->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ns.vk.answerOut.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
         TransitionImage(ns.vk, cb, ns.vk.answerOut, VK_IMAGE_LAYOUT_GENERAL,
@@ -3268,12 +3412,12 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         ns.vk.answerOut.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (!SubmitAndWait(ns.vk, cb)) return false;
     } else {
-        if (!ReadbackPixels(ns.vk, *last, bytes)) return false;
-        if (!ns.vk.transportOut) std::memcpy(shm.outPixels, ns.vk.readMap, bytes);
+        if (!ReadbackPixels(ns.vk, *last, outBytes)) return false;
+        if (!ns.vk.transportOut) std::memcpy(shm.outPixels, ns.vk.readMap, outBytes);
     }
     const double tDone = time ? NowMs() : 0.0;
 
-    if ((ns.evaluates % 120) == 0) {
+    if (ow == w && oh == h && (ns.evaluates % 120) == 0) {
         uint64_t sum = 0;
         size_t count = 0;
         for (size_t y = (h / 2) - 8; y < (h / 2) + 8; ++y)

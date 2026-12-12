@@ -36,6 +36,23 @@ enum NVSDK_NGX_Result
 
 typedef unsigned long long NVSDK_NGX_ULONGLONG;
 typedef unsigned int NVSDK_NGX_Version;
+
+// Feature search paths for the NGX core (NVSDK_NGX_FeatureCommonInfo): where it looks for model
+// DLLs such as nvngx_dlss.dll besides the executable's own directory.
+struct NVSDK_NGX_PathListInfo {
+    const wchar_t* const* Path;
+    unsigned int Length;
+};
+struct NVSDK_NGX_LoggingInfo {
+    void* LoggingCallback;
+    int MinimumLoggingLevel;
+    bool DisableOtherLoggingSinks;
+};
+struct NVSDK_NGX_FeatureCommonInfo {
+    NVSDK_NGX_PathListInfo PathListInfo;
+    void* InternalData;
+    NVSDK_NGX_LoggingInfo LoggingInfo;
+};
 #define NVSDK_NGX_Version_API_13 0x00000013u
 #define NVSDK_NGX_Version_API_14 0x00000014u
 #define NVSDK_NGX_Version_API_15 0x00000015u

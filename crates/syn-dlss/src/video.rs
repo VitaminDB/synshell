@@ -178,10 +178,29 @@ impl VideoClient {
         timeout: Duration,
         answer_to: impl FnOnce(&[u8]),
     ) -> Result<FrameTiming, FrameError> {
+        self.process_scaled(w, h, (0, 0), rgba, timeout, answer_to)
+    }
+
+    /// Как [`VideoClient::process`], но ответ просится в размере `out` (DLSS Super Resolution, если она
+    /// включена в настройках; `(0, 0)` — в размере кадра). `answer_to` получает RGBA8 `out`.
+    pub fn process_scaled(
+        &self,
+        w: u32,
+        h: u32,
+        out: (u32, u32),
+        rgba: &[u8],
+        timeout: Duration,
+        answer_to: impl FnOnce(&[u8]),
+    ) -> Result<FrameTiming, FrameError> {
         let bytes = w as usize * h as usize * 4;
         if w < MIN_SIDE || h < MIN_SIDE || w as usize > MAX_W || h as usize > MAX_H || rgba.len() < bytes {
             return Err(FrameError::BadSize);
         }
+        let (aw, ah) = if out.0 >= w && out.1 >= h && (out.0 > w || out.1 > h) { out } else { (w, h) };
+        if aw as usize > MAX_W || ah as usize > MAX_H {
+            return Err(FrameError::BadSize);
+        }
+        let answer_bytes = aw as usize * ah as usize * 4;
         self.ready()?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let hd = self.header();
@@ -192,12 +211,16 @@ impl VideoClient {
         let (input, answer) = unsafe {
             (
                 std::slice::from_raw_parts_mut(self.map.base.add(HEADER_BYTES), bytes),
-                std::slice::from_raw_parts(self.map.base.add(HEADER_BYTES + MAX_FRAME), bytes),
+                std::slice::from_raw_parts(self.map.base.add(HEADER_BYTES + MAX_FRAME), answer_bytes),
             )
         };
         input.copy_from_slice(&rgba[..bytes]);
         hd.width.store(w, SC);
         hd.height.store(h, SC);
+        // увеличение — только если попросили (иначе помощник отвечает в размере кадра)
+        let scaled = (aw, ah) != (w, h);
+        hd.sr_out_w.store(if scaled { aw } else { 0 }, SC);
+        hd.sr_out_h.store(if scaled { ah } else { 0 }, SC);
         // 8 бит, дисплейный сигнал, обмен — общей памятью (не dma-buf)
         hd.hdr_detected.store(0, SC);
         hd.hdr_active.store(0, SC);
@@ -239,7 +262,7 @@ impl VideoClient {
         }
         fence(Ordering::Acquire);
         let helper_ms = t_sent.elapsed().as_secs_f32() * 1000.0;
-        if hd.seq_ok.load(SC) != req || hd.answered_w.load(SC) != w || hd.answered_h.load(SC) != h {
+        if hd.seq_ok.load(SC) != req || hd.answered_w.load(SC) != aw || hd.answered_h.load(SC) != ah {
             return Err(FrameError::Refused);
         }
         answer_to(answer);

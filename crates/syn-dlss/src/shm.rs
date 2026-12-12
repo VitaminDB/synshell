@@ -1,12 +1,12 @@
 //! Общая память DLSS 5: заголовок `ShmHeader` один в один с `crates/syn-wine/dlss5/common/shm_protocol.h`
-//! (v22). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
+//! (v23). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
 //! раскладка сверяется тестом с C++ (`tests` внизу).
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 pub const MAGIC: u32 = 0x3252_4E47;
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const MAX_W: usize = 7680;
 pub const MAX_H: usize = 4320;
 pub const MAX_FRAME: usize = MAX_W * MAX_H * 8;
@@ -164,10 +164,42 @@ pub struct ShmHeader {
     pub mvec_pixel_size: AtomicU32,
     /// Делить силу между действующими проходами (сила / число проходов).
     pub pass_average: AtomicU32,
+    // DLSS Super Resolution: клиент рисует меньше и просит кадр назад в sr_out_w×sr_out_h
+    pub sr_enabled: AtomicU32,
+    /// SR_QUALITY_*: насколько меньше рисует клиент.
+    pub sr_quality: AtomicU32,
+    /// 0 — проходы DLSS 5 до SR (на малом кадре), 1 — после (на большом, без поля движения).
+    pub sr_order: AtomicU32,
+    pub sr_preset: AtomicU32,
+    pub sr_out_w: AtomicU32,
+    pub sr_out_h: AtomicU32,
+    /// SR_STATE_*, пишет помощник.
+    pub sr_state: AtomicU32,
+}
+
+pub const SR_QUALITY_DLAA: u32 = 0;
+pub const SR_QUALITY_QUALITY: u32 = 1;
+pub const SR_QUALITY_BALANCED: u32 = 2;
+pub const SR_QUALITY_PERFORMANCE: u32 = 3;
+pub const SR_QUALITY_ULTRA: u32 = 4;
+pub const SR_STATE_OFF: u32 = 0;
+pub const SR_STATE_RUNNING: u32 = 1;
+pub const SR_STATE_NO_MODEL: u32 = 2;
+pub const SR_STATE_FAILED: u32 = 3;
+
+/// Доля каждой стороны, в которой рисует клиент (SrRenderScale в shm_protocol.h).
+pub fn sr_render_scale(q: u32) -> f32 {
+    match q {
+        SR_QUALITY_DLAA => 1.0,
+        SR_QUALITY_BALANCED => 0.58,
+        SR_QUALITY_PERFORMANCE => 0.5,
+        SR_QUALITY_ULTRA => 1.0 / 3.0,
+        _ => 2.0 / 3.0,
+    }
 }
 
 // Те же закрепления, что static_assert в shm_protocol.h.
-const _: () = assert!(std::mem::size_of::<ShmHeader>() == 1988);
+const _: () = assert!(std::mem::size_of::<ShmHeader>() == 2016);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, enabled) == 44);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, transfer_strength_bits) == 104);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, helper_state) == 192);
@@ -289,6 +321,13 @@ impl ShmHeader {
         s(&self.ratio_smooth_percent, 100);
         s(&self.sdr16_multipass, 0);
         s(&self.pass_average, 0);
+        s(&self.sr_enabled, 0);
+        s(&self.sr_quality, SR_QUALITY_QUALITY);
+        s(&self.sr_order, 0);
+        s(&self.sr_preset, 0);
+        s(&self.sr_out_w, 0);
+        s(&self.sr_out_h, 0);
+        s(&self.sr_state, SR_STATE_OFF);
         for p in &self.pass {
             s(&p.override_mask, 0);
             s(&p.intensity_bits, f2b(1.0));
@@ -441,6 +480,7 @@ impl ShmHeader {
             &self.proxy_export_seq, &self.proxy_pid, &self.proxy_fd, &self.proxy_gen, &self.answer_export_seq,
             &self.answer_pid, &self.answer_fd, &self.answer_gen, &self.layer_proxy_seq, &self.layer_answer_seq,
             &self.hdr_detected, &self.hdr_active, &self.proxy_format, &self.hdr_encode,
+            &self.sr_state, &self.sr_out_w, &self.sr_out_h,
         ]
     }
 }
@@ -532,6 +572,8 @@ mod tests {
             ratio_smooth_percent = "ratioSmoothPercent", sdr16_multipass = "sdr16Multipass",
             mvec_pixel_size = "mvecPixelSize", global_tone_bits = "globalToneBits", perf_mode_bits = "perfModeBits",
             mask_blend_bits = "maskBlendBits", model_mask_bits = "modelMaskBits", pass_average = "passAverage",
+            sr_enabled = "srEnabled", sr_quality = "srQuality", sr_order = "srOrder", sr_preset = "srPreset",
+            sr_out_w = "srOutW", sr_out_h = "srOutH", sr_state = "srState",
         ];
         let Ok(cxx) = which("c++") else {
             eprintln!("нет c++ — сверка с C++ пропущена");

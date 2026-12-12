@@ -3,6 +3,7 @@
 //   core init  :892-936   params        :938-1006  snippet init  :1008-1033
 //   create     :1035-1061 eval params  :1063-1142  teardown      :1199-1213
 #include "ngx_snippet.h"
+#include <vector>
 #include "guard.h"
 #include "logging.h"
 #include "ngx_param.h"
@@ -401,6 +402,9 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
         NgxSetCreateTuning(s, tuning);
         return NgxCreatePass(s, 0, width, height, recordingCmd);
     }
+    s.instance = instance;
+    s.physical = pd;
+    s.device = device;
     s.binDir = ResolveBinDir();
     if (s.binDir.empty()) { Log("[ngx] nvngx_dlssnr.dll not found (set DLSSNR_BIN_DIR)"); s.disabled = true; return false; }
     Log("[ngx] bin dir: %ls", s.binDir.c_str());
@@ -464,9 +468,13 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
     }
     if (s.core) {
         const char* projectId = "7c134ab9-9677-4af5-a2b2-bca943350861";
+        // The full signature: after the device come the loader entry points, the feature search
+        // paths and the SDK version. The model directory has to be among the paths, or the core
+        // never finds nvngx_dlss.dll for DLSS Super Resolution.
         typedef NVSDK_NGX_Result (NVSDK_CONV* FnCoreInitWithProjectID)(
             const char*, int, const char*, const wchar_t*,
-            VkInstance, VkPhysicalDevice, VkDevice);
+            VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr,
+            PFN_vkGetDeviceProcAddr, const NVSDK_NGX_FeatureCommonInfo*, NVSDK_NGX_Version);
         typedef NVSDK_NGX_Result (NVSDK_CONV* FnCoreInitExt)(
             unsigned long long, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice,
             NVSDK_NGX_Version, const NVSDK_NGX_FeatureDiscoveryInfo*);
@@ -481,11 +489,18 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
         if (coreInitProjectID) {
             DWORD seh2 = 0;
             NVSDK_NGX_Result r = Guarded([&] {
+                static const wchar_t* paths[1];
+                paths[0] = s.binDir.c_str();
+                static NVSDK_NGX_FeatureCommonInfo info{};
+                info.PathListInfo.Path = paths;
+                info.PathListInfo.Length = 1;
                 return coreInitProjectID(projectId, 3 /*CUSTOM*/, "Magpie-Experimental-0.5.7",
-                    s.binDir.c_str(), instance, pd, device);
+                    s.binDir.c_str(), instance, pd, device, nullptr, nullptr, &info,
+                    NgxPreferredApi());
             }, NVSDK_NGX_Result_FAIL_SEH, &seh2);
             Log("[core] VULKAN_Init_with_ProjectID -> %#x seh=%#x", (uint32_t)r, seh2);
             coreInited = NVSDK_NGX_SUCCEED(r);
+            s.coreInited = coreInited;
         } else {
             Log("[core] no Init_with_ProjectID export");
         }
@@ -497,6 +512,7 @@ bool NgxLoadAndInit(NgxSnippet& s, VkInstance instance, VkPhysicalDevice pd, VkD
             }, NVSDK_NGX_Result_FAIL_SEH, &seh2);
             Log("[core] VULKAN_Init_Ext -> %#x seh=%#x", (uint32_t)r, seh2);
             coreInited = NVSDK_NGX_SUCCEED(r);
+            s.coreInited = coreInited;
         }
         Log("[core] init %s", coreInited ? "OK" : "FAILED (continuing)");
     } else {
@@ -981,4 +997,235 @@ void NgxTeardown(NgxSnippet& s, VkDevice device) {
     s.initDone = false;
 }
 
+
+// ---------------------------------------------------------------------------
+// DLSS Super Resolution through the driver's NGX core (feature 1, nvngx_dlss.dll from the model
+// directory). Independent of the neural rendering snippet: its own parameter block and handle.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kFeatureSuperSampling = 1;
+SpoofState g_srSpoof;
+// NVSDK_NGX_PerfQuality_Value
+unsigned int SrPerfQuality(uint32_t q) {
+    switch (q) {
+        case kSrQualityDlaa: return 5;         // DLAA
+        case kSrQualityBalanced: return 1;     // Balanced
+        case kSrQualityPerformance: return 0;  // MaxPerf
+        case kSrQualityUltra: return 3;        // UltraPerformance
+        default: return 2;                     // MaxQuality
+    }
+}
+}  // namespace
+
+// The DLSS SR model, loaded straight from the model directory the way the neural rendering
+// snippet is: the driver's NGX core under Wine never reports SuperSampling as available.
+static bool SrLoad(NgxSnippet& s, NgxSr& sr) {
+    if (sr.snippet) return true;
+    const std::wstring dll = s.binDir + L"\\nvngx_dlss.dll";
+    if (!FileExists(dll)) { sr.noModel = true; return false; }
+    sr.noModel = false;
+    DWORD seh = 0;
+    sr.snippet = Guarded([&] {
+        return LoadLibraryExW(dll.c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    }, (HMODULE)nullptr, &seh);
+    if (!sr.snippet) {
+        snprintf(sr.reason, sizeof(sr.reason), "LoadLibrary nvngx_dlss.dll failed (%lu, seh %#x)",
+                 GetLastError(), seh);
+        sr.failed = true;
+        return false;
+    }
+    RegisterPeRange("nvngx_dlss.dll", sr.snippet);
+    auto initExt = reinterpret_cast<FnVkInitExt>(GetProcAddress(sr.snippet, "NVSDK_NGX_VULKAN_Init_Ext"));
+    sr.create = reinterpret_cast<FnVkCreateFeature>(GetProcAddress(sr.snippet, "NVSDK_NGX_VULKAN_CreateFeature"));
+    sr.evaluate = reinterpret_cast<FnVkEvaluateFeature>(GetProcAddress(sr.snippet, "NVSDK_NGX_VULKAN_EvaluateFeature"));
+    sr.release = reinterpret_cast<FnVkReleaseFeature>(GetProcAddress(sr.snippet, "NVSDK_NGX_VULKAN_ReleaseFeature"));
+    if (!initExt || !sr.create || !sr.evaluate || !sr.release) {
+        snprintf(sr.reason, sizeof(sr.reason), "nvngx_dlss.dll lacks the Vulkan exports");
+        sr.failed = true;
+        return false;
+    }
+    InstallCallerSpoof(sr.snippet, g_srSpoof);
+    NVSDK_NGX_Result r = NVSDK_NGX_Result_FAIL_NotInitialized;
+    for (NVSDK_NGX_Version ver : { NgxPreferredApi(), NVSDK_NGX_Version_API_14, NVSDK_NGX_Version_API_13 }) {
+        r = CallInitExtSafely(initExt, NgxAppId(), s.binDir.c_str(), s.instance, s.physical, s.device, ver, &seh);
+        Log("[sr] nvngx_dlss.dll Init_Ext(ver=0x%x) -> %#x seh=%#x", ver, (uint32_t)r, seh);
+        if (NVSDK_NGX_SUCCEED(r)) break;
+    }
+    if (!NVSDK_NGX_SUCCEED(r)) {
+        snprintf(sr.reason, sizeof(sr.reason), "DLSS SR init: NGX %#x", (uint32_t)r);
+        sr.failed = true;
+        return false;
+    }
+    // Parameters from the core's allocator (the snippet has none of its own), filled with the
+    // model's own defaults first.
+    if (s.core) {
+        auto alloc = reinterpret_cast<FnVkAllocateParameters>(GetProcAddress(s.core, "NVSDK_NGX_VULKAN_AllocateParameters"));
+        if (alloc) Guarded([&] { return alloc(&sr.params); }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+    }
+    if (!sr.params) { sr.params = new OwnParam(); }
+    using FnPopulate = NVSDK_NGX_Result (*)(NVSDK_NGX_Parameter*);
+    auto populate = reinterpret_cast<FnPopulate>(GetProcAddress(sr.snippet, "NVSDK_NGX_VULKAN_PopulateParameters_Impl"));
+    if (populate) {
+        r = Guarded([&] { return populate(sr.params); }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+        Log("[sr] PopulateParameters -> %#x seh=%#x", (uint32_t)r, seh);
+    }
+    Log("[sr] nvngx_dlss.dll loaded at %p", (void*)sr.snippet);
+    return true;
+}
+
+void NgxSrRelease(NgxSnippet& s, NgxSr& sr) {
+    (void)s;
+    if (sr.feature && sr.release) {
+        DWORD seh = 0;
+        Guarded([&] { return sr.release(sr.feature); }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+    }
+    sr.feature = nullptr;
+    sr.inW = sr.inH = sr.outW = sr.outH = 0;
+}
+
+bool NgxSrEnsure(NgxSnippet& s, NgxSr& sr, VkCommandBuffer cmd, uint32_t inW, uint32_t inH,
+                 uint32_t outW, uint32_t outH, uint32_t quality, uint32_t preset, bool hdr) {
+    if (sr.failed) return false;
+    if (sr.feature && sr.inW == inW && sr.inH == inH && sr.outW == outW && sr.outH == outH &&
+        sr.quality == quality && sr.preset == preset && sr.hdr == hdr)
+        return true;
+    if (!SrLoad(s, sr)) return false;
+    NgxSrRelease(s, sr);
+    DWORD seh = 0;
+    bool ps = true;
+    ps &= ParamSetUI(sr.params, "Width", inW, &seh);
+    ps &= ParamSetUI(sr.params, "Height", inH, &seh);
+    ps &= ParamSetUI(sr.params, "OutWidth", outW, &seh);
+    ps &= ParamSetUI(sr.params, "OutHeight", outH, &seh);
+    ps &= ParamSetUI(sr.params, "PerfQualityValue", SrPerfQuality(quality), &seh);
+    ps &= ParamSetUI(sr.params, "RTXValue", 0u, &seh);
+    ps &= ParamSetUI(sr.params, "CreationNodeMask", 1u, &seh);
+    ps &= ParamSetUI(sr.params, "VisibilityNodeMask", 1u, &seh);
+    ps &= ParamSetUI(sr.params, "DLSS.Enable.Output.Subrects", 0u, &seh);
+    // The motion field is estimated at the input raster; there is no camera jitter; exposure is
+    // left to the model.
+    unsigned int flags = (1u << 1) /*MVLowRes*/ | (1u << 6) /*AutoExposure*/;
+    if (hdr) flags |= (1u << 0) /*IsHDR*/;
+    ps &= ParamSetUI(sr.params, "DLSS.Feature.Create.Flags", flags, &seh);
+    for (const char* k : { "DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
+                           "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
+                           "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality" })
+        ps &= ParamSetUI(sr.params, k, preset, &seh);
+
+    NVSDK_NGX_Result r = Guarded([&] {
+        return sr.create(cmd, kFeatureSuperSampling, sr.params, &sr.feature);
+    }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+    Log("[sr] CreateFeature(SuperSampling) %ux%u -> %ux%u quality=%u preset=%u hdr=%d -> %#x seh=%#x params=%s",
+        inW, inH, outW, outH, quality, preset, int(hdr), (uint32_t)r, seh, ps ? "ok" : "FAILED");
+    if (!NVSDK_NGX_SUCCEED(r) || !sr.feature) {
+        sr.feature = nullptr;
+        snprintf(sr.reason, sizeof(sr.reason), "DLSS SR refused: NGX %#x", (uint32_t)r);
+        return false;
+    }
+    sr.inW = inW; sr.inH = inH; sr.outW = outW; sr.outH = outH;
+    sr.quality = quality; sr.preset = preset; sr.hdr = hdr;
+    sr.reason[0] = '\0';
+    return true;
+}
+
+// SR floats go through the declared Set(float): the probed slot fits the neural rendering block,
+// and nvngx_dlss.dll reads its floats with the plain Get(float) -- through the slot they read as 0,
+// which silently zeroed the motion-vector scale and the jitter.
+// The real NGX vtable (MSVC lays out overloads of one name in reverse): Set void*, ID3D12Resource*,
+// ID3D11Resource*, int, uint, double, float, ull = slots 0..7; Get in the same order = 8..15.
+constexpr int kSetFloatSlot = 6, kGetFloatSlot = 14;
+static void SrSetF(NVSDK_NGX_Parameter* p, const char* n, float v, DWORD* seh) {
+    Guarded([&] { reinterpret_cast<SetFloatFn>(VTable(p)[kSetFloatSlot])(p, n, v); return true; }, false, seh);
+}
+static float SrGetF(NVSDK_NGX_Parameter* p, const char* n, DWORD* seh) {
+    float v = -999.0f;
+    Guarded([&] { return reinterpret_cast<GetFloatFn>(VTable(p)[kGetFloatSlot])(p, n, &v); },
+            NVSDK_NGX_Result_FAIL_SEH, seh);
+    return v;
+}
+
+bool NgxSrEvaluate(NgxSnippet& s, NgxSr& sr, VkCommandBuffer cmd, const NVSDK_NGX_Resource_VK& color,
+                   const NVSDK_NGX_Resource_VK& out, const NVSDK_NGX_Resource_VK& mv,
+                   const NVSDK_NGX_Resource_VK& depth, float mvScaleX, float mvScaleY, bool reset) {
+    (void)s;
+    if (!sr.feature || !sr.params || !sr.evaluate) return false;
+    sr.resColor = color; sr.resOut = out; sr.resMV = mv; sr.resDepth = depth;
+    DWORD seh = 0;
+    Guarded([&] {
+        sr.params->Set("Color", &sr.resColor);
+        sr.params->Set("Output", &sr.resOut);
+        sr.params->Set("MotionVectors", &sr.resMV);
+        sr.params->Set("Depth", &sr.resDepth);
+        return true;
+    }, false, &seh);
+    // DLSSNR_SR_TEST_JITTER=±1: a Halton(2,3) jitter for synthetic test sequences rendered with the
+    // same offsets (the probe example); the sign picks the convention.
+    float jx = 0.0f, jy = 0.0f;
+    {
+        char jv[8] = {};
+        if (GetEnvironmentVariableA("DLSSNR_SR_TEST_JITTER", jv, sizeof(jv))) {
+            const float sign = jv[0] == '-' ? -1.0f : 1.0f;
+            const auto halton = [](uint32_t i, uint32_t b) { float f = 1, r = 0; while (i) { f /= b; r += f * (i % b); i /= b; } return r; };
+            const uint32_t k = (sr.frame % 32) + 1;
+            jx = sign * (halton(k, 2) - 0.5f);
+            jy = sign * (halton(k, 3) - 0.5f);
+        }
+        ++sr.frame;
+    }
+    SrSetF(sr.params, "Jitter.Offset.X", jx, &seh);
+    SrSetF(sr.params, "Jitter.Offset.Y", jy, &seh);
+    SrSetF(sr.params, "MV.Scale.X", mvScaleX, &seh);
+    SrSetF(sr.params, "MV.Scale.Y", mvScaleY, &seh);
+    SrSetF(sr.params, "Sharpness", 0.0f, &seh);
+    SrSetF(sr.params, "DLSS.Pre.Exposure", 1.0f, &seh);
+    SrSetF(sr.params, "DLSS.Exposure.Scale", 1.0f, &seh);
+    ParamSetUI(sr.params, "Reset", reset ? 1u : 0u, &seh);
+    {
+        static int logged = 0;
+        if (logged++ < 3) {
+            float bx = -1, by = -1;
+            bx = SrGetF(sr.params, "MV.Scale.X", &seh);
+            by = SrGetF(sr.params, "MV.Scale.Y", &seh);
+            void* mvp = nullptr;
+            Guarded([&] { return sr.params->Get("MotionVectors", &mvp); }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+            Log("[sr] readback MV.Scale=%.3f,%.3f (sent %.3f,%.3f) MotionVectors=%p (ours %p) floatSlot=%d",
+                bx, by, mvScaleX, mvScaleY, mvp, (void*)&sr.resMV, g_floatSetSlot);
+        }
+    }
+    ParamSetUI(sr.params, "DLSS.Render.Subrect.Dimensions.Width", sr.inW, &seh);
+    ParamSetUI(sr.params, "DLSS.Render.Subrect.Dimensions.Height", sr.inH, &seh);
+    NVSDK_NGX_Result r = Guarded([&] {
+        return sr.evaluate(cmd, sr.feature, sr.params, nullptr);
+    }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+    if (!NVSDK_NGX_SUCCEED(r)) {
+        static int logged = 0;
+        if (logged++ < 5) Log("[sr] EvaluateFeature -> %#x seh=%#x", (uint32_t)r, seh);
+        snprintf(sr.reason, sizeof(sr.reason), "DLSS SR evaluate: NGX %#x", (uint32_t)r);
+        return false;
+    }
+    return true;
+}
+
+// The instance and device extensions the NGX core wants for its features (DLSS SR included): asked
+// before the helper builds its device, from the core in the model directory.
+void NgxRequiredExtensions(std::vector<std::string>& instanceExts, std::vector<std::string>& deviceExts) {
+    const std::wstring dir = ResolveBinDir();
+    if (dir.empty()) return;
+    HMODULE core = LoadLibraryExW((dir + L"\\nvngx.dll").c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!core) { Log("[sr] nvngx.dll not loadable for RequiredExtensions"); return; }
+    using FnReq = NVSDK_NGX_Result (NVSDK_CONV*)(unsigned int*, const char***, unsigned int*, const char***);
+    auto req = reinterpret_cast<FnReq>(GetProcAddress(core, "NVSDK_NGX_VULKAN_RequiredExtensions"));
+    if (!req) { Log("[sr] no NVSDK_NGX_VULKAN_RequiredExtensions"); return; }
+    unsigned int ni = 0, nd = 0;
+    const char** ie = nullptr;
+    const char** de = nullptr;
+    DWORD seh = 0;
+    NVSDK_NGX_Result r = Guarded([&] { return req(&ni, &ie, &nd, &de); }, NVSDK_NGX_Result_FAIL_SEH, &seh);
+    Log("[sr] RequiredExtensions -> %#x seh=%#x instance=%u device=%u", (uint32_t)r, seh, ni, nd);
+    if (!NVSDK_NGX_SUCCEED(r)) return;
+    for (unsigned int i = 0; i < ni && ie; ++i) if (ie[i]) { instanceExts.emplace_back(ie[i]); Log("[sr]   instance %s", ie[i]); }
+    for (unsigned int i = 0; i < nd && de; ++i) if (de[i]) { deviceExts.emplace_back(de[i]); Log("[sr]   device %s", de[i]); }
+}
 }  // namespace dlssnr

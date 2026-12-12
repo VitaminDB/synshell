@@ -37,7 +37,7 @@ static constexpr uint32_t kShmMagic = 0x32524E47;
 // 64 KiB because VK_EXT_external_memory_host demands the imported pointer meet
 // minImportedHostPointerAlignment and NVIDIA answers 64 KiB, and the dma-buf exchange and HDR
 // and round-trip attribution. A stale mapping of either lineage must be re-created, not half-read.
-static constexpr uint32_t kShmVersion = 22;
+static constexpr uint32_t kShmVersion = 23;
 
 
 static constexpr uint32_t kMaxW = 7680, kMaxH = 4320;
@@ -545,6 +545,20 @@ struct ShmHeader {
     // passes) instead of letting the last pass set the whole picture's strength.
     std::atomic<uint32_t> passAverage;
 
+    // --- DLSS Super Resolution (syn-wine-dlss5) -----------------------------------------------------
+    // The client (layer, video player) renders the frame smaller and asks for it back at srOutW x
+    // srOutH; the helper upscales with the DLSS SR model (nvngx_dlss.dll, through the driver's NGX
+    // core) using the estimated motion field, and answers at that size (answeredW/H). srOrder picks
+    // where the neural rendering passes run: 0 -- before SR, on the small frame (cheaper); 1 -- after
+    // SR, on the big one (the passes then get no motion field).
+    std::atomic<uint32_t> srEnabled;
+    std::atomic<uint32_t> srQuality;   // kSrQuality*: how much smaller the client renders
+    std::atomic<uint32_t> srOrder;
+    std::atomic<uint32_t> srPreset;    // DLSS render preset, 0 = the model's default
+    std::atomic<uint32_t> srOutW;      // set by the client with each request; 0 -- no upscale
+    std::atomic<uint32_t> srOutH;
+    std::atomic<uint32_t> srState;     // kSrState*, written by the helper
+
 };
 
 static_assert(sizeof(ShmHeader) <= kHeaderBytes, "ShmHeader outgrew its region");
@@ -560,13 +574,37 @@ static_assert(sizeof(ShmHeader) <= kHeaderBytes, "ShmHeader outgrew its region")
 // The version check already existed to prevent exactly that; what was missing was anything to make
 // someone remember to use it. If these fire, the layout changed: bump kShmVersion in the same commit,
 // then update these numbers.
-static_assert(sizeof(ShmHeader) == 1988, "the header layout changed -- bump kShmVersion");
+static_assert(sizeof(ShmHeader) == 2016, "the header layout changed -- bump kShmVersion");
 
 static_assert(offsetof(ShmHeader, enabled) == 44, "layout changed -- bump kShmVersion");
 static_assert(offsetof(ShmHeader, transferStrengthBits) == 104, "layout changed -- bump kShmVersion");
 static_assert(offsetof(ShmHeader, helperState) == 192, "layout changed -- bump kShmVersion");
 static_assert(offsetof(ShmHeader, pass) == 796, "layout changed -- bump kShmVersion");
 static_assert(offsetof(ShmHeader, mvecEnabled) == 1876, "layout changed -- bump kShmVersion");
+
+// DLSS SR modes and the share of each axis the client renders at.
+enum SrQuality : uint32_t {
+    kSrQualityDlaa = 0,          // 1.0   -- anti-aliasing only
+    kSrQualityQuality = 1,       // 0.667
+    kSrQualityBalanced = 2,      // 0.58
+    kSrQualityPerformance = 3,   // 0.5
+    kSrQualityUltra = 4,         // 0.333
+};
+inline float SrRenderScale(uint32_t q) {
+    switch (q) {
+        case kSrQualityDlaa: return 1.0f;
+        case kSrQualityBalanced: return 0.58f;
+        case kSrQualityPerformance: return 0.5f;
+        case kSrQualityUltra: return 1.0f / 3.0f;
+        default: return 2.0f / 3.0f;
+    }
+}
+enum SrState : uint32_t {
+    kSrStateOff = 0,
+    kSrStateRunning = 1,
+    kSrStateNoModel = 2,   // nvngx_dlss.dll is not in the binaries directory
+    kSrStateFailed = 3,    // the NGX core refused the feature; the reason is in helperReason
+};
 
 inline uint32_t FloatToBits(float f) {
     uint32_t u = 0;
@@ -627,6 +665,7 @@ inline void ShmResetSettings(ShmHeader* h) {
         uint32_t answerExportSeq, answerPid, answerFd, answerGen;
         uint32_t layerProxySeq, layerAnswerSeq;
         uint32_t hdrDetected, hdrActive, proxyFormat, hdrEncode;
+        uint32_t srState, srOutW, srOutH;
     } v;
 #define DLSSNR_SAVE(f) v.f = h->f.load()
     DLSSNR_SAVE(seq_req); DLSSNR_SAVE(seq_resp); DLSSNR_SAVE(width); DLSSNR_SAVE(height);
@@ -645,6 +684,7 @@ inline void ShmResetSettings(ShmHeader* h) {
     DLSSNR_SAVE(answerExportSeq); DLSSNR_SAVE(answerPid); DLSSNR_SAVE(answerFd);
     DLSSNR_SAVE(answerGen); DLSSNR_SAVE(layerProxySeq); DLSSNR_SAVE(layerAnswerSeq);
     DLSSNR_SAVE(hdrDetected); DLSSNR_SAVE(hdrActive); DLSSNR_SAVE(proxyFormat); DLSSNR_SAVE(hdrEncode);
+    DLSSNR_SAVE(srState); DLSSNR_SAVE(srOutW); DLSSNR_SAVE(srOutH);
 #undef DLSSNR_SAVE
     char helperReason[kReasonBytes], layerReason[kReasonBytes], gameName[kNameBytes];
     std::memcpy(helperReason, h->helperReason, sizeof(helperReason));
@@ -669,6 +709,7 @@ inline void ShmResetSettings(ShmHeader* h) {
     DLSSNR_LOAD(answerExportSeq); DLSSNR_LOAD(answerPid); DLSSNR_LOAD(answerFd);
     DLSSNR_LOAD(answerGen); DLSSNR_LOAD(layerProxySeq); DLSSNR_LOAD(layerAnswerSeq);
     DLSSNR_LOAD(hdrDetected); DLSSNR_LOAD(hdrActive); DLSSNR_LOAD(proxyFormat); DLSSNR_LOAD(hdrEncode);
+    DLSSNR_LOAD(srState); DLSSNR_LOAD(srOutW); DLSSNR_LOAD(srOutH);
 #undef DLSSNR_LOAD
     std::memcpy(h->helperReason, helperReason, sizeof(helperReason));
     std::memcpy(h->layerReason, layerReason, sizeof(layerReason));
@@ -733,6 +774,13 @@ inline void ShmInitDefaults(ShmHeader* h) {
     h->ratioSmoothPercent.store(100);
     h->sdr16Multipass.store(0);
     h->passAverage.store(0);
+    h->srEnabled.store(0);
+    h->srQuality.store(kSrQualityQuality);
+    h->srOrder.store(0);
+    h->srPreset.store(0);
+    h->srOutW.store(0);
+    h->srOutH.store(0);
+    h->srState.store(kSrStateOff);
 
 
     for (uint32_t i = 0; i < kMaxPasses; ++i) {
