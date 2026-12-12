@@ -149,6 +149,7 @@ pub mod icons {
     pub const UNDO: &str = "\u{e166}";
     pub const INFO: &str = "\u{e88e}";
     pub const TERMINAL: &str = "\u{eb8e}";
+    pub const GPU: &str = "\u{e30d}"; // developer_board
     pub const OPEN: &str = "\u{e89e}";
     pub const OPEN_WITH: &str = "\u{e89f}";
     pub const CHECK: &str = "\u{e5ca}";

@@ -82,6 +82,16 @@ pub fn runner(e: &Entry) -> Option<Vec<String>> {
     let n = std::fs::File::open(&e.path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     let head = &head[..n];
     let lname = e.name.to_lowercase();
+    // программы Windows — через Wine (syn-wine)
+    let ext = lname.rsplit_once('.').map(|(_, x)| x).unwrap_or("");
+    if matches!(ext, "exe" | "com" | "scr") && head.starts_with(b"MZ") {
+        return Some(vec!["wine".into(), path]);
+    }
+    match ext {
+        "msi" => return Some(vec!["wine".into(), "msiexec".into(), "/i".into(), path]),
+        "bat" | "cmd" => return Some(vec!["wine".into(), "cmd".into(), "/c".into(), path]),
+        _ => {}
+    }
     let elf = head.starts_with(b"\x7fELF") && !lname.contains(".so") && !lname.ends_with(".o") && !lname.ends_with(".ko");
     let shebang = head.starts_with(b"#!");
     let script_ext = ["sh", "bash", "zsh", "fish", "py", "pl", "rb", "lua", "js", "php", "tcl"]
@@ -145,6 +155,45 @@ fn elf_interp(path: &Path) -> Option<String> {
         return (!s.is_empty()).then_some(s);
     }
     None
+}
+
+/// Запустить программу или сценарий без терминала, в его папке; `gpu` — на этой видеокарте
+/// (переменные PRIME offload / Mesa), для программ, которые сами карту не выбирают.
+pub fn run_detached(e: &Entry, gpu: Option<&syn_system::gpu::RenderGpu>) {
+    use std::os::unix::process::CommandExt;
+    let Some(argv) = runner(e) else { return };
+    let mut c = std::process::Command::new(&argv[0]);
+    c.args(&argv[1..]);
+    if let Some(d) = e.path.parent() {
+        c.current_dir(d);
+    }
+    if let Some(g) = gpu {
+        c.envs(g.launch_env());
+    }
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    match c.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            if let Some(g) = gpu {
+                state::toast(t!("«{name}» запущен на {gpu}", name = e.name, gpu = g.name));
+            }
+        }
+        Err(err) => state::toast_error(t!("Не удалось запустить «{name}»: {e}", name = e.name, e = err)),
+    }
+}
+
+/// Видеокарты для «Запустить на видеокарте» (кэш: опрос sysfs и lspci на каждое меню не нужен).
+pub fn render_gpus() -> Vec<syn_system::gpu::RenderGpu> {
+    static CACHE: std::sync::OnceLock<Vec<syn_system::gpu::RenderGpu>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| syn_system::gpu::render_gpus(&syn_system::Sys::host())).clone()
 }
 
 /// Выполнить программу или сценарий в терминале; окно не закрывается,
@@ -774,6 +823,19 @@ pub fn context_menu(p: Pane, on_item: bool) -> Vec<MenuItem> {
     }
     v.push(item("open", &t!("Открыть"), icons::OPEN).shortcut("Enter"));
     if loc.dir().is_some() && sel.iter().all(|e| runner(e).is_some()) {
+        v.push(item("run", &t!("Запустить"), icons::PLAY));
+        let gpus = render_gpus();
+        if gpus.len() > 1 {
+            let sub: Vec<MenuItem> = gpus
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let kind = if g.primary { t!("основная") } else { t!("дополнительная") };
+                    item(&format!("run-gpu:{i}"), &format!("{} ({kind})", g.name), icons::GPU)
+                })
+                .collect();
+            v.push(MenuItem::new("menu:run-gpu", t!("Запустить на видеокарте")).icon(icons::GPU).children(sub));
+        }
         v.push(item("run-terminal", &t!("Выполнить в терминале"), icons::TERMINAL));
     }
     let archives = !all_dirs && sel.iter().all(|e| !e.is_dir && !e.broken && ops::is_archive(&e.mime, &e.name));
@@ -940,6 +1002,11 @@ pub fn run(p: Pane, id: &str) {
                 open_terminal(&e.path);
             }
         }
+        "run" => {
+            for e in &sel {
+                run_detached(e, None);
+            }
+        }
         "run-terminal" => {
             for e in &sel {
                 run_in_terminal(e);
@@ -1075,6 +1142,12 @@ pub fn run(p: Pane, id: &str) {
                 if let Some(t) = templates().get(i) {
                     let content = std::fs::read(t).unwrap_or_default();
                     new_file(p, &ops::name_of(t), &content);
+                }
+            } else if let Some(i) = id.strip_prefix("run-gpu:").and_then(|i| i.parse::<usize>().ok()) {
+                if let Some(g) = render_gpus().get(i) {
+                    for e in &sel {
+                        run_detached(e, Some(g));
+                    }
                 }
             } else if let Some(i) = id.strip_prefix("with:").and_then(|i| i.parse::<usize>().ok()) {
                 if let Some(f) = sel.first() {

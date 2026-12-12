@@ -173,6 +173,87 @@ pub fn devices(sys: &Sys) -> Vec<GpuDevice> {
     out
 }
 
+/// Видеокарта, на которой можно запустить программу («Запустить на видеокарте» в Проводнике и др.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderGpu {
+    pub name: String,
+    /// Драйвер ядра: `nvidia`, `amdgpu`, `i915`, `xe`, `nouveau`, …
+    pub driver: String,
+    pub vendor: u16,
+    pub device: u16,
+    /// PCI-адрес: `0000:02:00.0`.
+    pub slot: String,
+    /// Основная (через неё загружалась система, `boot_vga`) — обычно встроенная.
+    pub primary: bool,
+}
+
+/// Видеокарты для запуска программ: PCI-карты с узлом DRM. Спящую дискретную не будит.
+pub fn render_gpus(sys: &Sys) -> Vec<RenderGpu> {
+    let mut out: Vec<RenderGpu> = Vec::new();
+    for card in sys.list("/sys/class/drm").into_iter().filter(|c| c.starts_with("card") && !c.contains('-')) {
+        let d = format!("/sys/class/drm/{card}/device");
+        let hex = |f: &str| sys.read(format!("{d}/{f}")).and_then(|v| u16::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok());
+        let (Some(vendor), Some(device)) = (hex("vendor"), hex("device")) else { continue };
+        let Some(slot) = sys.read(format!("{d}/uevent")).and_then(|u| u.lines().find_map(|l| l.strip_prefix("PCI_SLOT_NAME=").map(String::from))) else { continue };
+        if out.iter().any(|g| g.slot == slot) {
+            continue;
+        }
+        let driver = std::fs::read_link(sys.path(format!("{d}/driver"))).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+        let fallback = match vendor {
+            0x10de => "NVIDIA",
+            0x1002 => "AMD Radeon",
+            0x8086 => "Intel Graphics",
+            _ => "GPU",
+        };
+        out.push(RenderGpu {
+            name: pci_name(&slot).unwrap_or_else(|| fallback.into()),
+            driver,
+            vendor,
+            device,
+            primary: sys.read(format!("{d}/boot_vga")).as_deref().map(str::trim) == Some("1"),
+            slot,
+        });
+    }
+    // основная — первой
+    out.sort_by_key(|g| !g.primary);
+    out
+}
+
+impl RenderGpu {
+    /// Проприетарный драйвер NVIDIA (PRIME render offload), а не Mesa.
+    pub fn is_nvidia_proprietary(&self) -> bool {
+        self.driver == "nvidia"
+    }
+
+    /// Переменные окружения, с которыми OpenGL, EGL и Vulkan программы (и Wine с DXVK/vkd3d) берут
+    /// именно эту карту. NVIDIA — PRIME render offload; Mesa — `DRI_PRIME` по PCI-адресу и
+    /// `MESA_VK_DEVICE_SELECT`, слой NVIDIA Optimus при этом прячет карту NVIDIA от Vulkan.
+    pub fn launch_env(&self) -> Vec<(String, String)> {
+        let id = format!("{:04x}:{:04x}", self.vendor, self.device);
+        let mut v: Vec<(&str, String)> = vec![("MESA_VK_DEVICE_SELECT", format!("{id}!"))];
+        if self.is_nvidia_proprietary() {
+            v.extend([
+                ("__NV_PRIME_RENDER_OFFLOAD", "1".into()),
+                ("__NV_PRIME_RENDER_OFFLOAD_PROVIDER", "NVIDIA-G0".into()),
+                ("__GLX_VENDOR_LIBRARY_NAME", "nvidia".into()),
+                ("__VK_LAYER_NV_optimus", "NVIDIA_only".into()),
+            ]);
+            let egl = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json";
+            if std::path::Path::new(egl).exists() {
+                v.push(("__EGL_VENDOR_LIBRARY_FILENAMES", egl.into()));
+            }
+        } else {
+            // pci-0000_00_02_0
+            v.extend([
+                ("DRI_PRIME", format!("pci-{}", self.slot.replace([':', '.'], "_"))),
+                ("__GLX_VENDOR_LIBRARY_NAME", "mesa".into()),
+                ("__VK_LAYER_NV_optimus", "non_NVIDIA_only".into()),
+            ]);
+        }
+        v.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+}
+
 /// Название PCI-устройства по `lspci -mm` (кэш на время жизни процесса).
 fn pci_name(slot: &str) -> Option<String> {
     use std::collections::HashMap;
@@ -337,5 +418,31 @@ mod tests {
         assert_eq!(g.name.as_deref(), Some("Adreno 505"));
         assert_eq!(g.busy_percent, Some(37.0));
         assert_eq!((g.cur_mhz, g.max_mhz), (Some(400), Some(450)));
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    #[test]
+    fn env_by_vendor() {
+        let nv = RenderGpu { name: "RTX".into(), driver: "nvidia".into(), vendor: 0x10de, device: 0x2c58, slot: "0000:02:00.0".into(), primary: false };
+        let e = nv.launch_env();
+        assert!(e.contains(&("__NV_PRIME_RENDER_OFFLOAD".into(), "1".into())));
+        assert!(e.contains(&("MESA_VK_DEVICE_SELECT".into(), "10de:2c58!".into())));
+        let ig = RenderGpu { name: "Intel".into(), driver: "i915".into(), vendor: 0x8086, device: 0x7d67, slot: "0000:00:02.0".into(), primary: true };
+        let e = ig.launch_env();
+        assert!(e.contains(&("DRI_PRIME".into(), "pci-0000_00_02_0".into())));
+        assert!(e.contains(&("__VK_LAYER_NV_optimus".into(), "non_NVIDIA_only".into())));
+        assert!(!e.iter().any(|(k, _)| k == "__NV_PRIME_RENDER_OFFLOAD"));
+    }
+
+    #[test]
+    #[ignore]
+    fn live() {
+        for g in render_gpus(&Sys::host()) {
+            println!("{g:?}");
+        }
     }
 }
