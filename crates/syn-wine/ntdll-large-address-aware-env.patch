@@ -1,0 +1,37 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4075,6 +4075,16 @@
+     return data;
+ }
+ 
++/* the application allows a large address space -- or WINE_LARGE_ADDRESS_AWARE=1 asks for it (as in
++ * Proton): 32-bit installers and games that are not marked large-address-aware run out of the 2 GB
++ * address space under WoW64 (FreeArc/unarc in game repacks needs ~1.4 GB in one piece) */
++static BOOL large_address_aware(void)
++{
++    const char *env = getenv( "WINE_LARGE_ADDRESS_AWARE" );
++    if (env && env[0] == '1') return TRUE;
++    return (main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) != 0;
++}
++
+ /* enable use of a large address space when allowed by the application */
+ static void set_large_address_space(void)
+ {
+@@ -4097,7 +4107,7 @@
+             if (use_aslr()) free_reserved_memory( 0, (char *)0x7ffe0000 );
+ #endif
+         }
+-        else if (main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE)
++        else if (large_address_aware())
+         {
+             user_space_wow_limit = limit_4g - 1;
+             /* reserve space for top-down allocations; some apps break if the entire high 2G is available */
+@@ -4107,7 +4117,7 @@
+     }
+     else
+     {
+-        if (!(main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE)) return;
++        if (!large_address_aware()) return;
+         free_reserved_memory( (char *)0x80000000, address_space_limit );
+     }
+     user_space_limit = working_set_limit = address_space_limit;
