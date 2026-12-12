@@ -1353,6 +1353,7 @@ struct NeuralState {
     // and depth at the input size -- the chain's are at the output size.
     GpuImage srIn{}, srMv{}, srDepth{};
     bool colorInReady = false;
+    bool srReported = false;
 };
 
 // How long to wait after a change before rebuilding, and between one rebuild and the next, is now
@@ -2943,7 +2944,10 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     const bool srWant = shm.hdr->srEnabled.load() != 0 && srOw >= w && srOh >= h &&
                         srOw <= kMaxW && srOh <= kMaxH &&
                         (srOw > w || srOh > h || shm.hdr->srQuality.load() == kSrQualityDlaa);
-    if (!srWant && shm.hdr->srState.load() != kSrStateOff) shm.hdr->srState.store(kSrStateOff);
+    // Only this process's own upscale is reported here: a game's layer upscales on its own side and
+    // writes the state itself.
+    if (!srWant && ns.srReported) { shm.hdr->srState.store(kSrStateOff); ns.srReported = false; }
+    if (srWant) ns.srReported = true;
     // The size of the answer this frame promises.
     const uint32_t aw = srWant ? srOw : w, ah = srWant ? srOh : h;
     // SR before the passes: the chain (passes, flow) runs at the output size.

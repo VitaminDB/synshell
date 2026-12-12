@@ -6,7 +6,7 @@ use syngui::prelude::*;
 use super::controls::{self as c, Latch::*};
 use super::{boxed, icon_button, W};
 use crate::icons;
-use crate::state::{dll_version, header, open_path, Dialog, St, SR_DLL};
+use crate::state::{dll_version, header, open_path, sr_linux_model, Dialog, St, SR_DLL};
 use syn_dlss::fld;
 use syn_dlss::shm::{SR_STATE_FAILED, SR_STATE_NO_MODEL, SR_STATE_RUNNING};
 
@@ -46,7 +46,7 @@ pub fn group(st: St) -> W {
     });
     let mut rows = vec![c::row(
         t!("Увеличение"),
-        t!("Кадр увеличивается моделью DLSS SR. В видеоплеере ролик показывается в размере режима; модели нужен {f}", f = SR_DLL),
+        t!("Модель DLSS SR увеличивает кадр. В видеоплеере ролик показывается в размере режима; в играх — когда игра выбрала разрешение меньше окна (полноэкранный режим Wine), со следующего её запуска"),
         toggle,
     )];
     if on {
@@ -114,16 +114,22 @@ fn state_row(st: St) -> W {
 pub fn model_row(st: St) -> W {
     let _ = st.rev.get();
     let model = st.sr_model();
-    let state = if model.is_file() {
-        t!("{f} {v} на месте", f = SR_DLL, v = dll_version(&model).unwrap_or_default())
+    let video = if model.is_file() {
+        t!("Видео: {f} {v}", f = SR_DLL, v = dll_version(&model).unwrap_or_default())
     } else {
-        t!("Нет {f} — Super Resolution выключена", f = SR_DLL)
+        t!("Видео: нет {f}", f = SR_DLL)
     };
+    let games = match sr_linux_model(&st.binaries_dir()) {
+        Some(p) => t!("Игры: {f}", f = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+        None => t!("Игры: нет libnvidia-ngx-dlss.so (есть в DLSS SDK для Linux)"),
+    };
+    let state = format!("{video}\n{games}");
+    let have = model.is_file() || sr_linux_model(&st.binaries_dir()).is_some();
     let dir = st.binaries_dir();
     let buttons = Row::new()
         .gap(8.0)
         .child(
-            Button::new(if model.is_file() { t!("Сменить…") } else { t!("Подключить…") })
+            Button::new(if have { t!("Сменить…") } else { t!("Подключить…") })
                 .icon(icons::IMPORT)
                 .class("btn")
                 .on_click(move || st.dialog.set(Dialog::Import(true))),

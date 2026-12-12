@@ -317,7 +317,7 @@ fn dialogs(st: St) -> W {
                     vec![boxed(
                         TextField::new()
                             .text(p)
-                            .placeholder(if sr { t!("Файл nvngx_dlss.dll или каталог с ним") } else { t!("Каталог или файл nvngx_dlssnr.dll") })
+                            .placeholder(if sr { t!("Каталог DLSS SDK или файл модели") } else { t!("Каталог или файл nvngx_dlssnr.dll") })
                             .autofocus(true)
                             .on_change(move |t| typed.set(t.to_string()))
                             .on_submit(move |t| if sr { st.import_sr(t) } else { st.import(t) })
@@ -342,7 +342,7 @@ fn dialogs(st: St) -> W {
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .child(Text::new(if sr { t!("Модель Super Resolution") } else { t!("Импорт DLL NVIDIA NGX") }).class("card-title"))
                     .child(Text::new(if sr {
-                        t!("nvngx_dlss.dll — модель DLSS Super Resolution; есть у многих игр с DLSS и в Streamline SDK. «Найти на диске» подставит самую новую версию. Файл попадает в {p}.", p = crate::paths::default_binaries().display())
+                        t!("Модель DLSS Super Resolution: nvngx_dlss.dll — для видео (есть у многих игр с DLSS), libnvidia-ngx-dlss.so — для игр (есть в DLSS SDK от NVIDIA на GitHub). Укажите каталог SDK — возьмутся обе. «Найти на диске» подставит самую новую. Файлы попадают в {p}.", p = crate::paths::default_binaries().display())
                     } else {
                         t!("Нужен каталог с nvngx_dlssnr.dll; вместе с ней копируются nvngx.dll, nvapi64.dll, sl.*.dll и лицензии, если есть. Файлы попадают в {p}.", p = crate::paths::default_binaries().display())
                     }).max_lines(5).class("hint"))

@@ -28,6 +28,7 @@
 #include "../../common/shm_protocol.h"
 #include "composition.h"
 #include "hotkey.h"
+#include "sr_vk.h"
 #include "vk_table.h"
 
 #include <dlfcn.h>
@@ -449,6 +450,10 @@ static bool ShmProcessFrame(ShmMap& s, uint32_t w, uint32_t h, size_t bytes, con
     const double tCopy = NowMs();
     s.hdr->width.store(w);
     s.hdr->height.store(h);
+    // The helper's Super Resolution is the video player's; a game's frame is upscaled here, in the
+    // layer, so the answer is always asked for at the frame's own size.
+    s.hdr->srOutW.store(0);
+    s.hdr->srOutH.store(0);
     s.hdr->format.store(1u);  // RGBA byte order either way; the float path keeps the same swizzle
     // Say what the bytes ARE before announcing them: the helper sizes its read by this, never by
     // what it hopes the layer has switched to. The release fence below covers it like the pixels.
@@ -535,6 +540,7 @@ static bool ShmProcessFrame(ShmMap& s, uint32_t w, uint32_t h, size_t bytes, con
 // ---------------------------------------------------------------------------
 struct InstanceChain {
     PFN_vkGetInstanceProcAddr next_gipa = nullptr;
+    VkInstance handle = VK_NULL_HANDLE;
     bool surfaceMaintenance1 = false;
 
     // The instance-level entry points the composition needs, resolved once. Kept here rather than on
@@ -597,6 +603,24 @@ struct SwapchainState {
     // The pass. Owns every surface it needs, including the transport pair -- the shared-memory
     // regions themselves when the driver will import them, host-visible staging when it will not.
     std::unique_ptr<dlssnr::Composition> comp;
+
+    // DLSS Super Resolution (sr_vk.h). The application asked for a swapchain smaller than its window;
+    // the real one is the window's size, `images` above are the layer's own images at the size the
+    // application asked for, and every present brings them up into `realImages`.
+    bool sr = false;
+    std::vector<VkImage> realImages;
+    std::vector<VkDeviceMemory> fakeMemory;
+    std::vector<VkImageView> fakeViews;   // UNORM-typed, for the model
+    uint32_t realW = 0, realH = 0;
+    std::unique_ptr<dlssnr::SrSwapchain> srs;
+    VkCommandPool srPool = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> srCb;
+    std::vector<VkFence> srFence;
+    std::vector<VkSemaphore> srSem;
+    std::vector<bool> srFenceUsed;
+    uint64_t srFrames = 0;
+    bool srLogged = false;
+    bool srLastModel = false;  // the previous present went through the model (else: stretched)
 };
 
 struct DeviceChain {
@@ -669,12 +693,16 @@ struct DeviceChain {
     // image behind the descriptor changed and the reference is taken again.
     uint32_t proxySeqSeen = 0;
     uint32_t answerSeqSeen = 0;
+    // DLSS SR: the device got the extensions the model needs, and the NGX instance on it.
+    bool srExts = false;
+    dlssnr::SrDevice sr;
 };
 
 static std::unordered_map<VkInstance, InstanceChain> g_instances;
 static std::unordered_map<VkPhysicalDevice, InstanceChain*> g_phys;
 static std::unordered_map<VkDevice, DeviceChain*> g_devices;
 static std::mutex g_stateMutex;
+static void SrFreeImages(DeviceChain* dc, SwapchainState& sc);
 
 // The one swapchain allowed to drive the neural round trip, chosen as the largest in the process.
 //
@@ -905,6 +933,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateInstance(
 
     InstanceChain chain{};
     chain.next_gipa = next_gipa;
+    chain.handle = *pInstance;
     for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; ++i) {
         if (!std::strcmp(pCreateInfo->ppEnabledExtensionNames[i],
                          VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
@@ -1094,6 +1123,55 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
             effective = &modified;
         }
     }
+    // DLSS SR needs a few NVIDIA extensions and buffer device addresses. Only when the Linux model is
+    // in the model directory: without it nothing here would use them.
+    bool srExts = false;
+    VkPhysicalDeviceBufferDeviceAddressFeatures srBda{};
+    if (LayerEnabled() && ic && ic->vkEnumerateDeviceExtensionProperties && dlssnr::SrDevice::ModelPresent()) {
+        uint32_t n = 0;
+        ic->vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> avail(n);
+        ic->vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &n, avail.data());
+        const auto has = [&](const char* e) {
+            for (auto& a : avail) if (!std::strcmp(a.extensionName, e)) return true;
+            return false;
+        };
+        srExts = true;
+        for (const char* e : dlssnr::SrDevice::WantedDeviceExtensions()) srExts = srExts && has(e);
+        if (srExts) {
+            if (enabledExts.empty())
+                for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; ++i)
+                    enabledExts.push_back(pCreateInfo->ppEnabledExtensionNames[i]);
+            for (const char* e : dlssnr::SrDevice::WantedDeviceExtensions()) {
+                bool on = false;
+                for (const char* x : enabledExts) if (!std::strcmp(x, e)) on = true;
+                if (!on) enabledExts.push_back(e);
+            }
+            modified.enabledExtensionCount = uint32_t(enabledExts.size());
+            modified.ppEnabledExtensionNames = enabledExts.data();
+            effective = &modified;
+            // The feature, where the application already names one of its structures; otherwise
+            // a structure of our own.
+            bool bdaSet = false;
+            for (auto* n2 = (VkBaseOutStructure*)const_cast<void*>(modified.pNext); n2; n2 = n2->pNext) {
+                if (n2->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+                    ((VkPhysicalDeviceVulkan12Features*)n2)->bufferDeviceAddress = VK_TRUE;
+                    bdaSet = true;
+                } else if (n2->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES) {
+                    ((VkPhysicalDeviceBufferDeviceAddressFeatures*)n2)->bufferDeviceAddress = VK_TRUE;
+                    bdaSet = true;
+                }
+            }
+            if (!bdaSet) {
+                srBda.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+                srBda.bufferDeviceAddress = VK_TRUE;
+                srBda.pNext = const_cast<void*>(modified.pNext);
+                modified.pNext = &srBda;
+            }
+        } else {
+            Log("[sr] the device lacks an extension DLSS SR needs; Super Resolution stays off");
+        }
+    }
     // The extension does nothing unless its feature is asked for.
     VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT swapMaint{};
     if (addedSwapMaint) {
@@ -1113,6 +1191,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
             (int) res);
         link->u.pLayerInfo = nextLayerInfo;
         addedSwapMaint = false;
+        srExts = false;
         res = create(physicalDevice, pCreateInfo, pAllocator, pDevice);
     }
     if (res != VK_SUCCESS) return res;
@@ -1129,6 +1208,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     dc->table.next_dpa = next_dpa;
     dc->table.Load(*pDevice);
     dc->releaseImages = addedSwapMaint && dc->vkReleaseSwapchainImagesEXT != nullptr;
+    dc->srExts = srExts;
     if (!dc->vkQueuePresentKHR || !dc->vkCreateSwapchainKHR || !ic) dc->inert = true;
 
     // Neural Rendering is an NGX feature and the helper only ever creates its own device on an
@@ -1381,8 +1461,10 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device,
             if (sc.fenceLeg2) dc->vkDestroyFence(device, sc.fenceLeg2, nullptr);
             if (sc.repaintFence) dc->vkDestroyFence(device, sc.repaintFence, nullptr);
             if (sc.pool) dc->vkDestroyCommandPool(device, sc.pool, nullptr);
+            if (sc.sr) SrFreeImages(dc, sc);
         }
         dc->swapchains.clear();
+        dc->sr.Shutdown(device);
     }
     if (dc->vkDestroyDevice) dc->vkDestroyDevice(device, pAllocator);
     delete dc;
@@ -1459,6 +1541,216 @@ struct LifecycleGuard {
     ~LifecycleGuard() { if (dc) dc->lifecycleWaiting.store(false); }
 };
 
+// ---------------------------------------------------------------------------
+// DLSS Super Resolution: the swapchain the application sees is smaller than the real one.
+// ---------------------------------------------------------------------------
+
+static bool SetLoaderData(DeviceChain* dc, void* object);
+
+// DLSSNR_SR=1/0 overrides the setting (tests); otherwise the header's srEnabled.
+static bool SrWanted(DeviceChain* dc) {
+    const char* e = getenv("DLSSNR_SR");
+    if (e && *e) return e[0] != '0';
+    return dc->shm.hdr && dc->shm.hdr->srEnabled.load() != 0;
+}
+
+static void SrFreeImages(DeviceChain* dc, SwapchainState& sc) {
+    VkDevice d = dc->self;
+    for (VkImageView v : sc.fakeViews) if (v) dc->table.vkDestroyImageView(d, v, nullptr);
+    if (sc.sr) for (VkImage i : sc.images) if (i) dc->table.vkDestroyImage(d, i, nullptr);
+    for (VkDeviceMemory m : sc.fakeMemory) if (m) dc->table.vkFreeMemory(d, m, nullptr);
+    sc.fakeViews.clear();
+    sc.fakeMemory.clear();
+    sc.srs.reset();
+    for (VkFence f : sc.srFence) if (f) dc->table.vkDestroyFence(d, f, nullptr);
+    for (VkSemaphore s2 : sc.srSem) if (s2) dc->table.vkDestroySemaphore(d, s2, nullptr);
+    sc.srFence.clear();
+    sc.srSem.clear();
+    sc.srCb.clear();
+    sc.srFenceUsed.clear();
+    if (sc.srPool) dc->table.vkDestroyCommandPool(d, sc.srPool, nullptr);
+    sc.srPool = VK_NULL_HANDLE;
+}
+
+// The application's images: its format, usage and size, plus what the upscale reads them with.
+static bool SrMakeImages(DeviceChain* dc, SwapchainState& sc, const VkSwapchainCreateInfoKHR* ci, uint32_t count) {
+    VkDevice d = dc->self;
+    const VkFormat unorm = dlssnr::SrUnormOf(ci->imageFormat);
+    // Format list: the application's, if it gave one, with the UNORM twin added.
+    std::vector<VkFormat> formats;
+    for (auto* n = (const VkBaseInStructure*)ci->pNext; n; n = n->pNext)
+        if (n->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) {
+            auto* fl = (const VkImageFormatListCreateInfo*)n;
+            formats.assign(fl->pViewFormats, fl->pViewFormats + fl->viewFormatCount);
+        }
+    const bool mutableFmt = (ci->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) || unorm != ci->imageFormat;
+    if (mutableFmt && !formats.empty()) {
+        if (std::find(formats.begin(), formats.end(), ci->imageFormat) == formats.end()) formats.push_back(ci->imageFormat);
+        if (std::find(formats.begin(), formats.end(), unorm) == formats.end()) formats.push_back(unorm);
+    }
+    VkImageFormatListCreateInfo fl{};
+    fl.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
+    fl.viewFormatCount = uint32_t(formats.size());
+    fl.pViewFormats = formats.data();
+
+    VkPhysicalDeviceMemoryProperties mp{};
+    dc->instance->table.vkGetPhysicalDeviceMemoryProperties(dc->physical, &mp);
+    sc.images.assign(count, VK_NULL_HANDLE);
+    sc.fakeMemory.assign(count, VK_NULL_HANDLE);
+    sc.fakeViews.assign(count, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < count; ++i) {
+        VkImageCreateInfo ic{};
+        ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ic.pNext = (mutableFmt && !formats.empty()) ? &fl : nullptr;
+        ic.flags = mutableFmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
+        ic.imageType = VK_IMAGE_TYPE_2D;
+        ic.format = ci->imageFormat;
+        ic.extent = { ci->imageExtent.width, ci->imageExtent.height, 1 };
+        ic.mipLevels = 1;
+        ic.arrayLayers = ci->imageArrayLayers ? ci->imageArrayLayers : 1;
+        ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = ci->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                   VK_IMAGE_USAGE_SAMPLED_BIT;
+        ic.sharingMode = ci->imageSharingMode;
+        ic.queueFamilyIndexCount = ci->queueFamilyIndexCount;
+        ic.pQueueFamilyIndices = ci->pQueueFamilyIndices;
+        ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (dc->table.vkCreateImage(d, &ic, nullptr, &sc.images[i]) != VK_SUCCESS) return false;
+        VkMemoryRequirements req{};
+        dc->table.vkGetImageMemoryRequirements(d, sc.images[i], &req);
+        // Plain video memory, not the host-visible BAR window (see sr_vk.cpp).
+        uint32_t type = UINT32_MAX;
+        for (int pass = 0; pass < 2 && type == UINT32_MAX; ++pass)
+            for (uint32_t t = 0; t < mp.memoryTypeCount; ++t) {
+                const VkMemoryPropertyFlags f = mp.memoryTypes[t].propertyFlags;
+                if ((req.memoryTypeBits & (1u << t)) && (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+                    (pass == 1 || !(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) { type = t; break; }
+            }
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = type;
+        if (type == UINT32_MAX || dc->table.vkAllocateMemory(d, &ai, nullptr, &sc.fakeMemory[i]) != VK_SUCCESS ||
+            dc->table.vkBindImageMemory(d, sc.images[i], sc.fakeMemory[i], 0) != VK_SUCCESS)
+            return false;
+        VkImageViewCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image = sc.images[i];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = unorm;
+        vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        if (dc->table.vkCreateImageView(d, &vi, nullptr, &sc.fakeViews[i]) != VK_SUCCESS) return false;
+    }
+    return true;
+}
+
+// The upscale of one present: the application's image `idx` into the real one, by the model or, when
+// it is off or cannot run, by a linear stretch. Waits on `waits`, signals the returned semaphore.
+static bool SrPresentStage(DeviceChain* dc, SwapchainState& sc, VkQueue queue, uint32_t family, uint32_t idx,
+                           uint32_t waitCount, const VkSemaphore* waits, VkSemaphore* outSem) {
+    VkDevice d = dc->self;
+    const uint32_t n = uint32_t(sc.realImages.size());
+    if (idx >= n || idx >= sc.images.size()) return false;
+    if (!sc.srPool) {
+        VkCommandPoolCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        cpci.queueFamilyIndex = family;
+        if (dc->table.vkCreateCommandPool(d, &cpci, nullptr, &sc.srPool) != VK_SUCCESS) return false;
+        sc.srCb.assign(n, VK_NULL_HANDLE);
+        sc.srFence.assign(n, VK_NULL_HANDLE);
+        sc.srSem.assign(n, VK_NULL_HANDLE);
+        sc.srFenceUsed.assign(n, false);
+        VkCommandBufferAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.commandPool = sc.srPool;
+        ai.commandBufferCount = n;
+        if (dc->table.vkAllocateCommandBuffers(d, &ai, sc.srCb.data()) != VK_SUCCESS) return false;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!SetLoaderData(dc, sc.srCb[i])) return false;
+            VkFenceCreateInfo fci{};
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            VkSemaphoreCreateInfo sci{};
+            sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            if (dc->table.vkCreateFence(d, &fci, nullptr, &sc.srFence[i]) != VK_SUCCESS ||
+                dc->table.vkCreateSemaphore(d, &sci, nullptr, &sc.srSem[i]) != VK_SUCCESS)
+                return false;
+        }
+    }
+    if (sc.srFenceUsed[idx]) {
+        dc->table.vkWaitForFences(d, 1, &sc.srFence[idx], VK_TRUE, UINT64_MAX);
+        dc->table.vkResetFences(d, 1, &sc.srFence[idx]);
+        sc.srFenceUsed[idx] = false;
+    }
+    VkCommandBuffer cb = sc.srCb[idx];
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (dc->table.vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return false;
+
+    bool modelRan = false;
+    if (SrWanted(dc)) {
+        dc->sr.Init(dc->instance->handle, dc->physical, d, dc->instance->next_gipa, dc->next_dpa);
+        const uint32_t preset = dc->shm.hdr ? dc->shm.hdr->srPreset.load() : 0u;
+        const bool hdr = sc.format == VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (sc.srs->Ensure(dc->sr, cb, sc.width, sc.height, sc.realW, sc.realH, sc.format, preset, hdr))
+            // History starts over on the first frame and after the stretch stood in for the model.
+            modelRan = sc.srs->Record(dc->sr, cb, sc.images[idx], sc.fakeViews[idx], sc.realImages[idx],
+                                      sc.srFrames == 0 || !sc.srLastModel);
+    }
+    if (!modelRan) sc.srs->Blit(cb, sc.images[idx], sc.width, sc.height, sc.realImages[idx], sc.realW, sc.realH);
+    sc.srLastModel = modelRan;
+    if (!sc.srLogged) {
+        sc.srLogged = true;
+        Log("[sr] %ux%u -> %ux%u by %s%s%s", sc.width, sc.height, sc.realW, sc.realH,
+            modelRan ? "DLSS SR" : "a linear stretch", modelRan ? "" : ": ",
+            modelRan ? "" : (SrWanted(dc) ? sc.srs->Reason() : "Super Resolution is off"));
+    }
+    if (dc->shm.hdr) dc->shm.hdr->srState.store(modelRan ? kSrStateRunning : (SrWanted(dc) ? kSrStateFailed : kSrStateOff));
+    if (dc->table.vkEndCommandBuffer(cb) != VK_SUCCESS) return false;
+
+    std::vector<VkPipelineStageFlags> stages(waitCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.waitSemaphoreCount = waitCount;
+    si.pWaitSemaphores = waits;
+    si.pWaitDstStageMask = stages.data();
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &sc.srSem[idx];
+    if (dc->table.vkQueueSubmit(queue, 1, &si, sc.srFence[idx]) != VK_SUCCESS) return false;
+    sc.srFenceUsed[idx] = true;
+    ++sc.srFrames;
+    *outSem = sc.srSem[idx];
+    return true;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL Hook_GetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                                                 uint32_t* pCount, VkImage* pImages) {
+    DeviceChain* dc = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_stateMutex);
+        auto it = g_devices.find(device);
+        if (it != g_devices.end()) dc = it->second;
+    }
+    if (!dc || !dc->vkGetSwapchainImagesKHR) return VK_ERROR_INITIALIZATION_FAILED;
+    {
+        std::lock_guard<std::mutex> lk(dc->lock);
+        auto it = dc->swapchains.find(swapchain);
+        if (it != dc->swapchains.end() && it->second.sr) {
+            const auto& imgs = it->second.images;
+            if (!pImages) { *pCount = uint32_t(imgs.size()); return VK_SUCCESS; }
+            const uint32_t n = std::min<uint32_t>(*pCount, uint32_t(imgs.size()));
+            for (uint32_t i = 0; i < n; ++i) pImages[i] = imgs[i];
+            *pCount = n;
+            return n < imgs.size() ? VK_INCOMPLETE : VK_SUCCESS;
+        }
+    }
+    return dc->vkGetSwapchainImagesKHR(device, swapchain, pCount, pImages);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateSwapchainKHR(
     VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
     const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) {
@@ -1474,7 +1766,43 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateSwapchainKHR(
     if (!dc->inert && LayerEnabled() && SupportedFormat(pCreateInfo->imageFormat))
         m.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
+    // DLSS SR: an application swapchain smaller than its window. The real one is made at the window's
+    // size; the application gets images of its own size, brought up on every present.
+    bool srPlan = false;
+    VkExtent2D realExtent{};
+    if (!dc->inert && LayerEnabled() && dc->srExts && SupportedFormat(pCreateInfo->imageFormat)) {
+        bool wanted;
+        {
+            std::lock_guard<std::mutex> lk(dc->lock);
+            ShmOpen(dc->shm);
+            wanted = SrWanted(dc);
+        }
+        auto caps = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)
+            dc->instance->next_gipa(dc->instance->handle, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        VkSurfaceCapabilitiesKHR sc0{};
+        const VkExtent2D a = pCreateInfo->imageExtent;
+        if (wanted && caps && caps(dc->physical, pCreateInfo->surface, &sc0) == VK_SUCCESS) {
+            const VkExtent2D r = sc0.currentExtent;
+            if (r.width == 0xFFFFFFFFu) {
+                Log("[sr] the surface does not say its size (Wayland); %ux%u stays as it is", a.width, a.height);
+            } else if (r.width > a.width + 8 && r.height > a.height + 8 && r.width <= a.width * 4 &&
+                       r.height <= a.height * 4 && r.width <= kMaxW && r.height <= kMaxH) {
+                srPlan = true;
+                realExtent = r;
+                m.imageExtent = r;
+                m.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+                Log("[sr] swapchain %ux%u in a %ux%u window: the layer upscales it", a.width, a.height, r.width, r.height);
+            }
+        }
+    }
+
     VkResult res = dc->vkCreateSwapchainKHR(device, &m, pAllocator, pSwapchain);
+    if (res != VK_SUCCESS && srPlan) {
+        Log("[sr] the window-sized swapchain was refused (%d); creating the application's", int(res));
+        srPlan = false;
+        m.imageExtent = pCreateInfo->imageExtent;
+        res = dc->vkCreateSwapchainKHR(device, &m, pAllocator, pSwapchain);
+    }
     if (res != VK_SUCCESS || dc->inert || !LayerEnabled()) return res;
 
     uint32_t count = 0;
@@ -1483,7 +1811,30 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateSwapchainKHR(
     dc->vkGetSwapchainImagesKHR(device, *pSwapchain, &count, images.data());
 
     SwapchainState sc{};
-    sc.images = std::move(images);
+    if (srPlan) {
+        sc.sr = true;
+        sc.realImages = images;
+        sc.realW = realExtent.width;
+        sc.realH = realExtent.height;
+        sc.repaintOff = true;
+        sc.srs = std::make_unique<dlssnr::SrSwapchain>(&dc->table, &dc->instance->table, dc->physical, dc->self);
+        if (!SrMakeImages(dc, sc, pCreateInfo, count)) {
+            Log("[sr] the application's images could not be made; this swapchain is not upscaled");
+            SrFreeImages(dc, sc);
+            dc->vkDestroySwapchainKHR(device, *pSwapchain, pAllocator);
+            sc = SwapchainState{};
+            m.imageExtent = pCreateInfo->imageExtent;
+            res = dc->vkCreateSwapchainKHR(device, &m, pAllocator, pSwapchain);
+            if (res != VK_SUCCESS) return res;
+            count = 0;
+            dc->vkGetSwapchainImagesKHR(device, *pSwapchain, &count, nullptr);
+            images.resize(count);
+            dc->vkGetSwapchainImagesKHR(device, *pSwapchain, &count, images.data());
+            sc.images = std::move(images);
+        }
+    } else {
+        sc.images = std::move(images);
+    }
     sc.format = pCreateInfo->imageFormat;
     sc.hdrKind = DetectHdrKind(sc.format, pCreateInfo->imageColorSpace);
     sc.width = pCreateInfo->imageExtent.width;
@@ -1525,6 +1876,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroySwapchainKHR(VkDevice device,
         if (sc.fenceLeg2) dc->vkDestroyFence(device, sc.fenceLeg2, nullptr);
         if (sc.repaintFence) dc->vkDestroyFence(device, sc.repaintFence, nullptr);
         if (sc.pool) dc->vkDestroyCommandPool(device, sc.pool, nullptr);
+        if (sc.sr) SrFreeImages(dc, sc);
         dc->swapchains.erase(it);
     }
     lk.unlock();
@@ -1936,6 +2288,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
     // The flag is kept because a path that did consume them would have to present with none, and
     // presenting with them a second time is a wait that never completes.
     bool waitsConsumed = false;
+    // Under Super Resolution the present waits on the upscale, which took the application's waits.
+    std::vector<VkSemaphore> srSems;
 
     // Held from here to the present at the end, alongside Hook_QueueSubmit{,2}. Vulkan requires
     // external synchronization for every operation on a queue; the repaint uses the application's
@@ -1944,21 +2298,25 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
     if (!dc->inert && LayerEnabled()) {
         lk = std::unique_lock<std::mutex>(dc->lock);
         PollHotkeys(dc);
-        if (!ShmNeuralEnabled(dc->shm)) return dc->vkQueuePresentKHR(queue, pPresentInfo);
+        const bool nrOn = ShmNeuralEnabled(dc->shm);
+        bool anySr = false;
+        for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
+            auto sit = dc->swapchains.find(pPresentInfo->pSwapchains[i]);
+            if (sit != dc->swapchains.end() && sit->second.sr) anySr = true;
+        }
+        if (!nrOn && !anySr) return dc->vkQueuePresentKHR(queue, pPresentInfo);
         uint32_t family = 0;
         auto qit = dc->queueFamilies.find(queue);
         if (qit != dc->queueFamilies.end()) family = qit->second;
-        for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
-            auto sit = dc->swapchains.find(pPresentInfo->pSwapchains[i]);
-            if (sit == dc->swapchains.end()) continue;
-            SwapchainState& sc = sit->second;
-            if (sc.passThrough || pPresentInfo->pImageIndices[i] >= sc.images.size()) continue;
+        // DLSS 5 on one image of one swapchain: the application's own, or under SR the real one.
+        const auto runNr = [&](uint32_t i, SwapchainState& sc, VkImage image) {
+            if (sc.passThrough || pPresentInfo->pImageIndices[i] >= sc.images.size()) return;
             // One swapchain drives the channel; the rest present raw. See ClaimPrimary.
             if (!ClaimPrimary(dc->self, pPresentInfo->pSwapchains[i], sc.width, sc.height)) {
                 static std::atomic<uint32_t> n{0};
                 const uint32_t k = n.fetch_add(1);
                 if (k < 3) Log("[layer] present: swapchain %p is not primary", (void*)pPresentInfo->pSwapchains[i]);
-                continue;
+                return;
             }
             sc.queue = queue;
             if (!sc.ready && !dc->shm.dead) {
@@ -1971,17 +2329,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
                     // release the claim would sit on a swapchain that never drives the channel,
                     // and no peer of equal or smaller area could take it over.
                     ReleasePrimary(dc->self, pPresentInfo->pSwapchains[i]);
-                    continue;
+                    return;
                 }
                 sc.ready = true;
             }
             if (!sc.ready || dc->shm.dead) {
                 ReleasePrimary(dc->self, pPresentInfo->pSwapchains[i]);
-                continue;
+                return;
             }
-            const uint32_t waitCount = pPresentInfo->waitSemaphoreCount;
+            const uint32_t waitCount = waitsConsumed ? 0u : pPresentInfo->waitSemaphoreCount;
             bool submittedWaits = false;
-            const bool composed = ProcessPresent(dc, sc, queue, sc.images[pPresentInfo->pImageIndices[i]],
+            const bool composed = ProcessPresent(dc, sc, queue, image,
                                                  waitCount, pPresentInfo->pWaitSemaphores,
                                                  /*repaint=*/false, &submittedWaits);
             // The counter moves on after the frame, never before: the ordering test inside
@@ -1995,8 +2353,35 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
                     (void*)pPresentInfo->pSwapchains[i], pPresentInfo->pImageIndices[i],
                     dc->shm.hdr ? dc->shm.hdr->seq_req.load() : 0u, int(composed));
             }
-            // On failure before the capture submit, leave the application's waits attached to the
-            // original present. Once our first submit accepted them they have been consumed.
+        };
+        for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
+            auto sit = dc->swapchains.find(pPresentInfo->pSwapchains[i]);
+            if (sit == dc->swapchains.end()) continue;
+            SwapchainState& sc = sit->second;
+            const uint32_t idx = pPresentInfo->pImageIndices[i];
+            if (!sc.sr) {
+                if (nrOn) runNr(i, sc, idx < sc.images.size() ? sc.images[idx] : VK_NULL_HANDLE);
+                continue;
+            }
+            // Super Resolution: DLSS 5 before it on the small frame, or after it on the big one.
+            const uint32_t order = dc->shm.hdr ? dc->shm.hdr->srOrder.load() : 0u;
+            if (nrOn && order == 0 && idx < sc.images.size()) runNr(i, sc, sc.images[idx]);
+            VkSemaphore sem = VK_NULL_HANDLE;
+            const bool first = !waitsConsumed;
+            if (SrPresentStage(dc, sc, queue, family, idx, first ? pPresentInfo->waitSemaphoreCount : 0u,
+                               first ? pPresentInfo->pWaitSemaphores : nullptr, &sem)) {
+                srSems.push_back(sem);
+                waitsConsumed = true;
+            }
+            if (nrOn && order == 1 && idx < sc.realImages.size()) {
+                // The pass sizes itself by the swapchain state: for this call, the real one.
+                const uint32_t w = sc.width, h = sc.height;
+                sc.width = sc.realW;
+                sc.height = sc.realH;
+                runNr(i, sc, sc.realImages[idx]);
+                sc.width = w;
+                sc.height = h;
+            }
         }
         if (TimeEnabled()) {
             static int frameNo = 0;
@@ -2017,8 +2402,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue,
     if (!waitsConsumed) return dc->vkQueuePresentKHR(queue, pPresentInfo);
 
     VkPresentInfoKHR pi = *pPresentInfo;
-    pi.waitSemaphoreCount = 0;
-    pi.pWaitSemaphores = nullptr;
+    pi.waitSemaphoreCount = uint32_t(srSems.size());
+    pi.pWaitSemaphores = srSems.empty() ? nullptr : srSems.data();
     return dc->vkQueuePresentKHR(queue, &pi);
 }
 
@@ -2096,6 +2481,7 @@ static PFN_vkVoidFunction LookupHook(const char* n) {
     if (!std::strcmp(n, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)Hook_CreateSwapchainKHR;
     if (!std::strcmp(n, "vkDestroySwapchainKHR")) return (PFN_vkVoidFunction)Hook_DestroySwapchainKHR;
     if (!std::strcmp(n, "vkAcquireNextImageKHR")) return (PFN_vkVoidFunction)Hook_AcquireNextImageKHR;
+    if (!std::strcmp(n, "vkGetSwapchainImagesKHR")) return (PFN_vkVoidFunction)Hook_GetSwapchainImagesKHR;
     if (!std::strcmp(n, "vkQueueSubmit")) return (PFN_vkVoidFunction)Hook_QueueSubmit;
     if (!std::strcmp(n, "vkQueueSubmit2")) return (PFN_vkVoidFunction)Hook_QueueSubmit2;
     if (!std::strcmp(n, "vkQueueWaitIdle")) return (PFN_vkVoidFunction)Hook_QueueWaitIdle;
@@ -2110,6 +2496,7 @@ static PFN_vkVoidFunction LookupDeviceHook(const char* n) {
     if (!std::strcmp(n, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)Hook_CreateSwapchainKHR;
     if (!std::strcmp(n, "vkDestroySwapchainKHR")) return (PFN_vkVoidFunction)Hook_DestroySwapchainKHR;
     if (!std::strcmp(n, "vkAcquireNextImageKHR")) return (PFN_vkVoidFunction)Hook_AcquireNextImageKHR;
+    if (!std::strcmp(n, "vkGetSwapchainImagesKHR")) return (PFN_vkVoidFunction)Hook_GetSwapchainImagesKHR;
     if (!std::strcmp(n, "vkQueueSubmit")) return (PFN_vkVoidFunction)Hook_QueueSubmit;
     if (!std::strcmp(n, "vkQueueSubmit2")) return (PFN_vkVoidFunction)Hook_QueueSubmit2;
     if (!std::strcmp(n, "vkQueueWaitIdle")) return (PFN_vkVoidFunction)Hook_QueueWaitIdle;

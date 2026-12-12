@@ -612,27 +612,52 @@ impl St {
         self.binaries_dir().join(SR_DLL)
     }
 
-    /// Импорт nvngx_dlss.dll (файл или каталог с ним) рядом с моделью DLSS 5.
+    /// Импорт модели SR рядом с моделью DLSS 5: nvngx_dlss.dll (видео и помощник) и
+    /// libnvidia-ngx-dlss.so.* (игры — увеличивает сам слой). Можно указать файл или каталог, в том
+    /// числе распакованный DLSS SDK: обе модели ищутся внутри.
     pub fn import_sr(self, src: &str) {
         let src = PathBuf::from(src.trim());
-        let file = if src.is_dir() { src.join(SR_DLL) } else { src.clone() };
-        if !file.is_file() {
-            return self.toast(t!("Нет {f} в {p}", f = SR_DLL, p = src.display()));
+        let (dll, so) = locate_sr(&src);
+        if dll.is_none() && so.is_none() {
+            return self.toast(t!("Нет {f} и {l}* в {p}", f = SR_DLL, l = SR_LINUX_PREFIX, p = src.display()));
         }
         let dest = paths::default_binaries();
         if let Err(e) = std::fs::create_dir_all(&dest) {
             return self.toast(t!("Не создать {p}: {e}", p = dest.display(), e = e));
         }
-        let tmp = dest.join(format!(".{SR_DLL}.new"));
-        if let Err(e) = std::fs::copy(&file, &tmp).and_then(|_| std::fs::rename(&tmp, dest.join(SR_DLL))) {
-            return self.toast(t!("Не скопировать {f}: {e}", f = SR_DLL, e = e));
-        }
-        // лицензия рядом, если есть
-        if let Some(dir) = file.parent() {
-            let lic = dir.join("nvngx_dlss.license.txt");
-            if lic.is_file() {
-                let _ = std::fs::copy(&lic, dest.join("nvngx_dlss.license.txt"));
+        let copy = |from: &std::path::Path, name: &str| -> std::io::Result<()> {
+            let tmp = dest.join(format!(".{name}.new"));
+            std::fs::copy(from, &tmp)?;
+            std::fs::rename(&tmp, dest.join(name))
+        };
+        let mut done = Vec::new();
+        if let Some(d) = &dll {
+            if let Err(e) = copy(d, SR_DLL) {
+                return self.toast(t!("Не скопировать {f}: {e}", f = SR_DLL, e = e));
             }
+            if let Some(dir) = d.parent() {
+                let lic = dir.join("nvngx_dlss.license.txt");
+                if lic.is_file() {
+                    let _ = std::fs::copy(&lic, dest.join("nvngx_dlss.license.txt"));
+                }
+            }
+            done.push(format!("{SR_DLL} {}", dll_version(&dest.join(SR_DLL)).unwrap_or_default()));
+        }
+        if let Some(f) = &so {
+            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            // одна версия: NGX берёт любую подходящую, старая рядом только путает
+            if let Ok(rd) = std::fs::read_dir(&dest) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with(SR_LINUX_PREFIX) && n != name {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            if let Err(e) = copy(f, &name) {
+                return self.toast(t!("Не скопировать {f}: {e}", f = name, e = e));
+            }
+            done.push(name);
         }
         if self.binaries.get_untracked() != dest.display().to_string() {
             self.binaries.set(dest.display().to_string());
@@ -642,12 +667,12 @@ impl St {
         }
         self.save();
         self.dialog.set(Dialog::None);
-        let v = dll_version(&dest.join(SR_DLL)).unwrap_or_default();
-        // помощник грузит модель SR один раз — новую увидит после перезапуска
+        let list = done.join(", ");
+        // помощник грузит модель SR один раз — новую увидит после перезапуска; игры — со следующего запуска
         self.toast(if self.status.get_untracked().running {
-            t!("Модель SR {v} подключена — перезапустите помощник", v = v)
+            t!("Подключено: {l} — перезапустите помощник; игры увидят модель со следующего запуска", l = list)
         } else {
-            t!("Модель SR {v} подключена", v = v)
+            t!("Подключено: {l}", l = list)
         });
         self.rev.update(|r| *r += 1);
     }
@@ -970,6 +995,50 @@ fn steam_libraries() -> Vec<PathBuf> {
 /// Найти nvngx_dlssnr.dll в играх Steam и в загрузках (не глубже 6 уровней) — каталоги с моделью.
 /// Модель DLSS Super Resolution.
 pub const SR_DLL: &str = "nvngx_dlss.dll";
+/// Модель DLSS Super Resolution для Linux (слой в играх): libnvidia-ngx-dlss.so.<версия>.
+pub const SR_LINUX_PREFIX: &str = "libnvidia-ngx-dlss.so.";
+
+/// Первый файл, имя которого подходит, в каталоге и его подкаталогах до глубины `depth`.
+fn find_file(dir: &std::path::Path, depth: u32, want: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut dirs = Vec::new();
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            dirs.push(e.path());
+        } else if want(&e.file_name().to_string_lossy()) {
+            return Some(e.path());
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    dirs.sort();
+    dirs.iter().find_map(|d| find_file(d, depth - 1, want))
+}
+
+/// Модели SR по указанному файлу или каталогу: (nvngx_dlss.dll, libnvidia-ngx-dlss.so.*). Каталог
+/// ищется вглубь; Linux-модель — ещё и рядом (lib/Windows_x86_64/rel → lib/Linux_x86_64/rel в SDK).
+pub fn locate_sr(src: &std::path::Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let root = if src.is_dir() { src.to_path_buf() } else { src.parent().map(|p| p.to_path_buf()).unwrap_or_default() };
+    let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let is_dll = |n: &str| n.eq_ignore_ascii_case(SR_DLL);
+    let is_so = |n: &str| n.starts_with(SR_LINUX_PREFIX);
+    // в самом каталоге, затем у родителя и деда (соседние ветки SDK)
+    let near = |want: &dyn Fn(&str) -> bool| {
+        find_file(&root, 4, want)
+            .or_else(|| root.parent().and_then(|p| find_file(p, 4, want)))
+            .or_else(|| root.parent().and_then(|p| p.parent()).and_then(|p| find_file(p, 4, want)))
+    };
+    let dll = if src.is_file() && is_dll(&name) { Some(src.to_path_buf()) } else { near(&is_dll) };
+    let so = if src.is_file() && is_so(&name) { Some(src.to_path_buf()) } else { near(&is_so) };
+    (dll, so)
+}
+
+/// Модель SR для Linux в каталоге моделей.
+pub fn sr_linux_model(dir: &std::path::Path) -> Option<PathBuf> {
+    find_file(dir, 0, &|n| n.starts_with(SR_LINUX_PREFIX))
+}
 
 /// Версия PE-файла из его ресурса (FileVersion), например «310.8.0.0».
 pub fn dll_version(path: &std::path::Path) -> Option<String> {
@@ -1126,6 +1195,29 @@ pub fn pick_dir(start: &std::path::Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn locate_sr_in_sdk() {
+        let t = std::env::temp_dir().join(format!("sr-sdk-{}", std::process::id()));
+        let win = t.join("lib/Windows_x86_64/rel");
+        let lin = t.join("lib/Linux_x86_64/rel");
+        std::fs::create_dir_all(&win).unwrap();
+        std::fs::create_dir_all(&lin).unwrap();
+        std::fs::write(win.join("nvngx_dlss.dll"), b"x").unwrap();
+        std::fs::write(lin.join("libnvidia-ngx-dlss.so.310.9.16"), b"x").unwrap();
+        // каталог SDK — обе
+        let (d, s) = super::locate_sr(&t);
+        assert_eq!(d.unwrap(), win.join("nvngx_dlss.dll"));
+        assert_eq!(s.unwrap(), lin.join("libnvidia-ngx-dlss.so.310.9.16"));
+        // сам файл dll — Linux-модель находится рядом
+        let (d, s) = super::locate_sr(&win.join("nvngx_dlss.dll"));
+        assert!(d.is_some() && s.is_some());
+        // сама .so
+        let (d, s) = super::locate_sr(&lin.join("libnvidia-ngx-dlss.so.310.9.16"));
+        assert!(s.is_some());
+        assert!(d.is_some());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
     /// Живой поиск по библиотекам Steam этой машины: `cargo test -p syn-dlss -- --ignored --nocapture`.
     #[test]
     #[ignore]

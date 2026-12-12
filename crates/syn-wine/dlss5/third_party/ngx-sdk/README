@@ -1,0 +1,3 @@
+NVIDIA DLSS SDK v310.9.16 (github.com/NVIDIA/DLSS): Vulkan headers and the Linux loader library
+libnvsdk_ngx.a, for DLSS Super Resolution inside the Linux layer. The model itself
+(libnvidia-ngx-dlss.so.*) is not vendored: it is imported by the user like nvngx_dlssnr.dll.
