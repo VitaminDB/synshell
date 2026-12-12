@@ -135,6 +135,7 @@ pub fn settings() -> &'static [Setting] {
             s("set_sr_quality", fld!(sr_quality), false),
             s("set_sr_order", fld!(sr_order), false),
             s("set_sr_preset", fld!(sr_preset), false),
+            s("set_sr_motion", fld!(sr_motion), false),
             s("set_white_point_source", fld!(white_point_source), false),
             s("set_paper_white", fld!(white_point_bits), true),
             s("set_white_point_scale", fld!(white_point_scale_bits), true),

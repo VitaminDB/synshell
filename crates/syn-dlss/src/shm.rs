@@ -1,12 +1,12 @@
 //! Общая память DLSS 5: заголовок `ShmHeader` один в один с `crates/syn-wine/dlss5/common/shm_protocol.h`
-//! (v23). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
+//! (v24). Слой, помощник и это окно видят одни и те же атомики в файле `/tmp/dlssnr-$UID/shm.bin`;
 //! раскладка сверяется тестом с C++ (`tests` внизу).
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 pub const MAGIC: u32 = 0x3252_4E47;
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 pub const MAX_W: usize = 7680;
 pub const MAX_H: usize = 4320;
 pub const MAX_FRAME: usize = MAX_W * MAX_H * 8;
@@ -175,6 +175,8 @@ pub struct ShmHeader {
     pub sr_out_h: AtomicU32,
     /// SR_STATE_*, пишет помощник.
     pub sr_state: AtomicU32,
+    /// 1 — давать SR поле движения из оптического потока, 0 — без движения (по умолчанию).
+    pub sr_motion: AtomicU32,
 }
 
 pub const SR_QUALITY_DLAA: u32 = 0;
@@ -199,7 +201,7 @@ pub fn sr_render_scale(q: u32) -> f32 {
 }
 
 // Те же закрепления, что static_assert в shm_protocol.h.
-const _: () = assert!(std::mem::size_of::<ShmHeader>() == 2016);
+const _: () = assert!(std::mem::size_of::<ShmHeader>() == 2020);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, enabled) == 44);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, transfer_strength_bits) == 104);
 const _: () = assert!(std::mem::offset_of!(ShmHeader, helper_state) == 192);
@@ -328,6 +330,7 @@ impl ShmHeader {
         s(&self.sr_out_w, 0);
         s(&self.sr_out_h, 0);
         s(&self.sr_state, SR_STATE_OFF);
+        s(&self.sr_motion, 0);
         for p in &self.pass {
             s(&p.override_mask, 0);
             s(&p.intensity_bits, f2b(1.0));
@@ -573,7 +576,7 @@ mod tests {
             mvec_pixel_size = "mvecPixelSize", global_tone_bits = "globalToneBits", perf_mode_bits = "perfModeBits",
             mask_blend_bits = "maskBlendBits", model_mask_bits = "modelMaskBits", pass_average = "passAverage",
             sr_enabled = "srEnabled", sr_quality = "srQuality", sr_order = "srOrder", sr_preset = "srPreset",
-            sr_out_w = "srOutW", sr_out_h = "srOutH", sr_state = "srState",
+            sr_out_w = "srOutW", sr_out_h = "srOutH", sr_state = "srState", sr_motion = "srMotion",
         ];
         let Ok(cxx) = which("c++") else {
             eprintln!("нет c++ — сверка с C++ пропущена");

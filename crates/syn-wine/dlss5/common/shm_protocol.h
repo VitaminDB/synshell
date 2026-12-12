@@ -37,7 +37,7 @@ static constexpr uint32_t kShmMagic = 0x32524E47;
 // 64 KiB because VK_EXT_external_memory_host demands the imported pointer meet
 // minImportedHostPointerAlignment and NVIDIA answers 64 KiB, and the dma-buf exchange and HDR
 // and round-trip attribution. A stale mapping of either lineage must be re-created, not half-read.
-static constexpr uint32_t kShmVersion = 23;
+static constexpr uint32_t kShmVersion = 24;
 
 
 static constexpr uint32_t kMaxW = 7680, kMaxH = 4320;
@@ -558,6 +558,9 @@ struct ShmHeader {
     std::atomic<uint32_t> srOutW;      // set by the client with each request; 0 -- no upscale
     std::atomic<uint32_t> srOutH;
     std::atomic<uint32_t> srState;     // kSrState*, written by the helper
+    // 1 -- hand SR the estimated motion field; 0 -- no motion (the model's own history rejection).
+    // Off by default: on measured sequences the estimate cost more than it brought.
+    std::atomic<uint32_t> srMotion;
 
 };
 
@@ -574,7 +577,7 @@ static_assert(sizeof(ShmHeader) <= kHeaderBytes, "ShmHeader outgrew its region")
 // The version check already existed to prevent exactly that; what was missing was anything to make
 // someone remember to use it. If these fire, the layout changed: bump kShmVersion in the same commit,
 // then update these numbers.
-static_assert(sizeof(ShmHeader) == 2016, "the header layout changed -- bump kShmVersion");
+static_assert(sizeof(ShmHeader) == 2020, "the header layout changed -- bump kShmVersion");
 
 static_assert(offsetof(ShmHeader, enabled) == 44, "layout changed -- bump kShmVersion");
 static_assert(offsetof(ShmHeader, transferStrengthBits) == 104, "layout changed -- bump kShmVersion");
@@ -781,6 +784,7 @@ inline void ShmInitDefaults(ShmHeader* h) {
     h->srOutW.store(0);
     h->srOutH.store(0);
     h->srState.store(kSrStateOff);
+    h->srMotion.store(0);
 
 
     for (uint32_t i = 0; i < kMaxPasses; ++i) {

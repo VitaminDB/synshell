@@ -158,6 +158,15 @@ static bool ProbeFloatSlot(NVSDK_NGX_Parameter* p, int setSlot, int getSlot, DWO
 // overloads only if no pair round-trips (the fallback is what OwnParam uses).
 static void DiscoverFloatSlots(NVSDK_NGX_Parameter* p) {
     DWORD seh = 0;
+    // The NGX block is built by MSVC, which lays the overloads of one name out in reverse:
+    // Set void*, ID3D12Resource*, ID3D11Resource*, int, uint, double, float, ull = 0..7 and Get
+    // the same = 8..15. The model reads its floats with Get(float), so Set(float) is slot 6. The
+    // first pair that merely round-trips is (5, 13) -- double -- which the model never reads:
+    // that is how local tone stayed at the model's own value whatever the slider said.
+    if (ProbeFloatSlot(p, 6, 14, &seh)) {
+        g_floatSetSlot = 6;
+        g_floatGetSlot = 14;
+    }
     for (int s = 0; s < 8 && g_floatSetSlot < 0; ++s) {
         for (int g = 8; g < 16; ++g) {
             if (ProbeFloatSlot(p, s, g, &seh)) {
@@ -714,13 +723,12 @@ static bool SetModelTuning(NgxSnippet& s, const NgxTuning& t, bool includePreset
     bool ok = true;
     if (includePreset) ok &= ParamSetUI(s.params, "DLSSNR.Hint.Render.Preset", EffectiveRenderPreset(t), seh);
     ok &= ParamSetUI(s.params, "DLSSNR.Style", t.style, seh);
-    // A/B on both DLL versions: writing these two through the probed slot makes the
-    // model return its input unchanged. Keep the DLL defaults; the layer's blend
-    // weight and composition sliders are what the GUI actually controls.
-    ok &= ParamSetFDeclared(s.params, "DLSSNR.Intensity", t.intensity, seh);
-    ok &= ParamSetFDeclared(s.params, "DLSSNR.LocalStructureStrength", t.localStructure, seh);
+    // Intensity stays the model's own: the layer applies it as the blend weight, writing it here too
+    // would apply it twice. LocalStructureStrength has no visible effect on 310.x (0, 1 and 2 give
+    // the same frame), so it is not written either.
     ok &= ParamSetF(s.params, "DLSSNR.LocalToneStrength", t.localTone, seh);
-    ok &= ParamSetF(s.params, "DLSSNR.SkinStructureStrength", t.skinStructure, seh);
+    // A negative skin structure means "not set": the model keeps its own.
+    if (t.skinStructure >= 0.0f) ok &= ParamSetF(s.params, "DLSSNR.SkinStructureStrength", t.skinStructure, seh);
     ok &= ParamSetUI(s.params, "DLSSNR.UseAutoMask", t.autoMask, seh);
     ok &= ParamSetUI(s.params, "DLSSNR.MaskBlendMode", t.maskBlend, seh);
     return ok;

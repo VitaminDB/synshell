@@ -1348,6 +1348,11 @@ struct NeuralState {
     NgxSr sr{};
     GpuImage srOut{};
     bool srNeedsReset = true;
+    // SR before the passes: the frame lands in srIn (input size), SR writes straight into colorIn
+    // (output size), and the chain runs at the output size. SR then gets its own zero motion field
+    // and depth at the input size -- the chain's are at the output size.
+    GpuImage srIn{}, srMv{}, srDepth{};
+    bool colorInReady = false;
 };
 
 // How long to wait after a change before rebuilding, and between one rebuild and the next, is now
@@ -2051,7 +2056,9 @@ static bool ForceMvShaderRead(NeuralState& ns);
 // it from there into a transfer source and copy it into colorIn, all inside the caller's command
 // buffer -- the same submit the upload used to ride along in. The image's own layout tracking is
 // reset to GENERAL afterwards because the producer rewrites it in that layout next frame.
-static void RecordProxyToColorIn(NeuralState& ns, VkCommandBuffer cb) {
+static void RecordProxyTo(NeuralState& ns, VkCommandBuffer cb, GpuImage& dst);
+static void RecordProxyToColorIn(NeuralState& ns, VkCommandBuffer cb) { RecordProxyTo(ns, cb, ns.colorIn); }
+static void RecordProxyTo(NeuralState& ns, VkCommandBuffer cb, GpuImage& dst) {
     VkImageMemoryBarrier acq{};
     acq.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     acq.srcAccessMask = 0;
@@ -2065,14 +2072,14 @@ static void RecordProxyToColorIn(NeuralState& ns, VkCommandBuffer cb) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
                          nullptr, 0, nullptr, 1, &acq);
     ns.vk.proxyIn.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    TransitionImage(ns.vk, cb, ns.colorIn, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+    TransitionImage(ns.vk, cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkImageCopy cp{};
     cp.srcSubresource = { ns.vk.proxyIn.aspect(), 0, 0, 1 };
-    cp.dstSubresource = { ns.colorIn.aspect(), 0, 0, 1 };
-    cp.extent = { ns.colorIn.width, ns.colorIn.height, 1 };
-    vkCmdCopyImage(cb, ns.vk.proxyIn.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ns.colorIn.image,
+    cp.dstSubresource = { dst.aspect(), 0, 0, 1 };
+    cp.extent = { dst.width, dst.height, 1 };
+    vkCmdCopyImage(cb, ns.vk.proxyIn.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     // Hand the proxy back before the producer's next write touches it.
     VkImageMemoryBarrier prel{};
@@ -2108,6 +2115,14 @@ static bool RunOpticalFlow(NeuralState& ns) {
     // way this submit also carries the scene-cut MVec clear so no extra host round-trip is needed.
     if (!BeginCmd(ns.vk.cmdScratch)) return false;
     VkCommandBuffer cb = ns.vk.cmdScratch;
+    if (ns.colorInReady) {
+        // SR before the passes already wrote colorIn (a compute write).
+        VkAccessFlags ra; VkPipelineStageFlags rs;
+        SrcAccessForLayout(ns.colorIn.layout, &ra, &rs);
+        TransitionImage(ns.vk, cb, ns.colorIn, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        ra | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        rs | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    } else {
     if (ns.proxyActive) {
         RecordProxyToColorIn(ns, cb);
     } else {
@@ -2123,6 +2138,7 @@ static bool RunOpticalFlow(NeuralState& ns) {
     TransitionImage(ns.vk, cb, ns.colorIn, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    }
 
     if (ns.pendingMvClear) {
         VkAccessFlags mvSrcA; VkPipelineStageFlags mvSrcS;
@@ -2472,6 +2488,11 @@ static void ApplyMotionScale(NgxSnippet& ngx, uint32_t mode, uint32_t w, uint32_
     float sx = 2.0f / float(w), sy = 2.0f / float(h);
     if (mode == kMVecPixels) { sx = 1.0f; sy = 1.0f; }
     else if (mode == kMVecUv01) { sx = 1.0f / float(w); sy = 1.0f / float(h); }
+    // The estimated field points the other way from what DLSS-NR reprojects with: with the scale
+    // finally reaching the model (Set(float), slot 6), +1 smeared moving edges and -1 came out
+    // sharper than no motion at all. DLSSNR_MVEC_SIGN=+ restores the old direction.
+    const char* sg = getenv("DLSSNR_MVEC_SIGN");
+    if (!(sg && sg[0] == '+')) { sx = -sx; sy = -sy; }
     NgxSetMotionScale(ngx, sx, sy);
 }
 
@@ -2835,8 +2856,10 @@ static void SrMotionScale(uint32_t mode, uint32_t w, uint32_t h, float* sx, floa
 // Upscale `in` (w x h) into ns.srOut (ow x oh) with DLSS SR. False -- the frame goes back unscaled
 // is not possible (the answer was promised at ow x oh), so the caller fails the frame.
 static bool RunSuperResolution(NeuralState& ns, ShmMap& shm, GpuImage* in, uint32_t w, uint32_t h,
-                               uint32_t ow, uint32_t oh, VkFormat fmt, bool reset) {
-    if (!ns.srOut.image || ns.srOut.width != ow || ns.srOut.height != oh || ns.srOut.format != fmt) {
+                               uint32_t ow, uint32_t oh, VkFormat fmt, bool reset,
+                               GpuImage* target = nullptr) {
+    GpuImage& out = target ? *target : ns.srOut;
+    if (!target && (!ns.srOut.image || ns.srOut.width != ow || ns.srOut.height != oh || ns.srOut.format != fmt)) {
         DestroyImage2D(ns.vk, ns.srOut);
         if (!CreateImage2DUsage(ns.vk, fmt, ow, oh,
                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -2875,18 +2898,21 @@ static bool RunSuperResolution(NeuralState& ns, ShmMap& shm, GpuImage* in, uint3
     }
     {
         VkAccessFlags sa = 0; VkPipelineStageFlags ss = 0;
-        SrcAccessForLayout(ns.srOut.layout, &sa, &ss);
-        TransitionImage(ns.vk, ns.vk.cmdEval, ns.srOut, VK_IMAGE_LAYOUT_GENERAL,
+        SrcAccessForLayout(out.layout, &sa, &ss);
+        TransitionImage(ns.vk, ns.vk.cmdEval, out, VK_IMAGE_LAYOUT_GENERAL,
             sa, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             ss, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
     NVSDK_NGX_Resource_VK rc{}, ro{}, rm{}, rd{};
     FillResource(rc, *in, false);
-    FillResource(ro, ns.srOut, true);
-    FillResource(rm, ns.mv, false);
-    FillResource(rd, ns.depth, false);
+    FillResource(ro, out, true);
+    // Before the passes the chain's field and depth are at the output size: SR gets its own.
+    FillResource(rm, target ? ns.srMv : ns.mv, false);
+    FillResource(rd, target ? ns.srDepth : ns.depth, false);
     float sx = 1.0f, sy = 1.0f;
     SrMotionScale(ns.mvecScaleMode, w, h, &sx, &sy);
+    // Without the motion option the field is handed over with a zero scale: no motion.
+    if (target || !shm.hdr->srMotion.load() || !ns.mvecEnabled) { sx = 0.0f; sy = 0.0f; }
     static const bool forceReset = getenv("DLSSNR_SR_RESET") && getenv("DLSSNR_SR_RESET")[0] == '1';
     const bool r = forceReset || reset || ns.srNeedsReset;  // with motion off the field is cleared: zero motion, history kept
     {
@@ -2920,6 +2946,9 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     if (!srWant && shm.hdr->srState.load() != kSrStateOff) shm.hdr->srState.store(kSrStateOff);
     // The size of the answer this frame promises.
     const uint32_t aw = srWant ? srOw : w, ah = srWant ? srOh : h;
+    // SR before the passes: the chain (passes, flow) runs at the output size.
+    const bool srFirst = srWant && ShmNeuralEnabled(shm.hdr) && shm.hdr->srOrder.load() == 1;
+    const uint32_t cw = srFirst ? srOw : w, ch = srFirst ? srOh : h;
     shm.hdr->answeredW.store(aw);
     shm.hdr->answeredH.store(ah);
 
@@ -3009,7 +3038,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     const bool mvecJustDisabled = prevMvecEnabled && !ns.mvecEnabled;
     const bool mvecJustEnabled = !prevMvecEnabled && ns.mvecEnabled;
 
-    if (!EnsureNeural(ns, shm, w, h)) return false;
+    if (!EnsureNeural(ns, shm, cw, ch)) return false;
     MaintainPasses(ns, shm, wanted);
     if (!ns.ready || (ns.livePasses == 0 && !srWant)) return false;
     shm.hdr->proxyFormat.store(ns.hdrBuilt ? kProxyRgba16F : kProxyRgba8);
@@ -3027,7 +3056,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     }
 
     if (ns.appliedMvecScaleMode != ns.mvecScaleMode) {
-        ApplyMotionScale(ns.ngx, ns.mvecScaleMode, w, h);
+        ApplyMotionScale(ns.ngx, ns.mvecScaleMode, cw, ch);
         ns.appliedMvecScaleMode = ns.mvecScaleMode;
     }
     if (!ns.mvecEnabled && (ns.flow.enabled || mvecJustDisabled)) {
@@ -3043,11 +3072,11 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         if (mvecJustDisabled) Log("[mvec] disabled by the header");
     }
     if (mvecJustEnabled) {
-        if (ReactivateMotionVectors(ns, w, h, ns.mvecQuality) < 0) return false;
+        if (ReactivateMotionVectors(ns, cw, ch, ns.mvecQuality) < 0) return false;
     } else if (ns.mvecEnabled && !ns.firstFrame && !ns.flow.enabled &&
                (ns.flow.userDisabled || ns.flow.attemptedQuality != ns.mvecQuality)) {
         ns.flow.userDisabled = false;
-        if (!SetupOpticalFlow(ns.vk, ns, w, h, ns.mvecQuality, ns.mvecPixelSize)) {
+        if (!SetupOpticalFlow(ns.vk, ns, cw, ch, ns.mvecQuality, ns.mvecPixelSize)) {
             Log("[helper] estimated motion vectors unavailable");
         } else {
             ns.firstFrame = true;
@@ -3057,7 +3086,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     }
     if (ns.flow.enabled && (ns.flow.quality != ns.mvecQuality ||
                             ns.flow.attemptedPixelSize != ns.mvecPixelSize)) {
-        const int rc = ReactivateMotionVectors(ns, w, h, ns.mvecQuality);
+        const int rc = ReactivateMotionVectors(ns, cw, ch, ns.mvecQuality);
         if (rc < 0) return false;
         if (rc == 0) Log("[helper] estimated motion vectors disabled after a quality change");
     }
@@ -3086,6 +3115,48 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
     }
 
     const double tUpload = time ? NowMs() : 0.0;
+    ns.colorInReady = false;
+    if (srFirst) {
+        // The frame goes into srIn at its own size, SR brings it up straight into colorIn.
+        const VkFormat inFmt = ns.colorIn.format;
+        if (!ns.srIn.image || ns.srIn.width != w || ns.srIn.height != h || ns.srIn.format != inFmt) {
+            DestroyImage2D(ns.vk, ns.srIn);
+            DestroyImage2D(ns.vk, ns.srMv);
+            DestroyImage2D(ns.vk, ns.srDepth);
+            if (!CreateImage2D(ns.vk, inFmt, w, h, ns.srIn) ||
+                !CreateImage2D(ns.vk, VK_FORMAT_R16G16_SFLOAT, w, h, ns.srMv) ||
+                !CreateImage2D(ns.vk, VK_FORMAT_R32_SFLOAT, w, h, ns.srDepth)) {
+                Log("[sr] input surfaces %ux%u failed", w, h);
+                return false;
+            }
+            if (!BeginCmd(ns.vk.cmdScratch)) return false;
+            const VkClearColorValue zero{};
+            const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            for (GpuImage* img : { &ns.srMv, &ns.srDepth }) {
+                TransitionImage(ns.vk, ns.vk.cmdScratch, *img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT);
+                vkCmdClearColorImage(ns.vk.cmdScratch, img->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                     &zero, 1, &range);
+                TransitionImage(ns.vk, ns.vk.cmdScratch, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            }
+            if (!SubmitAndWait(ns.vk, ns.vk.cmdScratch)) return false;
+            ns.srNeedsReset = true;
+        }
+        if (ns.proxyActive) {
+            if (!BeginCmd(ns.vk.cmdScratch)) return false;
+            RecordProxyTo(ns, ns.vk.cmdScratch, ns.srIn);
+            if (!SubmitAndWait(ns.vk, ns.vk.cmdScratch)) return false;
+        } else if (!UploadMappedPixels(ns.vk, ns.srIn, bytes, UploadSource(ns.vk))) {
+            return false;
+        }
+        if (!RunSuperResolution(ns, shm, &ns.srIn, w, h, cw, ch, inFmt,
+                                ns.mvecResetPending || ns.firstFrame || sceneCut, &ns.colorIn))
+            return false;
+        ns.colorInReady = true;
+    }
     if (ns.flow.enabled) {
         // The colorIn upload is merged into the flow prep command buffer.
         if (!RunOpticalFlow(ns)) {
@@ -3097,6 +3168,8 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
             ns.mvecResetPending = true;
             ns.lastResetLogged = 0xFFFFFFFFu;
         }
+    } else if (ns.colorInReady) {
+        // SR already filled colorIn.
     } else if (ns.proxyActive) {
         if (!BeginCmd(ns.vk.cmdScratch)) return false;
         RecordProxyToColorIn(ns, ns.vk.cmdScratch);
@@ -3152,7 +3225,7 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         FillResource(ro, *modelOut, true);
         FillResource(rm, ns.mv, false);
         FillResource(rd, ns.depth, false);
-        NgxSetResources(ns.ngx, rc, ro, rm, rd, w, h);
+        NgxSetResources(ns.ngx, rc, ro, rm, rd, cw, ch);
 
         // The model reads these from the parameter block on every dispatch as well as at create.
         // Without this, a live slider change was logged as a successful feature rebuild while the
@@ -3245,8 +3318,8 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
 
     // DLSS SR, after the neural rendering passes: they run on the small frame, the model then
     // brings the result up to the size the client asked for.
-    uint32_t ow = w, oh = h;
-    if (srWant) {
+    uint32_t ow = cw, oh = ch;
+    if (srWant && !srFirst) {
         if (!RunSuperResolution(ns, shm, last, w, h, srOw, srOh, xferFmt, srReset)) return false;
         last = &ns.srOut;
         ow = srOw;
@@ -3345,8 +3418,8 @@ static bool ProcessFrame(NeuralState& ns, ShmMap& shm) {
         VkImageBlit bl{};
         bl.srcSubresource = { last->aspect(), 0, 0, 1 };
         bl.dstSubresource = { ns.colorOut.aspect(), 0, 0, 1 };
-        bl.srcOffsets[1] = { int32_t(w), int32_t(h), 1 };
-        bl.dstOffsets[1] = { int32_t(w), int32_t(h), 1 };
+        bl.srcOffsets[1] = { int32_t(cw), int32_t(ch), 1 };
+        bl.dstOffsets[1] = { int32_t(cw), int32_t(ch), 1 };
         vkCmdBlitImage(ns.vk.cmdEval, last->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        ns.colorOut.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
                        VK_FILTER_NEAREST);
