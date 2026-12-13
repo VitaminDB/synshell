@@ -175,16 +175,108 @@ fn models_section(st: St, s: &Settings) -> W {
             }),
     );
 
+    let mode_items = vec![
+        DropdownItem::new("thinking", "Thinking (размышления)"),
+        DropdownItem::new("instruct", "Instruct (без размышлений)"),
+    ];
+    let mode_sel = if s.llm_thinking { "thinking" } else { "instruct" };
+
+    let default_level_label = match cat.llm_reasoning_default.as_deref() {
+        Some(d) if !d.is_empty() => format!("По умолчанию модели ({d})"),
+        _ => "По умолчанию модели".into(),
+    };
+    let mut level_items = vec![DropdownItem::new("", default_level_label)];
+    let levels: Vec<String> = if !cat.llm_reasoning_levels.is_empty() {
+        cat.llm_reasoning_levels.clone()
+    } else {
+        vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]
+    };
+    for lvl in &levels {
+        let label = match lvl.as_str() {
+            "minimal" => "minimal — минимальный",
+            "low" => "low — быстрый",
+            "medium" => "medium — средний",
+            "high" => "high — глубокий",
+            "xhigh" => "xhigh — максимальный",
+            other => other,
+        };
+        level_items.push(DropdownItem::new(lvl.clone(), label));
+    }
+    let level_sel = if level_items.iter().any(|i| i.value == s.llm_reasoning) {
+        s.llm_reasoning.clone()
+    } else {
+        String::new()
+    };
+
+    let mut llm_col = Column::new()
+        .gap(12.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(
+            Dropdown::with_items(llm_items)
+                .selected(s.llm_model.clone())
+                .width(340.0)
+                .on_change(move |v| {
+                    let val = v.to_string();
+                    let val_info = val.clone();
+                    apply_settings(st, |cfg| {
+                        cfg.llm_model = val;
+                        cfg.llm_reasoning.clear();
+                    });
+                    crate::ai::refresh_llm_info(st, val_info);
+                }),
+        )
+        .child(
+            Row::new()
+                .gap(12.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(
+                    DecoratedBox::new().class("grow").child(
+                        Column::new()
+                            .gap(2.0)
+                            .child(Text::new("Режим LLM (Thinking / Instruct)").class("set-label"))
+                            .child(Text::new("Thinking включает цепочку рассуждений и родной thinking-профиль сэмплинга; Instruct — быстрый режим без размышлений").class("row-sub")),
+                    ),
+                )
+                .child(
+                    Dropdown::with_items(mode_items)
+                        .selected(mode_sel)
+                        .width(240.0)
+                        .on_change(move |v| {
+                            let think = v == "thinking";
+                            apply_settings(st, |cfg| cfg.llm_thinking = think);
+                        }),
+                ),
+        );
+
+    if s.llm_thinking {
+        llm_col = llm_col.child(
+            Row::new()
+                .gap(12.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(
+                    DecoratedBox::new().class("grow").child(
+                        Column::new()
+                            .gap(2.0)
+                            .child(Text::new("Уровень размышлений (Thinking level)").class("set-label"))
+                            .child(Text::new("Передаётся параметром reasoning в synaptixd; остальные параметры сэмплинга берутся из профиля модели").class("row-sub")),
+                    ),
+                )
+                .child(
+                    Dropdown::with_items(level_items)
+                        .selected(level_sel)
+                        .width(240.0)
+                        .on_change(move |v| {
+                            let val = v.to_string();
+                            apply_settings(st, |cfg| cfg.llm_reasoning = val);
+                        }),
+                ),
+        );
+    }
+
     let llm_card = card(
         "LLM-композитор и ИИ-диджей",
         "Пишет тексты песен, формирует теги стиля и понимает команды чата. По умолчанию qwen4-35b-a3b.",
-        Dropdown::with_items(llm_items)
-            .selected(s.llm_model.clone())
-            .width(340.0)
-            .on_change(move |v| {
-                let val = v.to_string();
-                apply_settings(st, |cfg| cfg.llm_model = val);
-            }),
+        llm_col,
     );
 
     let rec_card = card(
@@ -251,12 +343,6 @@ fn generation_section(st: St, s: &Settings) -> W {
     let mut synth_col = Column::new()
         .gap(12.0)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .child(toggle_row(
-            "Режим размышления (Thinking)",
-            "Включает цепочку рассуждений у LLM и модели распознавания; max_tokens, temperature и остальные параметры берутся по умолчанию из профиля модели в synaptixd",
-            s.llm_thinking,
-            move |v| apply_settings(st, |cfg| cfg.llm_thinking = v),
-        ))
         .child(toggle_row(
             "Автотайминг трека",
             "ACE Flash и ACE-Step сами подбирают естественную длительность под текст и стиль; для моделей без родного автотайминга длительность прогнозирует LLM",

@@ -21,7 +21,18 @@ pub fn view(st: St) -> W {
                         .gap(10.0)
                         .cross_axis_alignment(CrossAxisAlignment::Center)
                         .child(Text::new(format!("Музыка: {}", s.music_model)).class("model-chip"))
-                        .child(Text::new(format!("LLM: {}", s.llm_model)).class("model-chip"))
+                        .child(
+                            Text::new(if s.llm_thinking {
+                                if s.llm_reasoning.trim().is_empty() {
+                                    format!("LLM: {} · Thinking", s.llm_model)
+                                } else {
+                                    format!("LLM: {} · Thinking ({})", s.llm_model, s.llm_reasoning)
+                                }
+                            } else {
+                                format!("LLM: {} · Instruct", s.llm_model)
+                            })
+                            .class("model-chip"),
+                        )
                         .child(Text::new(format!("Слух: {}", s.recognition_model)).class("model-chip")),
                 ),
             )

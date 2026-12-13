@@ -120,6 +120,17 @@ fn fast_route(text: &str, has_attachment: bool, has_playing: bool) -> Option<DjI
     None
 }
 
+fn llm_params(settings: &Settings) -> Params {
+    let mut p = Params::new().with("thinking", settings.llm_thinking);
+    if settings.llm_thinking {
+        let lvl = settings.llm_reasoning.trim();
+        if !lvl.is_empty() {
+            p = p.with("reasoning", lvl);
+        }
+    }
+    p
+}
+
 pub fn parse_intent(
     user_text: &str,
     has_attachment: bool,
@@ -187,7 +198,7 @@ pub fn parse_intent(
     );
 
     let messages = vec![Message::system(system), Message::user(trimmed)];
-    let params = Params::new().with("thinking", settings.llm_thinking);
+    let params = llm_params(settings);
 
     let res = client.generate_json(&settings.llm_model, messages, &schema, &params, |_| {});
     cancel.set_canceller(None);
@@ -390,9 +401,7 @@ pub fn compose_song_plan(
             user_prompt.push_str(hint);
         }
         let messages = vec![Message::system(system.clone()), Message::user(user_prompt)];
-        let params = Params::new()
-            .with("thinking", settings.llm_thinking)
-            .with("json_schema", schema_str.clone());
+        let params = llm_params(settings).with("json_schema", schema_str.clone());
 
         let gen = match client.generate_with(&settings.llm_model, messages, &params, |_| {}) {
             Ok(g) => g,

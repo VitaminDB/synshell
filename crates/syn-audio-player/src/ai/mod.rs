@@ -23,6 +23,8 @@ pub struct ModelsCatalog {
     pub music: Vec<ModelOption>,
     pub llm: Vec<ModelOption>,
     pub recognition: Vec<ModelOption>,
+    pub llm_reasoning_levels: Vec<String>,
+    pub llm_reasoning_default: Option<String>,
     pub online: bool,
     pub error: Option<String>,
 }
@@ -217,11 +219,12 @@ pub struct RadioSession {
 }
 
 pub fn refresh_models(st: St) {
+    let llm_model = st.settings.get_untracked().llm_model;
     st.models_loading.set(true);
     std::thread::Builder::new()
         .name("sap-models".into())
         .spawn(move || {
-            let catalog = fetch_catalog();
+            let catalog = fetch_catalog(&llm_model);
             run_on_main_thread(move || {
                 st.models.set(catalog);
                 st.models_loading.set(false);
@@ -230,7 +233,29 @@ pub fn refresh_models(st: St) {
         .ok();
 }
 
-pub fn fetch_catalog() -> ModelsCatalog {
+pub fn refresh_llm_info(st: St, llm_model: String) {
+    std::thread::Builder::new()
+        .name("sap-llm-info".into())
+        .spawn(move || {
+            let info = Client::connect()
+                .ok()
+                .and_then(|mut c| c.llm_info(&llm_model).ok());
+            run_on_main_thread(move || {
+                st.models.update(|cat| {
+                    if let Some(i) = info {
+                        cat.llm_reasoning_levels = i.reasoning_levels;
+                        cat.llm_reasoning_default = i.reasoning_default;
+                    } else {
+                        cat.llm_reasoning_levels.clear();
+                        cat.llm_reasoning_default = None;
+                    }
+                });
+            });
+        })
+        .ok();
+}
+
+pub fn fetch_catalog(llm_model: &str) -> ModelsCatalog {
     let mut client = match Client::connect() {
         Ok(c) => c,
         Err(e) => {
@@ -278,10 +303,21 @@ pub fn fetch_catalog() -> ModelsCatalog {
         }
     }
     rec_audio.extend(rec_other);
+    let llm_info = if !llm_model.trim().is_empty() {
+        client.llm_info(llm_model).ok()
+    } else {
+        None
+    };
+    let (llm_reasoning_levels, llm_reasoning_default) = match llm_info {
+        Some(i) => (i.reasoning_levels, i.reasoning_default),
+        None => (Vec::new(), None),
+    };
     ModelsCatalog {
         music,
         llm,
         recognition: rec_audio,
+        llm_reasoning_levels,
+        llm_reasoning_default,
         online: true,
         error: None,
     }

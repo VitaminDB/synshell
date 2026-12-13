@@ -157,23 +157,26 @@ fn top_chrome_bar(st: St) -> W {
     let job_badge = Reactive::new(move || -> Vec<W> {
         match st.ai_job.get() {
             crate::ai::AiJobState::Idle => vec![],
-            crate::ai::AiJobState::Working { stage, .. } => vec![Box::new(
-                GestureDetector::new()
-                    .on_click(move || st.open_page(Page::AiStudio))
-                    .child(
-                        DecoratedBox::new().class("job-pill").child(
-                            Row::new()
-                                .gap(6.0)
-                                .cross_axis_alignment(CrossAxisAlignment::Center)
-                                .child(Icon::new(icons::AUTO_AWESOME).class("job-pill-icon"))
-                                .child(
-                                    DecoratedBox::new().class("grow-clip").child(
-                                        Text::new(stage).max_lines(1).class("job-pill-text"),
-                                    ),
-                                ),
+            crate::ai::AiJobState::Working { stage, .. } => {
+                let short: String = if stage.chars().count() > 38 {
+                    format!("{}…", stage.chars().take(37).collect::<String>())
+                } else {
+                    stage
+                };
+                vec![Box::new(
+                    GestureDetector::new()
+                        .on_click(move || st.open_page(Page::AiStudio))
+                        .child(
+                            DecoratedBox::new().class("job-pill").child(
+                                Row::new()
+                                    .gap(6.0)
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .child(Icon::new(icons::AUTO_AWESOME).class("job-pill-icon"))
+                                    .child(Text::new(short).max_lines(1).class("job-pill-text")),
+                            ),
                         ),
-                    ),
-            )],
+                )]
+            }
         }
     });
 
