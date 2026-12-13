@@ -337,6 +337,17 @@ fn storage_section(st: St, s: &Settings) -> W {
             )),
     );
 
+    let app_card = card(
+        "Поведение приложения",
+        "Управление запуском нескольких окон плеера.",
+        toggle_row(
+            "Только одна копия приложения",
+            "При повторном запуске или открытии аудиофайла трек передаётся в уже открытое окно плеера",
+            s.single_instance,
+            move |v| apply_settings(st, |cfg| cfg.single_instance = v),
+        ),
+    );
+
     let meta_card = card(
         "Метаданные и тексты песен",
         "Сохранять рядом с каждым сгенерированным WAV файл .meta.json (жанр, теги, стиль, BPM, промпт, seed) и файл .txt с текстом песни.",
@@ -352,6 +363,7 @@ fn storage_section(st: St, s: &Settings) -> W {
         Column::new()
             .gap(14.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(app_card)
             .child(folders_card)
             .child(meta_card),
     )

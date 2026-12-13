@@ -1,5 +1,6 @@
 mod ai;
 mod chrome;
+mod instance;
 mod library;
 mod player;
 mod playlists;
@@ -84,6 +85,16 @@ fn main() {
         std::process::exit(screenshot(&out, &mss, size, scale, &page));
     }
 
+    let single_instance = settings::get().single_instance;
+    let instance_lock = if single_instance {
+        match instance::acquire(&files) {
+            instance::Acquire::Forwarded => return,
+            instance::Acquire::Primary(lock) => Some(std::sync::Mutex::new(lock)),
+        }
+    } else {
+        None
+    };
+
     let win = use_signal(syngui::window::WindowState::default());
     let init_size = if chrome::is_phone() { (420u32, 740u32) } else { (1180u32, 760u32) };
     App::new()
@@ -100,6 +111,11 @@ fn main() {
         .with_live_styles(synshell_common::live::styles(mss.clone(), theme))
         .run(move |_| {
             let st = St::new(!files.is_empty(), win);
+            if let Some(lock_cell) = &instance_lock {
+                if let Ok(mut lock) = lock_cell.lock() {
+                    instance::start_listener(&mut lock, st);
+                }
+            }
             chrome::follow_window(st);
             player::start_ticker(st);
             ai::refresh_models(st);
