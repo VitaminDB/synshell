@@ -4,7 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use synaptixd::{Client, Params};
 use syngui::async_runtime::run_on_main_thread;
 
-use crate::ai::{dj, recognize, AiJobState, ChatMessage, RecognizedStyle, RadioSession, SongPlan};
+use crate::ai::{
+    dj, recognize, AiJobState, ChatMessage, RadioSession, RecognizedStyle, ReferenceMode, SongPlan,
+};
 use crate::library::{self, Track, TrackMeta};
 use crate::settings::{PromptPreset, Settings};
 use crate::state::{CancelSlot, St};
@@ -336,7 +338,7 @@ pub fn launch_preset(st: St, preset: PromptPreset) {
                 None,
                 continuous,
                 preset.instrumental,
-                false,
+                ReferenceMode::StyleOnly,
                 None,
                 settings,
                 cancel.clone(),
@@ -380,7 +382,55 @@ pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Op
                 Some(rec),
                 true,
                 false,
+                ReferenceMode::StyleOnly,
+                None,
+                settings,
+                cancel.clone(),
+            );
+            run_on_main_thread(move || {
+                if let Err(e) = res {
+                    if !cancel.is_cancelled() {
+                        st.ai_messages
+                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
+                    }
+                }
+                if !st.radio.get_untracked().pregenerating {
+                    st.ai_job.set(AiJobState::Idle);
+                }
+            });
+        })
+        .ok();
+}
+
+pub fn generate_inspired_by_recognized(
+    st: St,
+    rec: RecognizedStyle,
+    reference_path: Option<PathBuf>,
+) {
+    if st.ai_job.get_untracked().is_busy() {
+        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+        return;
+    }
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let settings = st.settings.get_untracked();
+    st.ai_job.set(AiJobState::Working {
+        stage: format!("{} сочиняет новую песню по мотивам текста...", settings.llm_model),
+        step: 0,
+        total: 0,
+        background: false,
+    });
+    std::thread::Builder::new()
+        .name("sap-ai-inspired".into())
+        .spawn(move || {
+            let res = run_generation_session(
+                st,
+                "Сочини новую оригинальную песню по мотивам смысла, атмосферы и ритмики текста референса в том же музыкальном стиле".into(),
+                reference_path,
+                Some(rec),
+                true,
                 false,
+                ReferenceMode::InspiredByLyrics,
                 None,
                 settings,
                 cancel.clone(),
@@ -424,7 +474,7 @@ pub fn remix_from_recognized(st: St, rec: RecognizedStyle, reference_path: Optio
                 Some(rec),
                 false,
                 false,
-                true,
+                ReferenceMode::Remix,
                 None,
                 settings,
                 cancel.clone(),
@@ -575,7 +625,68 @@ fn run_dj_flow(
                 Some(rec),
                 intent.continuous,
                 intent.instrumental,
-                true,
+                ReferenceMode::Remix,
+                intent.duration_sec,
+                settings,
+                cancel,
+            )
+        }
+        "generate_from_lyrics" => {
+            let Some(path) = effective_ref else {
+                push_msg(
+                    st,
+                    ChatMessage::assistant("Прикрепите аудиофайл или включите трек, чтобы я извлёк текст и сочинил новую песню по его мотивам."),
+                );
+                return Ok(());
+            };
+            let ref_name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            set_stage(
+                st,
+                format!(
+                    "{} + {} изучают «{ref_name}»...",
+                    settings.recognition_model, settings.asr_model
+                ),
+                false,
+            );
+            let mut rec = recognize::analyze_full(
+                &path,
+                &settings.recognition_model,
+                &settings.asr_model,
+                &settings.llm_model,
+                settings.llm_thinking,
+                &cancel,
+            )?;
+            if let Some(existing_lyrics) = library::load_sidecar_meta(&path)
+                .map(|m| m.lyrics)
+                .filter(|l| l.trim().lines().count() >= 6 && l.trim() != "[Instrumental]")
+            {
+                rec.extracted_lyrics = existing_lyrics;
+            }
+            save_recognized_to_track(st, &path, &rec, settings.save_metadata);
+            push_msg(
+                st,
+                ChatMessage::with_recognition(
+                    format!("Распознал «{ref_name}» и текст, сочиняю новую песню по его мотивам:"),
+                    path.clone(),
+                    rec.clone(),
+                ),
+            );
+            let continuous = intent.continuous || settings.auto_generate_next;
+            run_generation_session(
+                st,
+                if intent.style_request.trim().is_empty() {
+                    text
+                } else {
+                    intent.style_request
+                },
+                Some(path),
+                Some(rec),
+                continuous,
+                intent.instrumental,
+                ReferenceMode::InspiredByLyrics,
                 intent.duration_sec,
                 settings,
                 cancel,
@@ -632,7 +743,7 @@ fn run_dj_flow(
                 rec,
                 continuous,
                 instrumental,
-                false,
+                ReferenceMode::StyleOnly,
                 intent.duration_sec,
                 settings,
                 cancel,
@@ -651,7 +762,7 @@ fn run_dj_flow(
                 None,
                 continuous,
                 intent.instrumental,
-                false,
+                ReferenceMode::StyleOnly,
                 intent.duration_sec,
                 settings,
                 cancel,
@@ -739,7 +850,7 @@ fn run_generation_session(
     recognized: Option<RecognizedStyle>,
     continuous: bool,
     instrumental: bool,
-    remix: bool,
+    ref_mode: ReferenceMode,
     duration_override: Option<u32>,
     settings: Settings,
     cancel: CancelSlot,
@@ -749,10 +860,10 @@ fn run_generation_session(
         .map(|d| d.clamp(25, 360));
     set_stage(
         st,
-        if remix {
-            format!("{} готовит текст и стиль ремикса...", settings.llm_model)
-        } else {
-            format!("{} сочиняет песню...", settings.llm_model)
+        match ref_mode {
+            ReferenceMode::Remix => format!("{} готовит текст и стиль ремикса...", settings.llm_model),
+            ReferenceMode::InspiredByLyrics => format!("{} сочиняет песню по мотивам текста...", settings.llm_model),
+            ReferenceMode::StyleOnly => format!("{} сочиняет песню...", settings.llm_model),
         },
         false,
     );
@@ -761,7 +872,7 @@ fn run_generation_session(
         recognized.as_ref(),
         &[],
         instrumental,
-        remix,
+        ref_mode,
         duration_target,
         &settings,
         &cancel,
@@ -837,7 +948,7 @@ fn run_generation_session(
             ready_queue,
             pregenerating: false,
             instrumental,
-            remix,
+            ref_mode,
             duration_override,
         });
         if !already_playing {
@@ -891,7 +1002,7 @@ pub fn maybe_pregenerate_next(st: St) {
                 radio.recognized.as_ref(),
                 &radio.previous_titles,
                 radio.instrumental,
-                radio.remix,
+                radio.ref_mode,
                 duration_target,
                 &settings,
                 &cancel,

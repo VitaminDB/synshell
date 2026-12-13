@@ -207,6 +207,14 @@ impl AiJobState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferenceMode {
+    #[default]
+    StyleOnly,
+    InspiredByLyrics,
+    Remix,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RadioSession {
     pub active: bool,
@@ -219,7 +227,7 @@ pub struct RadioSession {
     pub ready_queue: Vec<PathBuf>,
     pub pregenerating: bool,
     pub instrumental: bool,
-    pub remix: bool,
+    pub ref_mode: ReferenceMode,
     pub duration_override: Option<u32>,
 }
 
