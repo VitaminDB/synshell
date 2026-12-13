@@ -207,8 +207,22 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
     let cancel = st.ai_cancel.get_untracked();
     cancel.reset();
     let settings = st.settings.get_untracked();
+    let currently_playing = st.current.get_untracked().map(|p| {
+        let label = st
+            .tracks
+            .get_untracked()
+            .into_iter()
+            .find(|t| t.path == p)
+            .map(|t| t.display_label())
+            .unwrap_or_else(|| {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        (p, label)
+    });
     st.ai_job.set(AiJobState::Working {
-        stage: "Анализ запроса...".into(),
+        stage: format!("{} анализирует запрос...", settings.llm_model),
         step: 0,
         total: 0,
         background: false,
@@ -217,7 +231,7 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
     std::thread::Builder::new()
         .name("sap-ai-dj".into())
         .spawn(move || {
-            let result = run_dj_flow(st, clean, attachment, settings, cancel.clone());
+            let result = run_dj_flow(st, clean, attachment, currently_playing, settings, cancel.clone());
             run_on_main_thread(move || {
                 if let Err(e) = result {
                     if !cancel.is_cancelled() {
@@ -341,45 +355,102 @@ pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Op
         .ok();
 }
 
+fn is_instrumental_recognition(rec: &RecognizedStyle) -> bool {
+    let combined = format!(
+        "{} {} {} {}",
+        rec.vocals, rec.vocal_gender, rec.language, rec.voice_description
+    )
+    .to_lowercase();
+    combined.contains("инструментал")
+        || combined.contains("instrumental")
+        || combined.contains("без вокала")
+        || combined.contains("вокала нет")
+        || combined.contains("no vocals")
+}
+
 fn run_dj_flow(
     st: St,
     text: String,
     attachment: Option<PathBuf>,
+    currently_playing: Option<(PathBuf, String)>,
     settings: Settings,
     cancel: CancelSlot,
 ) -> Result<(), String> {
-    let intent = dj::parse_intent(&text, attachment.is_some(), &settings, &cancel)?;
-    match intent.action.as_str() {
+    let playing_label = currently_playing.as_ref().map(|(_, l)| l.as_str());
+    let intent = dj::parse_intent(&text, attachment.is_some(), playing_label, &settings, &cancel)?;
+    let use_playing = attachment.is_none()
+        && currently_playing.is_some()
+        && (intent.use_current_playing || dj::refers_to_now_playing(&text));
+    let effective_ref = attachment.or_else(|| {
+        use_playing
+            .then(|| currently_playing.as_ref().map(|(p, _)| p.clone()))
+            .flatten()
+    });
+    let action = if use_playing && intent.action == "generate_style" {
+        "generate_from_reference"
+    } else {
+        intent.action.as_str()
+    };
+
+    match action {
         "recognize_audio" => {
-            let Some(path) = attachment else {
+            let Some(path) = effective_ref else {
                 push_msg(
                     st,
-                    ChatMessage::assistant("Прикрепите аудиофайл (кнопка скрепки или перетащите файл сюда), чтобы я распознал его жанр и стиль."),
+                    ChatMessage::assistant("Прикрепите аудиофайл (кнопка скрепки или перетащите файл сюда) или включите трек, чтобы я распознал его жанр и голос."),
                 );
                 return Ok(());
             };
-            set_stage(st, format!("Распознаю стиль ({})...", settings.recognition_model), false);
+            let ref_name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            set_stage(
+                st,
+                format!("{} слушает «{ref_name}»...", settings.recognition_model),
+                false,
+            );
             let rec = recognize::analyze_audio(&path, &settings.recognition_model, &cancel)?;
             save_recognized_to_track(st, &path, &rec, settings.save_metadata);
             push_msg(
                 st,
-                ChatMessage::with_recognition("Анализ аудиозаписи завершён:", path, rec),
+                ChatMessage::with_recognition(
+                    format!("Анализ трека «{ref_name}» завершён:"),
+                    path,
+                    rec,
+                ),
             );
             Ok(())
         }
         "generate_from_reference" => {
-            let rec = if let Some(ref path) = attachment {
-                set_stage(st, format!("Слушаю референс ({})...", settings.recognition_model), false);
+            let rec = if let Some(ref path) = effective_ref {
+                let ref_name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                set_stage(
+                    st,
+                    format!("{} слушает «{ref_name}»...", settings.recognition_model),
+                    false,
+                );
                 let r = recognize::analyze_audio(path, &settings.recognition_model, &cancel)?;
                 save_recognized_to_track(st, path, &r, settings.save_metadata);
                 push_msg(
                     st,
-                    ChatMessage::with_recognition("Референс распознан, пишу трек в этом стиле:", path.clone(), r.clone()),
+                    ChatMessage::with_recognition(
+                        format!("Распознал «{ref_name}», сочиняю трек в том же стиле:"),
+                        path.clone(),
+                        r.clone(),
+                    ),
                 );
                 Some(r)
             } else {
                 None
             };
+            let low_text = text.to_lowercase();
+            let asked_vocals = low_text.contains("со словами") || low_text.contains("с вокалом") || low_text.contains("с текстом");
+            let instrumental = intent.instrumental
+                || (!asked_vocals && rec.as_ref().is_some_and(is_instrumental_recognition));
             let continuous = intent.continuous || settings.auto_generate_next;
             run_generation_session(
                 st,
@@ -388,10 +459,10 @@ fn run_dj_flow(
                 } else {
                     intent.style_request
                 },
-                attachment,
+                effective_ref,
                 rec,
                 continuous,
-                intent.instrumental,
+                instrumental,
                 intent.duration_sec,
                 settings,
                 cancel,

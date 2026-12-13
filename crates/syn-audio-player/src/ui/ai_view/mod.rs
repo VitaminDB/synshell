@@ -112,7 +112,12 @@ pub fn view(st: St) -> W {
             let ratio = (step as f32 / total as f32).clamp(0.0, 1.0);
             col = col.child(ProgressBar::new().value(ratio).class("ai-progress"));
         }
-        vec![Box::new(DecoratedBox::new().class("ai-progress-card").child(col))]
+        vec![Box::new(
+            Row::new()
+                .main_axis_alignment(MainAxisAlignment::Start)
+                .class("progress-row")
+                .child(DecoratedBox::new().class("ai-progress-card").child(col)),
+        )]
     });
 
     let attachment_bar = Reactive::new(move || -> Vec<W> {
@@ -222,36 +227,38 @@ pub fn view(st: St) -> W {
         let text = st.ai_input.get_untracked();
         vec![Box::new(
             DecoratedBox::new().class("ai-composer").child(
-                Row::new()
-                    .gap(8.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(icon_button_sm(
-                        icons::ATTACH,
-                        "Прикрепить аудиофайл для анализа или генерации в том же стиле",
-                        move || pick_attachment(st),
-                    ))
-                    .child(
-                        DecoratedBox::new().class("grow").child(
-                            TextField::with_text(text)
-                                .placeholder("Напишите стиль, команду «скачай ...» или перетащите аудиофайл сюда...")
-                                .on_change(move |s| st.ai_input.set(s.to_string()))
-                                .on_submit(move |s| {
+                DecoratedBox::new().class("composer-pill").child(
+                    Row::new()
+                        .gap(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(icon_button_sm(
+                            icons::ATTACH,
+                            "Прикрепить аудиофайл для анализа или генерации в том же стиле",
+                            move || pick_attachment(st),
+                        ))
+                        .child(
+                            DecoratedBox::new().class("grow").child(
+                                TextField::with_text(text)
+                                    .placeholder("Напишите стиль, «как сейчас играет», «скачай ...» или перетащите трек...")
+                                    .on_change(move |s| st.ai_input.set(s.to_string()))
+                                    .on_submit(move |s| {
+                                        let att = st.ai_attachment.get_untracked();
+                                        crate::ai::generate::submit_user_prompt(st, s.to_string(), att);
+                                    }),
+                            ),
+                        )
+                        .child(
+                            Button::new(if busy { "Занят" } else { "Отправить" })
+                                .icon(icons::SEND)
+                                .class("btn-primary")
+                                .disabled(busy)
+                                .on_click(move || {
+                                    let prompt = st.ai_input.get_untracked();
                                     let att = st.ai_attachment.get_untracked();
-                                    crate::ai::generate::submit_user_prompt(st, s.to_string(), att);
+                                    crate::ai::generate::submit_user_prompt(st, prompt, att);
                                 }),
                         ),
-                    )
-                    .child(
-                        Button::new(if busy { "Занят" } else { "Отправить" })
-                            .icon(icons::SEND)
-                            .class("btn-primary")
-                            .disabled(busy)
-                            .on_click(move || {
-                                let prompt = st.ai_input.get_untracked();
-                                let att = st.ai_attachment.get_untracked();
-                                crate::ai::generate::submit_user_prompt(st, prompt, att);
-                            }),
-                    ),
+                ),
             ),
         )]
     });
@@ -311,6 +318,10 @@ fn message_card(st: St, m: ChatMessage) -> W {
         .gap(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Stretch);
 
+    if !is_user {
+        col = col.child(Text::new("ИИ-Диджей").class("bubble-author"));
+    }
+
     if let Some(ref att) = m.attachment {
         if is_user {
             let name = att
@@ -318,12 +329,12 @@ fn message_card(st: St, m: ChatMessage) -> W {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             col = col.child(
-                DecoratedBox::new().class("chat-attach-pill").child(
+                DecoratedBox::new().class("chat-attach-pill user").child(
                     Row::new()
                         .gap(6.0)
                         .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .child(Icon::new(icons::ATTACH).class("chat-attach-icon"))
-                        .child(Text::new(name).max_lines(1).class("chat-attach-text")),
+                        .child(Icon::new(icons::ATTACH).class("chat-attach-icon user"))
+                        .child(Text::new(name).max_lines(1).class("chat-attach-text user")),
                 ),
             );
         }
@@ -344,11 +355,28 @@ fn message_card(st: St, m: ChatMessage) -> W {
         col = col.child(generated_track_card(st, path, title, m.track_genre, m.lyrics_preview));
     }
 
-    Box::new(
-        DecoratedBox::new()
-            .class(if is_user { "chat-bubble user" } else { "chat-bubble assistant" })
-            .child(col),
-    )
+    if is_user {
+        Box::new(
+            Row::new()
+                .main_axis_alignment(MainAxisAlignment::End)
+                .class("chat-row")
+                .child(DecoratedBox::new().class("chat-bubble user").child(col)),
+        )
+    } else {
+        Box::new(
+            Row::new()
+                .gap(10.0)
+                .main_axis_alignment(MainAxisAlignment::Start)
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .class("chat-row")
+                .child(
+                    DecoratedBox::new().class("ai-avatar").child(center(
+                        Icon::new(icons::AUTO_AWESOME).class("ai-avatar-icon"),
+                    )),
+                )
+                .child(DecoratedBox::new().class("chat-bubble assistant").child(col)),
+        )
+    }
 }
 
 fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W {

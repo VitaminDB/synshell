@@ -18,14 +18,112 @@ pub struct DjIntent {
     #[serde(default)]
     pub instrumental: bool,
     #[serde(default)]
+    pub use_current_playing: bool,
+    #[serde(default)]
     pub duration_sec: Option<u32>,
     #[serde(default)]
     pub reply: String,
 }
 
+pub fn refers_to_now_playing(text: &str) -> bool {
+    let low = text.to_lowercase();
+    [
+        "сейчас играет",
+        "играет сейчас",
+        "текущ",
+        "эта песня",
+        "этот трек",
+        "эту песню",
+        "как играет",
+        "что играет",
+        "играющ",
+        "current track",
+        "playing now",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+}
+
+fn fast_route(text: &str, has_attachment: bool, has_playing: bool) -> Option<DjIntent> {
+    let low = text.to_lowercase();
+    let instrumental = low.contains("инструментал")
+        || low.contains("без слов")
+        || low.contains("без вокала")
+        || low.contains("минус");
+    let use_cur = !has_attachment && has_playing && refers_to_now_playing(text);
+    if has_attachment || use_cur {
+        let wants_gen = low.contains("генер")
+            || low.contains("сочини")
+            || low.contains("создай")
+            || low.contains("похож")
+            || low.contains("в том же стиле")
+            || low.contains("в таком же стиле")
+            || low.contains("как сейчас играет")
+            || low.contains("сделай");
+        let wants_rec = low.contains("жанр")
+            || low.contains("голос")
+            || low.contains("вокал")
+            || low.contains("bpm")
+            || low.contains("узнай")
+            || low.contains("опиши")
+            || low.contains("распознай")
+            || low.contains("что это")
+            || low.contains("что играет")
+            || low.contains("что за");
+        if wants_gen {
+            return Some(DjIntent {
+                action: "generate_from_reference".into(),
+                style_request: text.to_string(),
+                query: String::new(),
+                continuous: true,
+                instrumental,
+                use_current_playing: use_cur,
+                duration_sec: None,
+                reply: String::new(),
+            });
+        }
+        if wants_rec || text.trim().is_empty() {
+            return Some(DjIntent {
+                action: "recognize_audio".into(),
+                style_request: String::new(),
+                query: String::new(),
+                continuous: false,
+                instrumental: false,
+                use_current_playing: use_cur,
+                duration_sec: None,
+                reply: String::new(),
+            });
+        }
+    }
+    if low.starts_with("скачай ") || low.starts_with("скачать ") {
+        let q = text
+            .split_once(' ')
+            .map(|(_, rest)| rest.trim())
+            .unwrap_or("")
+            .trim_start_matches("трек ")
+            .trim_start_matches("песню ")
+            .trim()
+            .to_string();
+        if !q.is_empty() {
+            return Some(DjIntent {
+                action: "download_track".into(),
+                style_request: String::new(),
+                query: q,
+                continuous: false,
+                instrumental: false,
+                use_current_playing: false,
+                duration_sec: None,
+                reply: String::new(),
+            });
+        }
+    }
+    None
+}
+
 pub fn parse_intent(
     user_text: &str,
     has_attachment: bool,
+    currently_playing: Option<&str>,
     settings: &Settings,
     cancel: &CancelSlot,
 ) -> Result<DjIntent, String> {
@@ -33,16 +131,8 @@ pub fn parse_intent(
         return Err("Отменено".into());
     }
     let trimmed = user_text.trim();
-    if trimmed.is_empty() && has_attachment {
-        return Ok(DjIntent {
-            action: "recognize_audio".into(),
-            style_request: String::new(),
-            query: String::new(),
-            continuous: false,
-            instrumental: false,
-            duration_sec: None,
-            reply: String::new(),
-        });
+    if let Some(fast) = fast_route(trimmed, has_attachment, currently_playing.is_some()) {
+        return Ok(fast);
     }
 
     let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
@@ -66,29 +156,33 @@ pub fn parse_intent(
             "query": { "type": "string" },
             "continuous": { "type": "boolean" },
             "instrumental": { "type": "boolean" },
+            "use_current_playing": { "type": "boolean" },
             "duration_sec": { "type": ["integer", "null"] },
             "reply": { "type": "string" }
         },
-        "required": ["action", "style_request", "query", "continuous", "instrumental", "reply"]
+        "required": ["action", "style_request", "query", "continuous", "instrumental", "use_current_playing", "reply"]
     });
 
     let skills = crate::settings::active_skills_prompt(settings);
+    let now_info = currently_playing.unwrap_or("ничего не играет");
     let system = format!(
         concat!(
             "Ты маршрутизатор команд умного музыкального плеера «Музыка».\n",
             "Определи намерение пользователя и верни JSON строго по схеме.\n",
             "Правила выбора action:\n",
-            "- generate_from_reference: если прикреплён аудиофайл и пользователь просит сгенерировать/создать/играть песню или песни в таком же стиле.\n",
-            "- recognize_audio: если прикреплён аудиофайл и пользователь спрашивает жанр, стиль, BPM, настроение, инструменты или «что за музыка».\n",
-            "- generate_style: если пользователь просит сгенерировать, сочинить или «играй музыку в стиле ...» / «включи радио в стиле ...» (без прикреплённого файла). Если просит «песни» во множественном числе или «играй музыку в стиле ...» — ставь continuous: true.\n",
+            "- generate_from_reference: если прикреплён аудиофайл ИЛИ пользователь просит сгенерировать похожую музыку на ту, что сейчас играет («как сейчас играет», «в стиле текущего трека», «похожую на этот трек»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
+            "- recognize_audio: если прикреплён аудиофайл ИЛИ пользователь спрашивает жанр, стиль, BPM, голос, инструменты текущего играющего трека (ставь use_current_playing: true, если про текущий трек).\n",
+            "- generate_style: если пользователь просит сгенерировать, сочинить или «играй музыку в стиле ...» без опоры на конкретный аудиофайл. Если просит «песни» во множественном числе или «играй музыку в стиле ...» — ставь continuous: true.\n",
             "- download_track: если пользователь просит скачать или найти онлайн конкретный трек/исполнителя (помести запрос поиска в query).\n",
             "- play_local: если пользователь просит включить уже имеющийся трек из локальной библиотеки (помести название/ключевые слова в query).\n",
             "- chat: обычный вопрос о музыке без запуска генерации/скачивания (помести краткий ответ на русском в reply).\n",
             "Если пользователь просит без слов / минус / инструментал — ставь instrumental: true.\n",
             "Если указана длительность (например 3 минуты = 180, 1 минута = 60) — заполни duration_sec, иначе null.\n",
-            "Прикреплён аудиофайл: {}.\n{}"
+            "Прикреплён аудиофайл: {}.\n",
+            "Сейчас играет в плеере: {}.\n{}"
         ),
         if has_attachment { "да" } else { "нет" },
+        now_info,
         skills
     );
 
@@ -106,14 +200,15 @@ pub fn parse_intent(
             .map_err(|e| format!("Не удалось разобрать команду ИИ: {e}")),
         Err(e) => {
             tracing::warn!("LLM intent fallback: {e}");
-            Ok(heuristic_intent(trimmed, has_attachment))
+            Ok(heuristic_intent(trimmed, has_attachment, currently_playing.is_some()))
         }
     }
 }
 
-fn heuristic_intent(text: &str, has_attachment: bool) -> DjIntent {
+fn heuristic_intent(text: &str, has_attachment: bool, has_playing: bool) -> DjIntent {
     let low = text.to_lowercase();
     let instrumental = low.contains("инструментал") || low.contains("без слов") || low.contains("без вокала") || low.contains("минус");
+    let use_cur = !has_attachment && has_playing && refers_to_now_playing(text);
     if low.contains("скачай") || low.contains("скачать") || low.contains("найди песню") || low.contains("найди трек") {
         let q = text
             .replace("скачай", "")
@@ -129,18 +224,20 @@ fn heuristic_intent(text: &str, has_attachment: bool) -> DjIntent {
             query: if q.is_empty() { text.to_string() } else { q },
             continuous: false,
             instrumental: false,
+            use_current_playing: false,
             duration_sec: None,
             reply: String::new(),
         };
     }
-    if has_attachment {
-        if low.contains("генер") || low.contains("сочини") || low.contains("создай") || low.contains("похож") || low.contains("в том же стиле") || low.contains("в таком же стиле") {
+    if has_attachment || use_cur {
+        if low.contains("генер") || low.contains("сочини") || low.contains("создай") || low.contains("похож") || low.contains("в том же стиле") || low.contains("в таком же стиле") || low.contains("как сейчас играет") {
             return DjIntent {
                 action: "generate_from_reference".into(),
                 style_request: text.to_string(),
                 query: String::new(),
                 continuous: true,
                 instrumental,
+                use_current_playing: use_cur,
                 duration_sec: None,
                 reply: String::new(),
             };
@@ -151,6 +248,7 @@ fn heuristic_intent(text: &str, has_attachment: bool) -> DjIntent {
             query: String::new(),
             continuous: false,
             instrumental: false,
+            use_current_playing: use_cur,
             duration_sec: None,
             reply: String::new(),
         };
@@ -161,6 +259,7 @@ fn heuristic_intent(text: &str, has_attachment: bool) -> DjIntent {
         query: String::new(),
         continuous: low.contains("песни") || low.contains("треки") || low.contains("играй") || low.contains("радио"),
         instrumental,
+        use_current_playing: false,
         duration_sec: None,
         reply: String::new(),
     }

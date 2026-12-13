@@ -116,7 +116,7 @@ pub fn analyze_audio(
         path: clip.display().to_string(),
     });
 
-    let res = client.generate(&model, vec![msg], 1400, Some(0.2), |_| {});
+    let res = client.generate(&model, vec![msg], 2400, Some(0.2), |_| {});
     let _ = std::fs::remove_file(&clip);
     cancel.set_canceller(None);
 
@@ -137,6 +137,33 @@ fn parse_recognized(raw: &str) -> RecognizedStyle {
             return parsed;
         }
     }
+    if cleaned.contains("\"genre\"") {
+        let mut parsed = RecognizedStyle {
+            genre: json_str_field(cleaned, "genre"),
+            subgenre: json_str_field(cleaned, "subgenre"),
+            bpm: json_u32_field(cleaned, "bpm").or_else(|| infer_bpm(cleaned)),
+            key: json_str_field(cleaned, "key"),
+            mood: json_str_field(cleaned, "mood"),
+            energy: json_str_field(cleaned, "energy"),
+            vocals: json_str_field(cleaned, "vocals"),
+            vocal_gender: json_str_field(cleaned, "vocal_gender"),
+            vocal_timbre: json_str_field(cleaned, "vocal_timbre"),
+            vocal_technique: json_str_field(cleaned, "vocal_technique"),
+            voice_description: json_str_field(cleaned, "voice_description"),
+            production: json_str_field(cleaned, "production"),
+            instruments: json_array_field(cleaned, "instruments"),
+            language: json_str_field(cleaned, "language"),
+            style_tags: json_str_field(cleaned, "style_tags"),
+            summary: json_str_field(cleaned, "summary"),
+        };
+        if parsed.summary.trim().is_empty() {
+            parsed.summary = build_summary(&parsed);
+        }
+        if parsed.style_tags.trim().is_empty() {
+            parsed.style_tags = build_fallback_tags(&parsed);
+        }
+        return parsed;
+    }
     let summary = cleaned.chars().take(600).collect::<String>();
     RecognizedStyle {
         genre: infer_genre_hint(cleaned),
@@ -156,6 +183,90 @@ fn parse_recognized(raw: &str) -> RecognizedStyle {
         style_tags: summary.clone(),
         summary,
     }
+}
+
+fn json_str_field(src: &str, key: &str) -> String {
+    let pat = format!("\"{key}\"");
+    let Some(i) = src.find(&pat) else {
+        return String::new();
+    };
+    let rest = &src[i + pat.len()..];
+    let Some(colon) = rest.find(':') else {
+        return String::new();
+    };
+    let after = rest[colon + 1..].trim_start();
+    let Some(body) = after.strip_prefix('"') else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in body.chars() {
+        if esc {
+            match ch {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                other => out.push(other),
+            }
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn json_u32_field(src: &str, key: &str) -> Option<u32> {
+    let pat = format!("\"{key}\"");
+    let i = src.find(&pat)?;
+    let rest = &src[i + pat.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok()
+}
+
+fn json_array_field(src: &str, key: &str) -> Vec<String> {
+    let pat = format!("\"{key}\"");
+    let Some(i) = src.find(&pat) else {
+        return Vec::new();
+    };
+    let rest = &src[i + pat.len()..];
+    let Some(lb) = rest.find('[') else {
+        return Vec::new();
+    };
+    let inside = &rest[lb + 1..];
+    let slice = &inside[..inside.find(']').unwrap_or(inside.len())];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in slice.chars() {
+        if !in_str {
+            if ch == '"' {
+                in_str = true;
+                cur.clear();
+            }
+        } else if esc {
+            cur.push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            in_str = false;
+            if !cur.trim().is_empty() {
+                out.push(cur.trim().to_string());
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    out
 }
 
 fn extract_json_object(s: &str) -> Option<&str> {

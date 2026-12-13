@@ -284,26 +284,52 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 .radio-text { font-size: 12px; font-weight: 600; color: var(--ok); }
 
 .chat-scroll-wrap { min-height: 0px; }
-.chat-list { padding: 16px 20px; }
+.chat-list { padding: 20px 26px; }
+.chat-row { width: 100%; }
+.ai-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background-color: var(--accent-soft);
+    border: 1px solid var(--accent);
+}
+.ai-avatar-icon { font-size: 18px; color: var(--accent); }
+.bubble-author {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: 0.4px;
+}
 .chat-bubble {
-    padding: 12px 15px;
-    border-radius: 14px;
+    padding: 13px 16px;
+    border-radius: 4px 18px 18px 18px;
     border: 1px solid var(--border);
     background-color: var(--surface);
+    max-width: 720px;
 }
 .chat-bubble.user {
-    background-color: var(--accent-soft);
+    padding: 11px 16px;
+    border-radius: 18px 18px 4px 18px;
+    background-color: var(--accent);
     border-color: var(--accent);
+    max-width: 620px;
 }
 .chat-text { font-size: 14px; color: var(--fg); }
+.chat-text.user { color: var(--accent-fg); font-weight: 500; }
 .chat-attach-pill {
-    padding: 4px 8px;
+    padding: 4px 9px;
     border-radius: 8px;
     background-color: var(--bg);
     border: 1px solid var(--border);
 }
+.chat-attach-pill.user {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+}
 .chat-attach-icon { font-size: 14px; color: var(--accent); }
+.chat-attach-icon.user { color: var(--accent-fg); }
 .chat-attach-text { font-size: 12px; color: var(--fg); font-weight: 600; }
+.chat-attach-text.user { color: var(--accent-fg); }
 
 .sub-card {
     padding: 12px;
@@ -328,12 +354,14 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 .lyrics-snippet-text { font-size: 12px; color: var(--muted); }
 .lyrics-full { font-size: 14px; color: var(--fg); }
 
+.progress-row { padding: 0px 26px 8px 26px; }
 .ai-progress-card {
-    margin: 0px 18px 8px 18px;
     padding: 10px 14px;
-    border-radius: 12px;
+    border-radius: 14px;
     background-color: var(--surface);
     border: 1px solid var(--accent);
+    min-width: 360px;
+    max-width: 680px;
 }
 .progress-title { font-size: 13px; font-weight: 600; color: var(--fg); }
 .ai-progress { height: 5px; }
@@ -392,9 +420,13 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 
 .ai-composer {
     padding: 10px 18px 14px 18px;
-    border-top-width: 1px;
-    border-color: var(--border);
+    background-color: var(--bg);
+}
+.composer-pill {
+    padding: 6px 8px 6px 10px;
+    border-radius: 14px;
     background-color: var(--surface);
+    border: 1px solid var(--border);
 }
 
 .set-rail {
