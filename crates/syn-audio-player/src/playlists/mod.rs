@@ -93,6 +93,46 @@ pub fn delete(list: &mut Vec<Playlist>, id: &str) -> bool {
     false
 }
 
+pub fn create_with_tracks(list: &mut Vec<Playlist>, name: &str, tracks: Vec<PathBuf>) -> Playlist {
+    let trimmed = name.trim();
+    let title = if trimmed.is_empty() {
+        format!("Плейлист {}", list.len() + 1)
+    } else {
+        trimmed.to_string()
+    };
+    let mut unique = Vec::new();
+    for p in tracks {
+        if !unique.contains(&p) {
+            unique.push(p);
+        }
+    }
+    let pl = Playlist {
+        id: new_id(),
+        name: title,
+        tracks: unique,
+    };
+    list.push(pl.clone());
+    save(list);
+    pl
+}
+
+pub fn add_tracks(list: &mut [Playlist], id: &str, paths: &[PathBuf]) -> usize {
+    let Some(pl) = list.iter_mut().find(|p| p.id == id) else {
+        return 0;
+    };
+    let mut added = 0;
+    for p in paths {
+        if !pl.tracks.contains(p) {
+            pl.tracks.push(p.clone());
+            added += 1;
+        }
+    }
+    if added > 0 {
+        save(list);
+    }
+    added
+}
+
 pub fn add_track(list: &mut [Playlist], id: &str, path: PathBuf) -> bool {
     let Some(pl) = list.iter_mut().find(|p| p.id == id) else {
         return false;

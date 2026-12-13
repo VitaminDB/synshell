@@ -11,6 +11,7 @@ use crate::playlists::Playlist;
 use crate::plugins::music::OnlineTrack;
 use crate::plugins::Plugin;
 use crate::ratings::{RatingsStore, TrackRating};
+use crate::sessions::AiSession;
 use crate::settings::Settings;
 
 #[derive(Clone)]
@@ -33,6 +34,7 @@ pub enum Repeat {
 pub enum Page {
     Library,
     Queue,
+    Session(String),
     Playlist(String),
     Online,
     AiStudio,
@@ -107,6 +109,7 @@ pub struct St {
     pub lib_filter: RwSignal<LibraryFilter>,
     pub ratings: RwSignal<RatingsStore>,
     pub playlists: RwSignal<Vec<Playlist>>,
+    pub sessions: RwSignal<Vec<AiSession>>,
     pub new_playlist_name: RwSignal<String>,
     pub adding_playlist: RwSignal<bool>,
     pub drag_over_playlist: RwSignal<Option<String>>,
@@ -153,13 +156,17 @@ pub struct St {
     pub new_preset_inst: RwSignal<bool>,
     pub playlist_rename_text: RwSignal<String>,
     pub editing_playlist_id: RwSignal<Option<String>>,
+    pub session_rename_text: RwSignal<String>,
+    pub editing_session_id: RwSignal<Option<String>>,
     pub playlist_picker_track: RwSignal<Option<PathBuf>>,
+    pub playlist_picker_batch: RwSignal<Option<(String, Vec<PathBuf>)>>,
 }
 
 impl St {
     pub fn new(direct: bool, window: RwSignal<syngui::window::WindowState>) -> Self {
         let settings = crate::settings::get();
         let playlists = crate::playlists::load();
+        let sessions = crate::sessions::load();
         let ratings = crate::ratings::load();
         let plugins = crate::plugins::music::plugins();
         let active_plugin = plugins.first().map(|p| p.id.clone()).unwrap_or_default();
@@ -173,6 +180,7 @@ impl St {
             lib_filter: use_signal(LibraryFilter::All),
             ratings: use_signal(ratings),
             playlists: use_signal(playlists),
+            sessions: use_signal(sessions),
             new_playlist_name: use_signal(String::new()),
             adding_playlist: use_signal(false),
             drag_over_playlist: use_signal(None),
@@ -219,7 +227,10 @@ impl St {
             new_preset_inst: use_signal(false),
             playlist_rename_text: use_signal(String::new()),
             editing_playlist_id: use_signal(None),
+            session_rename_text: use_signal(String::new()),
+            editing_session_id: use_signal(None),
             playlist_picker_track: use_signal(None),
+            playlist_picker_batch: use_signal(None),
         }
     }
 

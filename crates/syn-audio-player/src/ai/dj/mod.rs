@@ -483,6 +483,7 @@ pub fn compose_song_plan(
     let schema = json!({
         "type": "object",
         "properties": {
+            "session_name": { "type": "string", "minLength": 1 },
             "title": { "type": "string", "minLength": 1 },
             "artist": { "type": "string", "minLength": 1 },
             "genre": { "type": "string" },
@@ -492,7 +493,7 @@ pub fn compose_song_plan(
             "lyrics": lyrics_schema,
             "duration_sec": { "type": "integer" }
         },
-        "required": ["title", "artist", "genre", "mood", "style_prompt", "lyrics", "duration_sec"]
+        "required": ["session_name", "title", "artist", "genre", "mood", "style_prompt", "lyrics", "duration_sec"]
     });
 
     let skills = crate::settings::active_skills_prompt(settings);
@@ -500,6 +501,7 @@ pub fn compose_song_plan(
         concat!(
             "Ты профессиональный музыкальный продюсер и автор песен для генератора музыки ACE Step Flash.\n",
             "Твоя задача — сочинить полностью оригинальный трек и вернуть JSON строго по схеме:\n",
+            "- session_name: короткое выразительное название всей музыкальной сессии/подборки (2–4 слова на русском, например «Неоновый Киберпанк», «Ночной Дрифт», «Холодный Постпанк»).\n",
             "- title: яркое запоминающееся название песни (на языке песни, без номера трека).\n",
             "- artist: короткое имя ИИ-проекта/артиста под стиль (например «Synaptix Wave», «Ночной Код»).\n",
             "- genre: жанр на русском.\n",
@@ -779,6 +781,7 @@ fn finalize_song_plan(
     instrumental: bool,
     duration_target: Option<u32>,
 ) -> SongPlan {
+    plan.session_name = sanitize_short_field(&plan.session_name, 48);
     plan.title = sanitize_short_field(&plan.title, 100);
     plan.artist = sanitize_short_field(&plan.artist, 64);
     plan.genre = sanitize_short_field(&plan.genre, 120);
@@ -868,6 +871,7 @@ fn recover_truncated_song_plan(raw: &str) -> Option<SongPlan> {
     if !raw.contains('{') {
         return None;
     }
+    let (session_name, _) = extract_json_str(raw, "session_name");
     let (title, _) = extract_json_str(raw, "title");
     let (artist, _) = extract_json_str(raw, "artist");
     let (genre, _) = extract_json_str(raw, "genre");
@@ -885,6 +889,7 @@ fn recover_truncated_song_plan(raw: &str) -> Option<SongPlan> {
         return None;
     }
     Some(SongPlan {
+        session_name,
         title,
         artist,
         genre,

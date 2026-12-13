@@ -63,41 +63,123 @@ pub fn view(st: St) -> W {
         )]
     });
 
-    let add_box = Reactive::new(move || -> Vec<W> {
-        if !st.adding_playlist.get() {
-            return vec![];
-        }
-        let val = st.new_playlist_name.get_untracked();
-        vec![Box::new(
-            DecoratedBox::new().class("pl-add-box").child(
-                Row::new()
-                    .gap(4.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(
-                        DecoratedBox::new().class("grow").child(
-                            TextField::with_text(val)
-                                .placeholder("Имя плейлиста...")
-                                .autofocus(true)
-                                .on_change(move |s| st.new_playlist_name.set(s.to_string()))
-                                .on_submit(move |s| create_playlist(st, s))
-                                .on_escape(move || {
-                                    st.adding_playlist.set(false);
-                                    st.new_playlist_name.set(String::new());
-                                }),
-                        ),
-                    )
-                    .child(icon_button_sm(icons::CHECK, "Создать", move || {
-                        let name = st.new_playlist_name.get_untracked();
-                        create_playlist(st, &name);
-                    })),
-            ),
-        )]
-    });
-
-    let playlists_list = Reactive::new(move || -> Vec<W> {
+    let lower_lists = Reactive::new(move || -> Vec<W> {
         let cur = st.page.get();
+        let sessions = st.sessions.get();
+        let radio = st.radio.get();
         let pls = st.playlists.get();
         let hover_id = st.drag_over_playlist.get();
+        let mut root_col = Column::new()
+            .gap(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
+
+        if !sessions.is_empty() {
+            root_col = root_col.child(
+                Row::new()
+                    .gap(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(
+                        DecoratedBox::new()
+                            .class("grow")
+                            .child(Text::new("ИИ-СЕССИИ").class("section-title")),
+                    )
+                    .child(Text::new(format!("{}", sessions.len())).class("nav-badge")),
+            );
+            let mut scol = Column::new()
+                .gap(3.0)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch);
+            for sess in sessions {
+                let is_active = matches!(&cur, Page::Session(id) if id == &sess.id);
+                let is_live = radio.active && radio.session_id.as_deref() == Some(sess.id.as_str());
+                let sid_click = sess.id.clone();
+                let count = sess.tracks.len();
+                let badge = if is_live {
+                    format!("LIVE · {count}")
+                } else {
+                    format!("{count}")
+                };
+                let cls = if is_active { "nav-item active" } else { "nav-item" };
+                scol = scol.child(
+                    GestureDetector::new()
+                        .on_click(move || st.open_page(Page::Session(sid_click.clone())))
+                        .child(
+                            DecoratedBox::new().class(cls).child(
+                                Row::new()
+                                    .gap(10.0)
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .child(Icon::new(icons::AUTO_AWESOME).class(if is_active || is_live {
+                                        "nav-icon active"
+                                    } else {
+                                        "nav-icon"
+                                    }))
+                                    .child(
+                                        DecoratedBox::new().class("grow-clip").child(
+                                            Text::new(sess.name).max_lines(1).class(if is_active {
+                                                "nav-label active"
+                                            } else {
+                                                "nav-label"
+                                            }),
+                                        ),
+                                    )
+                                    .child(Text::new(badge).class(if is_active || is_live {
+                                        "nav-badge active"
+                                    } else {
+                                        "nav-badge"
+                                    })),
+                            ),
+                        ),
+                );
+            }
+            root_col = root_col
+                .child(scol)
+                .child(DecoratedBox::new().class("divider"));
+        }
+
+        root_col = root_col
+            .child(
+                Row::new()
+                    .gap(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(
+                        DecoratedBox::new()
+                            .class("grow")
+                            .child(Text::new("ПЛЕЙЛИСТЫ").class("section-title")),
+                    )
+                    .child(icon_button_sm(icons::ADD, "Новый плейлист", move || {
+                        st.adding_playlist.set(!st.adding_playlist.get_untracked());
+                        st.new_playlist_name.set(String::new());
+                    })),
+            )
+            .child(Text::new("Перетащите треки сюда").class("dnd-hint"));
+
+        if st.adding_playlist.get() {
+            let val = st.new_playlist_name.get_untracked();
+            root_col = root_col.child(
+                DecoratedBox::new().class("pl-add-box").child(
+                    Row::new()
+                        .gap(4.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(
+                            DecoratedBox::new().class("grow").child(
+                                TextField::with_text(val)
+                                    .placeholder("Имя плейлиста...")
+                                    .autofocus(true)
+                                    .on_change(move |s| st.new_playlist_name.set(s.to_string()))
+                                    .on_submit(move |s| create_playlist(st, s))
+                                    .on_escape(move || {
+                                        st.adding_playlist.set(false);
+                                        st.new_playlist_name.set(String::new());
+                                    }),
+                            ),
+                        )
+                        .child(icon_button_sm(icons::CHECK, "Создать", move || {
+                            let name = st.new_playlist_name.get_untracked();
+                            create_playlist(st, &name);
+                        })),
+                ),
+            );
+        }
+
         let mut col = Column::new()
             .gap(3.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -135,7 +217,7 @@ pub fn view(st: St) -> W {
                                 }),
                             )
                             .child(
-                                DecoratedBox::new().class("grow").child(
+                                DecoratedBox::new().class("grow-clip").child(
                                     Text::new(pl.name).max_lines(1).class(if is_active || is_drop {
                                         "nav-label active"
                                     } else {
@@ -181,7 +263,8 @@ pub fn view(st: St) -> W {
             col = col.child(drop);
         }
 
-        vec![Box::new(col)]
+        root_col = root_col.child(col);
+        vec![Box::new(root_col)]
     });
 
     Box::new(
@@ -210,25 +293,9 @@ pub fn view(st: St) -> W {
                 .child(nav)
                 .child(DecoratedBox::new().class("divider"))
                 .child(
-                    Row::new()
-                        .gap(6.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .child(
-                            DecoratedBox::new()
-                                .class("grow")
-                                .child(Text::new("ПЛЕЙЛИСТЫ").class("section-title")),
-                        )
-                        .child(icon_button_sm(icons::ADD, "Новый плейлист", move || {
-                            st.adding_playlist.set(!st.adding_playlist.get_untracked());
-                            st.new_playlist_name.set(String::new());
-                        })),
-                )
-                .child(Text::new("Перетащите треки сюда").class("dnd-hint"))
-                .child(add_box)
-                .child(
                     DecoratedBox::new()
                         .class("grow")
-                        .child(ScrollView::new().vertical().child(playlists_list)),
+                        .child(ScrollView::new().vertical().child(lower_lists)),
                 ),
         ),
     )

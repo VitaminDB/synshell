@@ -7,6 +7,7 @@ mod player;
 mod playlists;
 mod plugins;
 mod ratings;
+mod sessions;
 mod settings;
 mod state;
 mod ui;

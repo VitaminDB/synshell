@@ -41,21 +41,37 @@ pub fn view(st: St) -> W {
 
         if radio.active || radio.pregenerating {
             let buffer_ahead = s.max_auto_tracks.max(1) as usize;
+            let sid_open = radio.session_id.clone();
+            let pill_label = if radio.session_name.trim().is_empty() {
+                format!(
+                    "ИИ-радио · запас {}/{}",
+                    radio.ready_queue.len(),
+                    buffer_ahead
+                )
+            } else {
+                format!(
+                    "{} · запас {}/{}",
+                    radio.session_name,
+                    radio.ready_queue.len(),
+                    buffer_ahead
+                )
+            };
+            let title_node: W = if let Some(sid) = sid_open {
+                Box::new(
+                    GestureDetector::new()
+                        .on_click(move || st.open_page(Page::Session(sid.clone())))
+                        .child(Text::new(pill_label).class("radio-text")),
+                )
+            } else {
+                Box::new(Text::new(pill_label).class("radio-text"))
+            };
             row = row.child(
                 DecoratedBox::new().class("radio-pill").child(
                     Row::new()
                         .gap(8.0)
                         .cross_axis_alignment(CrossAxisAlignment::Center)
                         .child(Icon::new(icons::RADIO).class("radio-icon"))
-                        .child(
-                            Text::new(format!(
-                                "ИИ-радио · запас {}/{} {}",
-                                radio.ready_queue.len(),
-                                buffer_ahead,
-                                if radio.pregenerating { "· готовлю" } else { "· активно" }
-                            ))
-                            .class("radio-text"),
-                        )
+                        .child(title_node)
                         .child(icon_button_sm(icons::STOP, "Остановить ИИ-радио", move || {
                             crate::ai::stop_radio(st);
                         })),

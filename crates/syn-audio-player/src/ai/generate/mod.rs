@@ -9,6 +9,7 @@ use crate::ai::{
     SongPlan,
 };
 use crate::library::{self, Track, TrackMeta};
+use crate::sessions::AiSession;
 use crate::settings::{PromptPreset, Settings};
 use crate::state::{CancelSlot, St};
 
@@ -278,7 +279,34 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
             }
         })
         .collect();
-    let radio_snapshot = st.radio.get_untracked();
+    let mut radio_snapshot = st.radio.get_untracked();
+    if !radio_snapshot.has_context() {
+        if let Some(last) = st.sessions.get_untracked().into_iter().next() {
+            let titles: Vec<String> = last
+                .track_titles
+                .iter()
+                .rev()
+                .take(30)
+                .rev()
+                .cloned()
+                .collect();
+            radio_snapshot = RadioSession {
+                active: false,
+                session_id: Some(last.id),
+                session_name: last.name,
+                style_request: last.style_request,
+                reference_path: last.reference_path,
+                recognized: last.recognized,
+                generated_count: last.tracks.len() as u32,
+                previous_titles: titles,
+                ready_queue: Vec::new(),
+                pregenerating: false,
+                instrumental: last.instrumental,
+                ref_mode: last.ref_mode,
+                duration_override: last.duration_override,
+            };
+        }
+    }
 
     st.ai_messages.update(|v| {
         v.push(ChatMessage::user(
@@ -500,6 +528,46 @@ pub fn generate_inspired_by_recognized(
         .ok();
 }
 
+pub fn resume_session(st: St, session: AiSession) {
+    if !preempt_background_or_reject(st) {
+        return;
+    }
+    let name = session.name.clone();
+    let sid = session.id.clone();
+    let count = session.tracks.len() as u32;
+    let titles: Vec<String> = session
+        .track_titles
+        .iter()
+        .rev()
+        .take(30)
+        .rev()
+        .cloned()
+        .collect();
+    st.radio.set(RadioSession {
+        active: true,
+        session_id: Some(sid),
+        session_name: name.clone(),
+        style_request: session.style_request,
+        reference_path: session.reference_path,
+        recognized: session.recognized,
+        generated_count: count,
+        previous_titles: titles,
+        ready_queue: Vec::new(),
+        pregenerating: false,
+        instrumental: session.instrumental,
+        ref_mode: session.ref_mode,
+        duration_override: session.duration_override,
+    });
+    st.ai_messages.update(|v| {
+        v.push(ChatMessage::assistant(format!(
+            "Продолжаю сессию «{name}» — готовлю следующий трек в том же стиле."
+        )));
+    });
+    st.notify(format!("Продолжаю сессию «{name}»"));
+    st.ai_job.set(AiJobState::Idle);
+    maybe_pregenerate_next(st);
+}
+
 pub fn remix_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
     if !preempt_background_or_reject(st) {
         return;
@@ -621,9 +689,15 @@ fn run_dj_flow(
                 || low_text.contains("без вокала");
             let dur_override = intent.duration_sec;
             let buffer_ahead = settings.max_auto_tracks.max(1) as usize;
+            let snap_for_restore = radio_snapshot.clone();
             run_on_main_thread(move || {
                 let mut queued_now = 0usize;
+                let mut session_name_disp = String::new();
+                let mut updated_sid: Option<(String, String, bool, Option<u32>)> = None;
                 st.radio.update(|r| {
+                    if !r.has_context() {
+                        *r = snap_for_restore.clone();
+                    }
                     r.active = true;
                     if !tweak.is_empty() && !r.style_request.to_lowercase().contains(&tweak.to_lowercase()) {
                         if r.style_request.trim().is_empty() {
@@ -641,14 +715,34 @@ fn run_dj_flow(
                         r.duration_override = dur_override;
                     }
                     queued_now = r.ready_queue.len();
+                    session_name_disp = r.session_name.clone();
+                    if let Some(ref sid) = r.session_id {
+                        updated_sid = Some((
+                            sid.clone(),
+                            r.style_request.clone(),
+                            r.instrumental,
+                            r.duration_override,
+                        ));
+                    }
                 });
+                if let Some((sid, req, inst, dur)) = updated_sid {
+                    let mut list = st.sessions.get_untracked();
+                    if crate::sessions::update_style(&mut list, &sid, req, inst, dur) {
+                        st.sessions.set(list);
+                    }
+                }
+                let s_label = if session_name_disp.trim().is_empty() {
+                    "ИИ-радио".to_string()
+                } else {
+                    format!("сессию «{session_name_disp}»")
+                };
                 let msg = if queued_now < buffer_ahead {
                     format!(
-                        "Продолжаю ИИ-радио в текущем стиле (в запасе {queued_now}/{buffer_ahead}) — готовлю следующий трек."
+                        "Продолжаю {s_label} (в запасе {queued_now}/{buffer_ahead}) — готовлю следующий трек."
                     )
                 } else {
                     format!(
-                        "ИИ-радио возобновлено в текущем стиле. В очереди уже {queued_now}/{buffer_ahead} готовых треков — следующий сгенерируется автоматически по мере прослушивания."
+                        "Возобновил {s_label}. В очереди уже {queued_now}/{buffer_ahead} готовых треков — следующий сгенерируется автоматически по мере прослушивания."
                     )
                 };
                 st.ai_messages.update(|v| v.push(ChatMessage::assistant(msg)));
@@ -1024,6 +1118,13 @@ fn run_generation_session(
     let buffer_ahead = settings.max_auto_tracks.max(1) as usize;
     let should_continue = continuous && settings.auto_generate_next;
     let title_for_radio = plan.title.clone();
+    let genre_for_sess = plan.genre.clone();
+    let sess_name = crate::sessions::fallback_name(
+        &plan.session_name,
+        &plan.genre,
+        &style_request,
+        &plan.title,
+    );
     let style_for_radio = style_request.clone();
     let ref_for_radio = reference_path.clone();
     let rec_for_radio = recognized.clone();
@@ -1031,19 +1132,39 @@ fn run_generation_session(
     let out_dir_disp = settings.output_dir.display().to_string();
 
     run_on_main_thread(move || {
+        let now = crate::sessions::now_secs();
+        let new_session = AiSession {
+            id: crate::sessions::new_id(),
+            name: sess_name.clone(),
+            created_at: now,
+            updated_at: now,
+            style_request: style_for_radio.clone(),
+            genre: genre_for_sess,
+            reference_path: ref_for_radio.clone(),
+            recognized: rec_for_radio.clone(),
+            instrumental,
+            ref_mode,
+            duration_override,
+            tracks: vec![out_path.clone()],
+            track_titles: vec![title_for_radio.clone()],
+        };
+        let mut sess_list = st.sessions.get_untracked();
+        let saved_sess = crate::sessions::create(&mut sess_list, new_session);
+        st.sessions.set(sess_list);
+
         let already_playing = st.is_playing();
         let info_line = match (already_playing, should_continue) {
             (true, true) => format!(
-                "Радио · трек #1 готов и добавлен в очередь сессии — включится после текущего. Держу в запасе до {buffer_ahead} треков вперёд."
+                "Сессия «{sess_name}» · трек #1 готов и добавлен в очередь — включится после текущего. Держу в запасе до {buffer_ahead} треков вперёд."
             ),
             (true, false) => format!(
-                "Трек готов, сохранён в {out_dir_disp} и добавлен в очередь сессии (включится после текущего)."
+                "Сессия «{sess_name}» · трек готов, сохранён в {out_dir_disp} и добавлен в очередь."
             ),
             (false, true) => format!(
-                "Радио · трек #1 готов и запущен! Пока он играет, держу в запасе до {buffer_ahead} треков вперёд."
+                "Сессия «{sess_name}» · трек #1 готов и запущен! Держу в запасе до {buffer_ahead} треков вперёд."
             ),
             (false, false) => format!(
-                "Трек готов и сохранён в {out_dir_disp}. Включаю!"
+                "Сессия «{sess_name}» · трек готов и сохранён в {out_dir_disp}. Включаю!"
             ),
         };
 
@@ -1057,13 +1178,19 @@ fn run_generation_session(
             ));
         });
 
-        st.enqueue_track(out_path.clone());
+        if already_playing {
+            st.enqueue_track(out_path.clone());
+        } else {
+            st.queue.set(vec![out_path.clone()]);
+        }
         let mut ready_queue = Vec::new();
         if already_playing {
             ready_queue.push(out_path.clone());
         }
         st.radio.set(RadioSession {
             active: should_continue,
+            session_id: Some(saved_sess.id),
+            session_name: saved_sess.name,
             style_request: style_for_radio,
             reference_path: ref_for_radio,
             recognized: rec_for_radio,
@@ -1187,6 +1314,8 @@ pub fn maybe_pregenerate_next(st: St) {
                         st.enqueue_track(out_path.clone());
                         let mut queued_after = 0usize;
                         let mut still_active = false;
+                        let mut active_sid: Option<String> = None;
+                        let mut active_sname = String::new();
                         st.radio.update(|r| {
                             r.pregenerating = false;
                             r.generated_count += 1;
@@ -1194,16 +1323,34 @@ pub fn maybe_pregenerate_next(st: St) {
                             if r.previous_titles.len() > 30 {
                                 r.previous_titles.remove(0);
                             }
-                            r.ready_queue.push(out_path);
+                            r.ready_queue.push(out_path.clone());
                             queued_after = r.ready_queue.len();
                             still_active = r.active;
+                            active_sid = r.session_id.clone();
+                            active_sname = r.session_name.clone();
                         });
+                        if let Some(sid) = active_sid {
+                            let mut sess_list = st.sessions.get_untracked();
+                            if crate::sessions::append_track(
+                                &mut sess_list,
+                                &sid,
+                                out_path.clone(),
+                                title.clone(),
+                            ) {
+                                st.sessions.set(sess_list);
+                            }
+                        }
                         let buf = st.settings.get_untracked().max_auto_tracks.max(1) as usize;
                         st.ai_job.set(AiJobState::Idle);
+                        let prefix = if active_sname.trim().is_empty() {
+                            format!("Радио · трек #{next_num}")
+                        } else {
+                            format!("Сессия «{active_sname}» · трек #{next_num}")
+                        };
                         st.ai_messages.update(|v| {
                             v.push(ChatMessage::with_track(
                                 format!(
-                                    "Радио · трек #{next_num} добавлен в очередь сессии (в запасе {queued_after}/{buf})."
+                                    "{prefix} добавлен в очередь (в запасе {queued_after}/{buf})."
                                 ),
                                 path_for_msg,
                                 title,

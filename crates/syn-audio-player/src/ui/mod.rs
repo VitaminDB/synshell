@@ -6,6 +6,7 @@ pub mod online_view;
 pub mod player_bar;
 pub mod playlist_view;
 pub mod queue_view;
+pub mod session_view;
 pub mod settings_view;
 pub mod sidebar;
 
@@ -33,10 +34,17 @@ pub fn root(st: St) -> W {
     });
 
     let picker_overlay = Reactive::new(move || -> Vec<W> {
+        if let Some((label, paths)) = st.playlist_picker_batch.get() {
+            return vec![playlist_picker_modal_batch(st, label, paths)];
+        }
         let Some(track_path) = st.playlist_picker_track.get() else {
             return vec![];
         };
-        vec![playlist_picker_modal(st, track_path)]
+        let track_name = track_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        vec![playlist_picker_modal_batch(st, track_name, vec![track_path])]
     });
 
     let toast_overlay = Reactive::new(move || -> Vec<W> {
@@ -87,6 +95,7 @@ fn desktop_shell(st: St, page: Page) -> W {
     let main_content = match page {
         Page::Library => library_view::view(st),
         Page::Queue => queue_view::view(st),
+        Page::Session(id) => session_view::view(st, id),
         Page::Playlist(id) => playlist_view::view(st, id),
         Page::Online => online_view::view(st),
         Page::AiStudio => ai_view::view(st),
@@ -139,6 +148,13 @@ fn top_chrome_bar(st: St) -> W {
         let label = match st.page.get() {
             Page::Library => "Библиотека".to_string(),
             Page::Queue => "Очередь сессии".to_string(),
+            Page::Session(id) => st
+                .sessions
+                .get()
+                .into_iter()
+                .find(|s| s.id == id)
+                .map(|s| format!("ИИ-сессия · {}", s.name))
+                .unwrap_or_else(|| "ИИ-сессия".into()),
             Page::Playlist(id) => st
                 .playlists
                 .get()
@@ -193,12 +209,9 @@ fn top_chrome_bar(st: St) -> W {
     )
 }
 
-fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
+fn playlist_picker_modal_batch(st: St, label: String, paths: Vec<PathBuf>) -> W {
     let playlists = st.playlists.get();
-    let track_name = track_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let single = paths.len() == 1;
 
     let mut list_col = Column::new()
         .gap(6.0)
@@ -207,17 +220,22 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
     for pl in playlists {
         let pid = pl.id.clone();
         let pname = pl.name.clone();
-        let ppath = track_path.clone();
-        let already = pl.tracks.contains(&track_path);
+        let ppaths = paths.clone();
+        let already = !paths.is_empty() && paths.iter().all(|p| pl.tracks.contains(p));
         list_col = list_col.child(
             GestureDetector::new()
                 .on_click(move || {
                     let mut list = st.playlists.get_untracked();
-                    let added = crate::playlists::add_track(&mut list, &pid, ppath.clone());
+                    let added = crate::playlists::add_tracks(&mut list, &pid, &ppaths);
                     st.playlists.set(list);
                     st.playlist_picker_track.set(None);
-                    if added {
-                        st.notify(format!("Добавлено в плейлист «{pname}»"));
+                    st.playlist_picker_batch.set(None);
+                    if added > 0 {
+                        if single {
+                            st.notify(format!("Добавлено в плейлист «{pname}»"));
+                        } else {
+                            st.notify(format!("Добавлено {added} трек. в «{pname}»"));
+                        }
                     } else {
                         st.notify(format!("Уже есть в «{pname}»"));
                     }
@@ -230,7 +248,7 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
                             .child(Icon::new(icons::QUEUE_MUSIC).class("nav-icon"))
                             .child(
                                 DecoratedBox::new()
-                                    .class("grow")
+                                    .class("grow-clip")
                                     .child(Text::new(pl.name).max_lines(1).class("row-title")),
                             )
                             .child(Text::new(if already { "добавлен" } else { "+" }).class("row-sub")),
@@ -251,15 +269,16 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
                             .gap(8.0)
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child(
-                                DecoratedBox::new().class("grow").child(
+                                DecoratedBox::new().class("grow-clip").child(
                                     Column::new()
                                         .gap(2.0)
                                         .child(Text::new("Добавить в плейлист").class("card-title"))
-                                        .child(Text::new(track_name).max_lines(1).class("row-sub")),
+                                        .child(Text::new(label).max_lines(1).class("row-sub")),
                                 ),
                             )
                             .child(icon_button_sm(icons::CLOSE, "Закрыть", move || {
                                 st.playlist_picker_track.set(None);
+                                st.playlist_picker_batch.set(None);
                             })),
                     )
                     .child(list_col),
@@ -269,7 +288,10 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
     Box::new(
         DecoratedBox::new().class("modal-scrim").child(
             GestureDetector::new()
-                .on_click(move || st.playlist_picker_track.set(None))
+                .on_click(move || {
+                    st.playlist_picker_track.set(None);
+                    st.playlist_picker_batch.set(None);
+                })
                 .child(
                     Row::new()
                         .main_axis_alignment(MainAxisAlignment::Center)

@@ -71,6 +71,8 @@ pub struct RecognizedStyle {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SongPlan {
+    #[serde(default)]
+    pub session_name: String,
     pub title: String,
     #[serde(default)]
     pub artist: String,
@@ -207,7 +209,7 @@ impl AiJobState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReferenceMode {
     #[default]
     StyleOnly,
@@ -218,6 +220,8 @@ pub enum ReferenceMode {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RadioSession {
     pub active: bool,
+    pub session_id: Option<String>,
+    pub session_name: String,
     pub style_request: String,
     pub reference_path: Option<PathBuf>,
     pub recognized: Option<RecognizedStyle>,
