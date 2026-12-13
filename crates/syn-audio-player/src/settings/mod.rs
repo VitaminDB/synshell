@@ -17,6 +17,16 @@ pub struct Skill {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptPreset {
+    pub id: String,
+    pub name: String,
+    pub tag: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub instrumental: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub music_model: String,
@@ -31,6 +41,7 @@ pub struct Settings {
     pub generation_steps: u32,
     pub fullscreen: bool,
     pub skills: Vec<Skill>,
+    pub presets: Vec<PromptPreset>,
 }
 
 impl Default for Settings {
@@ -49,8 +60,84 @@ impl Default for Settings {
             generation_steps: 15,
             fullscreen: false,
             skills: default_skills(),
+            presets: default_presets(),
         }
     }
+}
+
+pub fn default_presets() -> Vec<PromptPreset> {
+    vec![
+        PromptPreset {
+            id: "ru-pop".into(),
+            name: "Русский поп".into(),
+            tag: "Поп · 122 BPM".into(),
+            prompt: "Играй современный русский танцевальный поп про ночной мегаполис: яркий запоминающийся припев, плотный бит 122 BPM, сочные синты и чистый выразительный вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-postpunk".into(),
+            name: "Русский постпанк".into(),
+            tag: "Постпанк · Холодная волна".into(),
+            prompt: "Играй атмосферный русский постпанк и холодную волну про панельки и ночные огни: реверб-гитара, ведущий плотный бас, драм-машина, глубокий меланхоличный баритон".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-rap-trap".into(),
+            name: "Русский трэп / рэп".into(),
+            tag: "Трэп · 808".into(),
+            prompt: "Играй жёсткий современный русский рэп и трэп про ночные улицы и кварталы: мощный глубокий 808-бас, быстрые хай-хэты, мрачные клавиши и уверенная хлёсткая читка".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-phonk".into(),
+            name: "Русский фонк / дрифт".into(),
+            tag: "Фонк · 135 BPM".into(),
+            prompt: "Играй агрессивный русский дрифт-фонк 135 BPM: перегруженный 808-бас, фирменный ковбелл, ночной драйв, отсечка и дерзкий энергичный русский вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-indie".into(),
+            name: "Русский инди".into(),
+            tag: "Инди-поп / рок".into(),
+            prompt: "Играй тёплый современный русский инди-рок про лето и свободу: живая звонкая электрогитара, мягкий аналоговый синт, искренний эмоциональный вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-deephouse".into(),
+            name: "Русский дип-хаус".into(),
+            tag: "Дип-хаус · 124 BPM".into(),
+            prompt: "Играй клубный русский дип-хаус 124 BPM: качающий глубокий саб-бас, гипнотические пэды, ночной танцпол до рассвета и чувственный гипнотический вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-alt-rock".into(),
+            name: "Русский альт-рок".into(),
+            tag: "Альт-рок · Гитары".into(),
+            prompt: "Играй мощный современный русский альтернативный рок: плотные перегруженные электрогитары, живые энергичные барабаны, сильный припев и эмоциональный надрывный вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "ru-rnb-soul".into(),
+            name: "Русский R&B / соул".into(),
+            tag: "R&B · Нео-соул".into(),
+            prompt: "Играй чувственный вечерний русский R&B и нео-соул: мягкий качающий грув, тёплое электропиано, глубокий бас и бархатный проникновенный вокал".into(),
+            instrumental: false,
+        },
+        PromptPreset {
+            id: "cyberpunk-synthwave".into(),
+            name: "Киберпанк синтвейв".into(),
+            tag: "Инструментал · Без слов".into(),
+            prompt: "Играй инструментальный киберпанк синтвейв и дарксинт без слов: мощные аналоговые арпеджио, ретро-бас, пробивные ударные 80-х и атмосфера неонового мегаполиса".into(),
+            instrumental: true,
+        },
+        PromptPreset {
+            id: "lofi-rain".into(),
+            name: "Lo-Fi дождь".into(),
+            tag: "Инструментал · Без слов".into(),
+            prompt: "Играй уютный расслабляющий lo-fi хип-хоп инструментал без вокала: тёплое электропиано, мягкий виниловый треск, неспешный бит и атмосфера ночного дождя".into(),
+            instrumental: true,
+        },
+    ]
 }
 
 pub fn default_skills() -> Vec<Skill> {
@@ -190,6 +277,9 @@ fn load_from_disk() -> Settings {
     }
     if s.generation_steps < 4 {
         s.generation_steps = 8;
+    }
+    if s.presets.is_empty() {
+        s.presets = default_presets();
     }
     s
 }

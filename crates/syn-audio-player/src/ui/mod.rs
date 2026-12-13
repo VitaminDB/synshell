@@ -42,8 +42,9 @@ pub fn root(st: St) -> W {
             return vec![];
         };
         vec![Box::new(
-            Column::new()
-                .cross_axis_alignment(CrossAxisAlignment::End)
+            Row::new()
+                .main_axis_alignment(MainAxisAlignment::End)
+                .cross_axis_alignment(CrossAxisAlignment::Start)
                 .child(
                     DecoratedBox::new().class("toast").child(
                         Row::new()
@@ -277,6 +278,53 @@ pub fn icon_button_sm(glyph: &str, tip: &str, on_click: impl Fn() + Send + Sync 
             .child(center(Icon::new(glyph).class("ib-sm-icon"))),
     );
     Box::new(Tooltip::new(btn, tip))
+}
+
+pub fn like_button(st: St, path: PathBuf, liked: bool) -> W {
+    let tip = if liked {
+        "Убрать из любимых"
+    } else {
+        "Добавить в любимые"
+    };
+    let btn = GestureDetector::new()
+        .on_click(move || st.toggle_like(&path))
+        .child(
+            DecoratedBox::new().class("ib-sm").child(center(
+                Icon::new(if liked {
+                    icons::FAVORITE
+                } else {
+                    icons::FAVORITE_BORDER
+                })
+                .class(if liked { "like-icon active" } else { "like-icon" }),
+            )),
+        );
+    Box::new(Tooltip::new(btn, tip))
+}
+
+pub fn stars_bar(st: St, path: PathBuf, stars: u8) -> W {
+    let mut row = Row::new()
+        .gap(1.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .class("stars-row");
+    for n in 1..=5u8 {
+        let p = path.clone();
+        let active = n <= stars;
+        let tip = format!("Оценка: {n} из 5");
+        let btn = GestureDetector::new()
+            .on_click(move || st.set_stars(&p, n))
+            .child(
+                DecoratedBox::new().class("star-btn").child(center(
+                    Icon::new(if active {
+                        icons::STAR
+                    } else {
+                        icons::STAR_BORDER
+                    })
+                    .class(if active { "star-icon active" } else { "star-icon" }),
+                )),
+            );
+        row = row.child(Tooltip::new(btn, &tip));
+    }
+    Box::new(row)
 }
 
 pub fn cover_box(

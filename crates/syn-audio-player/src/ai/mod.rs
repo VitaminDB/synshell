@@ -40,7 +40,19 @@ pub struct RecognizedStyle {
     #[serde(default)]
     pub mood: String,
     #[serde(default)]
+    pub energy: String,
+    #[serde(default)]
     pub vocals: String,
+    #[serde(default)]
+    pub vocal_gender: String,
+    #[serde(default)]
+    pub vocal_timbre: String,
+    #[serde(default)]
+    pub vocal_technique: String,
+    #[serde(default)]
+    pub voice_description: String,
+    #[serde(default)]
+    pub production: String,
     #[serde(default)]
     pub instruments: Vec<String>,
     #[serde(default)]

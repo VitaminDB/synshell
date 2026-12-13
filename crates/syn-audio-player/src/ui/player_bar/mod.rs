@@ -3,7 +3,7 @@ use syngui::widgets::*;
 
 use crate::library::format_time;
 use crate::state::{Page, Repeat, St};
-use crate::ui::{center, cover_box, icon_button_sm, icons, W};
+use crate::ui::{center, cover_box, icon_button_sm, icons, like_button, W};
 
 pub fn view(st: St) -> W {
     Box::new(Reactive::new(move || -> Vec<W> {
@@ -128,9 +128,12 @@ pub fn view(st: St) -> W {
             .main_axis_alignment(MainAxisAlignment::End)
             .cross_axis_alignment(CrossAxisAlignment::Center);
         if let Some(p) = track_path {
+            let liked = st.rating_of(&p).liked;
+            let p_like = p.clone();
             let p_sim = p.clone();
             let p_pl = p.clone();
             right = right
+                .child(like_button(st, p_like, liked))
                 .child(icon_button_sm(icons::AUTO_AWESOME, "Генерировать похожий трек (ИИ)", move || {
                     crate::ai::generate::quick_similar_track(st, p_sim.clone());
                 }))

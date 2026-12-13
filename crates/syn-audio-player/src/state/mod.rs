@@ -10,6 +10,7 @@ use crate::library::Track;
 use crate::playlists::Playlist;
 use crate::plugins::music::OnlineTrack;
 use crate::plugins::Plugin;
+use crate::ratings::{RatingsStore, TrackRating};
 use crate::settings::Settings;
 
 #[derive(Clone)]
@@ -41,6 +42,8 @@ pub enum Page {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibraryFilter {
     All,
+    Liked,
+    TopRated,
     AiOnly,
     Downloaded,
 }
@@ -50,6 +53,7 @@ pub enum SettingsSection {
     Models,
     Generation,
     Storage,
+    Presets,
     Skills,
     Plugins,
 }
@@ -105,6 +109,7 @@ pub struct St {
     pub scanning: RwSignal<bool>,
     pub search_query: RwSignal<String>,
     pub lib_filter: RwSignal<LibraryFilter>,
+    pub ratings: RwSignal<RatingsStore>,
     pub playlists: RwSignal<Vec<Playlist>>,
     pub new_playlist_name: RwSignal<String>,
     pub adding_playlist: RwSignal<bool>,
@@ -145,6 +150,10 @@ pub struct St {
     pub new_skill_name: RwSignal<String>,
     pub new_skill_desc: RwSignal<String>,
     pub new_skill_prompt: RwSignal<String>,
+    pub new_preset_name: RwSignal<String>,
+    pub new_preset_tag: RwSignal<String>,
+    pub new_preset_prompt: RwSignal<String>,
+    pub new_preset_inst: RwSignal<bool>,
     pub playlist_rename_text: RwSignal<String>,
     pub editing_playlist_id: RwSignal<Option<String>>,
     pub playlist_picker_track: RwSignal<Option<PathBuf>>,
@@ -154,6 +163,7 @@ impl St {
     pub fn new(direct: bool, window: RwSignal<syngui::window::WindowState>) -> Self {
         let settings = crate::settings::get();
         let playlists = crate::playlists::load();
+        let ratings = crate::ratings::load();
         let plugins = crate::plugins::music::plugins();
         let active_plugin = plugins.first().map(|p| p.id.clone()).unwrap_or_default();
         let start_page = if direct { Page::NowPlaying } else { Page::Library };
@@ -164,6 +174,7 @@ impl St {
             scanning: use_signal(!direct),
             search_query: use_signal(String::new()),
             lib_filter: use_signal(LibraryFilter::All),
+            ratings: use_signal(ratings),
             playlists: use_signal(playlists),
             new_playlist_name: use_signal(String::new()),
             adding_playlist: use_signal(false),
@@ -204,6 +215,10 @@ impl St {
             new_skill_name: use_signal(String::new()),
             new_skill_desc: use_signal(String::new()),
             new_skill_prompt: use_signal(String::new()),
+            new_preset_name: use_signal(String::new()),
+            new_preset_tag: use_signal(String::new()),
+            new_preset_prompt: use_signal(String::new()),
+            new_preset_inst: use_signal(false),
             playlist_rename_text: use_signal(String::new()),
             editing_playlist_id: use_signal(None),
             playlist_picker_track: use_signal(None),
@@ -239,5 +254,24 @@ impl St {
             .into_iter()
             .find(|t| t.path == cur)
             .or_else(|| Some(Track::from_path(cur)))
+    }
+
+    pub fn rating_of(&self, path: &std::path::Path) -> TrackRating {
+        self.ratings.get().get(path)
+    }
+
+    pub fn toggle_like(&self, path: &std::path::Path) {
+        let mut store = self.ratings.get_untracked();
+        let r = store.toggle_like(path);
+        self.ratings.set(store);
+        if r.liked {
+            self.notify("Добавлено в любимые ♥");
+        }
+    }
+
+    pub fn set_stars(&self, path: &std::path::Path, stars: u8) {
+        let mut store = self.ratings.get_untracked();
+        store.set_stars(path, stars);
+        self.ratings.set(store);
     }
 }

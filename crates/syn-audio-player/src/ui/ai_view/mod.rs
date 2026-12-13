@@ -135,13 +135,13 @@ pub fn view(st: St) -> W {
                             .child(Text::new(format!("Референс: {name}")).max_lines(1).class("attach-text")),
                     )
                     .child(
-                        Button::new("Узнать жанр")
+                        Button::new("Жанр и голос")
                             .class("btn-small")
                             .on_click(move || {
                                 let att = st.ai_attachment.get_untracked();
                                 crate::ai::generate::submit_user_prompt(
                                     st,
-                                    "Узнай жанр, стиль, BPM и инструменты этого трека".into(),
+                                    "Узнай жанр, стиль, BPM, инструменты и подробно опиши голос/вокал этого трека".into(),
                                     att,
                                 );
                             }),
@@ -165,17 +165,57 @@ pub fn view(st: St) -> W {
         )]
     });
 
-    let quick_chips = DecoratedBox::new().class("quick-chips").child(
-        Flex::row()
-            .wrap()
+    let quick_chips = Reactive::new(move || -> Vec<W> {
+        let presets = st.settings.get().presets;
+        let busy = st.ai_job.get().is_busy();
+        let mut row = Row::new()
             .gap(6.0)
-            .row_gap(6.0)
-            .child(quick_prompt(st, "Русский синтвейв", "Играй музыку в стиле ночной русский синтвейв"))
-            .child(quick_prompt(st, "Инди-рок", "Играй современный русский инди-рок с живой гитарой"))
-            .child(quick_prompt(st, "Фонк / дрифт", "Сгенери энергичный фонк 130 BPM"))
-            .child(quick_prompt(st, "Lo-Fi без слов", "Играй спокойный lo-fi инструментал без слов для работы"))
-            .child(quick_prompt(st, "Поп-хит", "Сочини и включи современный русский танцевальный поп-хит")),
-    );
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+        for p in presets {
+            let p_click = p.clone();
+            let tip = p.prompt.clone();
+            let chip = GestureDetector::new()
+                .on_click(move || {
+                    if !busy {
+                        crate::ai::generate::launch_preset(st, p_click.clone());
+                    }
+                })
+                .child(
+                    DecoratedBox::new().class("preset-chip").child(
+                        Row::new()
+                            .gap(6.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Icon::new(icons::FLASH_ON).class("preset-icon"))
+                            .child(
+                                Column::new()
+                                    .gap(1.0)
+                                    .child(Text::new(p.name).class("preset-name"))
+                                    .child(Text::new(p.tag).class("preset-tag")),
+                            ),
+                    ),
+                );
+            row = row.child(Tooltip::new(chip, &tip));
+        }
+        vec![Box::new(
+            DecoratedBox::new().class("quick-chips").child(
+                Column::new()
+                    .gap(5.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(
+                        Row::new()
+                            .gap(6.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Text::new("БЫСТРЫЕ ПРЕСЕТЫ (КЛИК → СРАЗУ ГЕНЕРАЦИЯ)").class("section-title"))
+                            .child(DecoratedBox::new().class("grow"))
+                            .child(icon_button_sm(icons::EDIT, "Настроить пресеты", move || {
+                                st.settings_section.set(crate::state::SettingsSection::Presets);
+                                st.open_page(Page::Settings);
+                            })),
+                    )
+                    .child(ScrollView::new().horizontal().child(row)),
+            ),
+        )]
+    });
 
     let input_box = Reactive::new(move || -> Vec<W> {
         let busy = st.ai_job.get().is_busy();
@@ -265,21 +305,6 @@ pub fn view(st: St) -> W {
     )
 }
 
-fn quick_prompt(st: St, label: &str, prompt: &'static str) -> W {
-    Box::new(
-        GestureDetector::new()
-            .on_click(move || {
-                let att = st.ai_attachment.get_untracked();
-                crate::ai::generate::submit_user_prompt(st, prompt.to_string(), att);
-            })
-            .child(
-                DecoratedBox::new()
-                    .class("chip")
-                    .child(Text::new(label).class("chip-text")),
-            ),
-    )
-}
-
 fn message_card(st: St, m: ChatMessage) -> W {
     let is_user = m.role == ChatRole::User;
     let mut col = Column::new()
@@ -343,8 +368,11 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
     if !rec.mood.is_empty() {
         badges = badges.child(meta_pill("Настроение", &rec.mood));
     }
-    if !rec.vocals.is_empty() {
-        badges = badges.child(meta_pill("Вокал", &rec.vocals));
+    if !rec.energy.is_empty() {
+        badges = badges.child(meta_pill("Энергия", &rec.energy));
+    }
+    if !rec.language.is_empty() {
+        badges = badges.child(meta_pill("Язык", &rec.language));
     }
 
     let rec_gen = rec.clone();
@@ -353,10 +381,47 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .child(badges);
 
+    let has_voice = !rec.voice_description.is_empty()
+        || !rec.vocals.is_empty()
+        || !rec.vocal_timbre.is_empty()
+        || !rec.vocal_technique.is_empty();
+    if has_voice {
+        let mut v_pills = Flex::row().wrap().gap(6.0).row_gap(6.0);
+        if !rec.vocal_gender.is_empty() {
+            v_pills = v_pills.child(meta_pill("Пол", &rec.vocal_gender));
+        } else if !rec.vocals.is_empty() {
+            v_pills = v_pills.child(meta_pill("Вокал", &rec.vocals));
+        }
+        if !rec.vocal_timbre.is_empty() {
+            v_pills = v_pills.child(meta_pill("Тембр", &rec.vocal_timbre));
+        }
+        if !rec.vocal_technique.is_empty() {
+            v_pills = v_pills.child(meta_pill("Техника", &rec.vocal_technique));
+        }
+        let mut v_col = Column::new()
+            .gap(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(
+                Row::new()
+                    .gap(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(Icon::new(icons::MIC).class("voice-icon"))
+                    .child(Text::new("ГОЛОС И ВОКАЛ").class("section-title")),
+            )
+            .child(v_pills);
+        if !rec.voice_description.is_empty() {
+            v_col = v_col.child(Text::new(rec.voice_description.clone()).class("chat-text"));
+        }
+        col = col.child(DecoratedBox::new().class("voice-box").child(v_col));
+    }
+
     if !rec.instruments.is_empty() {
         col = col.child(
             Text::new(format!("Инструменты: {}", rec.instruments.join(", "))).class("row-sub"),
         );
+    }
+    if !rec.production.is_empty() {
+        col = col.child(Text::new(format!("Продакшн: {}", rec.production)).class("row-sub"));
     }
     if !rec.summary.is_empty() {
         col = col.child(Text::new(rec.summary.clone()).class("note"));

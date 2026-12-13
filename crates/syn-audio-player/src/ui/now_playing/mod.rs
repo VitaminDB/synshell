@@ -3,7 +3,7 @@ use syngui::widgets::*;
 
 use crate::library::format_time;
 use crate::state::{Repeat, St};
-use crate::ui::{center, cover_box, icon_button, icons, W};
+use crate::ui::{center, cover_box, icon_button, icons, like_button, stars_bar, W};
 
 pub fn view(st: St) -> W {
     let header = DecoratedBox::new().class("topbar").child(
@@ -116,33 +116,44 @@ pub fn view(st: St) -> W {
             );
 
         if let Some(p) = path.clone() {
+            let r = st.rating_of(&p);
+            let p_like = p.clone();
+            let p_star = p.clone();
             let p_rec = p.clone();
             let p_sim = p.clone();
             let p_pl = p.clone();
-            left = left.child(
-                Flex::row()
-                    .wrap()
-                    .gap(8.0)
-                    .row_gap(8.0)
-                    .child(
-                        Button::new("Узнать жанр")
-                            .icon(icons::PSYCHOLOGY)
-                            .class("btn-small")
-                            .on_click(move || crate::ai::generate::quick_recognize_track(st, p_rec.clone())),
-                    )
-                    .child(
-                        Button::new("Похожий (ИИ)")
-                            .icon(icons::AUTO_AWESOME)
-                            .class("btn-small btn-primary")
-                            .on_click(move || crate::ai::generate::quick_similar_track(st, p_sim.clone())),
-                    )
-                    .child(
-                        Button::new("В плейлист")
-                            .icon(icons::PLAYLIST_ADD)
-                            .class("btn-small")
-                            .on_click(move || st.playlist_picker_track.set(Some(p_pl.clone()))),
-                    ),
-            );
+            left = left
+                .child(
+                    Row::new()
+                        .gap(10.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(like_button(st, p_like, r.liked))
+                        .child(stars_bar(st, p_star, r.stars)),
+                )
+                .child(
+                    Flex::row()
+                        .wrap()
+                        .gap(8.0)
+                        .row_gap(8.0)
+                        .child(
+                            Button::new("Жанр и голос")
+                                .icon(icons::PSYCHOLOGY)
+                                .class("btn-small")
+                                .on_click(move || crate::ai::generate::quick_recognize_track(st, p_rec.clone())),
+                        )
+                        .child(
+                            Button::new("Похожий (ИИ)")
+                                .icon(icons::AUTO_AWESOME)
+                                .class("btn-small btn-primary")
+                                .on_click(move || crate::ai::generate::quick_similar_track(st, p_sim.clone())),
+                        )
+                        .child(
+                            Button::new("В плейлист")
+                                .icon(icons::PLAYLIST_ADD)
+                                .class("btn-small")
+                                .on_click(move || st.playlist_picker_track.set(Some(p_pl.clone()))),
+                        ),
+                );
         }
 
         let right_panel = meta_and_lyrics_panel(meta);
@@ -196,11 +207,25 @@ fn meta_and_lyrics_panel(meta: Option<crate::library::TrackMeta>) -> W {
                 .child(Text::new(format!("{bpm} BPM")).class("meta-pill-text")),
         );
     }
+    if !m.key.is_empty() {
+        pills = pills.child(
+            DecoratedBox::new()
+                .class("meta-pill")
+                .child(Text::new(format!("Тональность: {}", m.key)).class("meta-pill-text")),
+        );
+    }
     if !m.mood.is_empty() {
         pills = pills.child(
             DecoratedBox::new()
                 .class("meta-pill")
                 .child(Text::new(m.mood.clone()).class("meta-pill-text")),
+        );
+    }
+    if !m.vocals.is_empty() {
+        pills = pills.child(
+            DecoratedBox::new()
+                .class("meta-pill")
+                .child(Text::new(format!("Вокал: {}", m.vocals)).class("meta-pill-text")),
         );
     }
     if !m.model.is_empty() {
@@ -214,8 +239,36 @@ fn meta_and_lyrics_panel(meta: Option<crate::library::TrackMeta>) -> W {
     let mut col = Column::new()
         .gap(12.0)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .child(Text::new("Метаданные и текст песни").class("card-title"))
+        .child(Text::new("Метаданные, голос и текст песни").class("card-title"))
         .child(pills);
+
+    if !m.voice_description.is_empty() {
+        col = col.child(
+            DecoratedBox::new().class("voice-box").child(
+                Column::new()
+                    .gap(4.0)
+                    .child(
+                        Row::new()
+                            .gap(6.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Icon::new(icons::MIC).class("voice-icon"))
+                            .child(Text::new("ОПИСАНИЕ ГОЛОСА").class("section-title")),
+                    )
+                    .child(Text::new(m.voice_description).class("chat-text")),
+            ),
+        );
+    }
+
+    if !m.production.is_empty() {
+        col = col.child(
+            DecoratedBox::new().class("lyrics-snippet").child(
+                Column::new()
+                    .gap(4.0)
+                    .child(Text::new("ПРОДАКШН И СВЕДЕНИЕ").class("section-title"))
+                    .child(Text::new(m.production).class("note")),
+            ),
+        );
+    }
 
     if !m.style.is_empty() {
         col = col.child(

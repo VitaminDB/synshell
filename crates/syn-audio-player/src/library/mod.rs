@@ -22,6 +22,14 @@ pub struct TrackMeta {
     #[serde(default)]
     pub bpm: Option<u32>,
     #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub vocals: String,
+    #[serde(default)]
+    pub voice_description: String,
+    #[serde(default)]
+    pub production: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub lyrics: String,

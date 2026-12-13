@@ -4,8 +4,9 @@ use syngui::input::DragData;
 use syngui::prelude::*;
 
 use crate::library::{format_time, Track};
+use crate::ratings::TrackRating;
 use crate::state::{Page, St};
-use crate::ui::{center, icon_button_sm, icons, DRAG_PLAYLIST_ITEM, DRAG_TRACK, W};
+use crate::ui::{center, icon_button_sm, icons, like_button, stars_bar, DRAG_PLAYLIST_ITEM, DRAG_TRACK, W};
 
 pub fn view(st: St, playlist_id: String) -> W {
     let pid = playlist_id.clone();
@@ -20,6 +21,7 @@ pub fn view(st: St, playlist_id: String) -> W {
         };
 
         let all_tracks = st.tracks.get();
+        let ratings = st.ratings.get();
         let current = st.current.get();
         let editing = st.editing_playlist_id.get().as_deref() == Some(pl.id.as_str());
 
@@ -54,7 +56,8 @@ pub fn view(st: St, playlist_id: String) -> W {
                     .cloned()
                     .unwrap_or_else(|| Track::from_path(path.clone()));
                 let active = current.as_ref() == Some(path);
-                col = col.child(playlist_row(st, pl.id.clone(), idx, track, active, queue.clone()));
+                let rating = ratings.get(path);
+                col = col.child(playlist_row(st, pl.id.clone(), idx, track, rating, active, queue.clone()));
             }
             Box::new(ScrollView::new().vertical().child(col))
         };
@@ -171,10 +174,13 @@ fn playlist_row(
     playlist_id: String,
     index: usize,
     t: Track,
+    rating: TrackRating,
     active: bool,
     queue: Vec<PathBuf>,
 ) -> W {
     let p_play = t.path.clone();
+    let p_like = t.path.clone();
+    let p_star = t.path.clone();
     let id_rm = playlist_id.clone();
     let id_drop = playlist_id.clone();
     let sub = t.subtitle();
@@ -218,6 +224,8 @@ fn playlist_row(
                 .gap(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .child(DecoratedBox::new().class("grow").child(drag_item))
+                .child(like_button(st, p_like, rating.liked))
+                .child(stars_bar(st, p_star, rating.stars))
                 .child(Text::new(dur).class("row-dur"))
                 .child(icon_button_sm(icons::CLOSE, "Убрать из плейлиста", move || {
                     let mut list = st.playlists.get_untracked();

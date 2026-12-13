@@ -227,13 +227,19 @@ pub fn compose_song_plan(
 
     if let Some(rec) = recognized {
         prompt.push_str(&format!(
-            "\nАнализ аудио-референса (сохрани этот стиль, энергию и продакшн, но напиши новую оригинальную композицию):\n- Жанр: {} ({})\n- BPM: {:?}\n- Тональность: {}\n- Настроение: {}\n- Вокал: {}\n- Инструменты: {}\n- Теги звучания: {}\n- Описание: {}\n",
+            "\nАнализ аудио-референса (сохрани этот стиль, характер голоса, энергию и продакшн, но напиши новую оригинальную композицию):\n- Жанр: {} ({})\n- BPM: {:?}\n- Тональность: {}\n- Настроение / энергия: {} ({})\n- Вокал: {} | Пол: {} | Тембр: {} | Техника: {}\n- Подробное описание голоса: {}\n- Продакшн и сведение: {}\n- Инструменты: {}\n- Теги звучания: {}\n- Описание: {}\n",
             rec.genre,
             rec.subgenre,
             rec.bpm,
             rec.key,
             rec.mood,
+            rec.energy,
             rec.vocals,
+            rec.vocal_gender,
+            rec.vocal_timbre,
+            rec.vocal_technique,
+            rec.voice_description,
+            rec.production,
             rec.instruments.join(", "),
             rec.style_tags,
             rec.summary

@@ -4,6 +4,7 @@ mod library;
 mod player;
 mod playlists;
 mod plugins;
+mod ratings;
 mod settings;
 mod state;
 mod ui;

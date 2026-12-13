@@ -5,7 +5,7 @@ use syngui::prelude::*;
 use syngui::widgets::*;
 
 use crate::ai::ModelOption;
-use crate::settings::{Settings, Skill};
+use crate::settings::{PromptPreset, Settings, Skill};
 use crate::state::{SettingsSection, St};
 use crate::ui::{icon_button_sm, icons, W};
 
@@ -21,6 +21,7 @@ pub fn view(st: St) -> W {
             (SettingsSection::Models, icons::AUTO_AWESOME, "Модели ИИ"),
             (SettingsSection::Generation, icons::TUNE, "Генерация и лимиты"),
             (SettingsSection::Storage, icons::FOLDER_OPEN, "Папки и метаданные"),
+            (SettingsSection::Presets, icons::FLASH_ON, "Пресеты промптов"),
             (SettingsSection::Skills, icons::PSYCHOLOGY, "Скиллы ИИ"),
             (SettingsSection::Plugins, icons::EXTENSION, "Плагины Rhai"),
         ];
@@ -63,6 +64,7 @@ pub fn view(st: St) -> W {
             SettingsSection::Models => models_section(st, &s),
             SettingsSection::Generation => generation_section(st, &s),
             SettingsSection::Storage => storage_section(st, &s),
+            SettingsSection::Presets => presets_section(st, &s),
             SettingsSection::Skills => skills_section(st, &s),
             SettingsSection::Plugins => plugins_section(st),
         };
@@ -377,6 +379,151 @@ fn folder_row(
                 .child(Button::new("Выбрать...").class("btn-small").on_click(on_pick))
                 .child(icon_button_sm(icons::FOLDER_OPEN, "Открыть папку", on_open)),
         ),
+    )
+}
+
+fn presets_section(st: St, s: &Settings) -> W {
+    let mut list_col = Column::new()
+        .gap(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+
+    for pr in &s.presets {
+        let p_run = pr.clone();
+        let id_del = pr.id.clone();
+        list_col = list_col.child(
+            DecoratedBox::new().class("skill-item").child(
+                Column::new()
+                    .gap(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(
+                        Row::new()
+                            .gap(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Icon::new(icons::FLASH_ON).class("preset-icon"))
+                            .child(
+                                DecoratedBox::new().class("grow").child(
+                                    Column::new()
+                                        .gap(1.0)
+                                        .child(Text::new(pr.name.clone()).class("set-label"))
+                                        .child(Text::new(pr.tag.clone()).class("row-sub")),
+                                ),
+                            )
+                            .child(
+                                Button::new("Запустить")
+                                    .icon(icons::PLAY)
+                                    .class("btn-small btn-primary")
+                                    .on_click(move || crate::ai::generate::launch_preset(st, p_run.clone())),
+                            )
+                            .child(icon_button_sm(icons::DELETE, "Удалить пресет", move || {
+                                let id = id_del.clone();
+                                apply_settings(st, |cfg| cfg.presets.retain(|x| x.id != id));
+                            })),
+                    )
+                    .child(Text::new(pr.prompt.clone()).class("skill-prompt")),
+            ),
+        );
+    }
+
+    let name_val = st.new_preset_name.get_untracked();
+    let tag_val = st.new_preset_tag.get_untracked();
+    let prompt_val = st.new_preset_prompt.get_untracked();
+    let inst_val = st.new_preset_inst.get();
+
+    let add_form = Column::new()
+        .gap(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(
+            Row::new()
+                .gap(8.0)
+                .child(
+                    DecoratedBox::new().class("grow").child(
+                        TextField::with_text(name_val)
+                            .placeholder("Название (например: «Русский драм-н-бэйс»)")
+                            .on_change(move |v| st.new_preset_name.set(v.to_string())),
+                    ),
+                )
+                .child(
+                    TextField::with_text(tag_val)
+                        .width(200.0)
+                        .placeholder("Метка (например: «DnB · 174 BPM»)")
+                        .on_change(move |v| st.new_preset_tag.set(v.to_string())),
+                ),
+        )
+        .child(
+            DecoratedBox::new().class("skill-editor-wrap").child(
+                MultilineTextEdit::new()
+                    .text(prompt_val)
+                    .placeholder("Промпт стиля для ИИ-диджея...")
+                    .rows(3)
+                    .on_change(move |v| st.new_preset_prompt.set(v.to_string())),
+            ),
+        )
+        .child(toggle_row(
+            "Инструментал (без вокала)",
+            "Создавать трек без текста и голоса",
+            inst_val,
+            move |v| st.new_preset_inst.set(v),
+        ))
+        .child(
+            Row::new()
+                .gap(8.0)
+                .child(
+                    Button::new("Добавить пресет")
+                        .icon(icons::ADD)
+                        .class("btn-small btn-primary")
+                        .on_click(move || {
+                            let name = st.new_preset_name.get_untracked().trim().to_string();
+                            let tag = st.new_preset_tag.get_untracked().trim().to_string();
+                            let prompt = st.new_preset_prompt.get_untracked().trim().to_string();
+                            let instrumental = st.new_preset_inst.get_untracked();
+                            if name.is_empty() || prompt.is_empty() {
+                                st.notify("Укажите название и промпт пресета");
+                                return;
+                            }
+                            let ts = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0);
+                            apply_settings(st, |cfg| {
+                                cfg.presets.push(PromptPreset {
+                                    id: format!("preset-{ts}"),
+                                    name,
+                                    tag: if tag.is_empty() { "Свой стиль".into() } else { tag },
+                                    prompt,
+                                    instrumental,
+                                });
+                            });
+                            st.new_preset_name.set(String::new());
+                            st.new_preset_tag.set(String::new());
+                            st.new_preset_prompt.set(String::new());
+                            st.new_preset_inst.set(false);
+                            st.notify("Пресет добавлен");
+                        }),
+                )
+                .child(
+                    Button::new("Сбросить стандартные (10 стилей)")
+                        .class("btn-small")
+                        .on_click(move || {
+                            apply_settings(st, |cfg| cfg.presets = crate::settings::default_presets());
+                            st.notify("Стандартные пресеты восстановлены");
+                        }),
+                ),
+        );
+
+    Box::new(
+        Column::new()
+            .gap(14.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(card(
+                "Быстрые пресеты промптов",
+                "Появляются в «ИИ-Диджее» над строкой ввода: один клик — и LLM сразу сочиняет и запускает генерацию трека.",
+                list_col,
+            ))
+            .child(card(
+                "Добавить свой пресет",
+                "Сохраните любимый стиль или настроение для быстрого запуска в один клик.",
+                add_form,
+            )),
     )
 }
 

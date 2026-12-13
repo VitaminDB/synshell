@@ -348,7 +348,48 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 }
 .attach-text { font-size: 13px; font-weight: 600; color: var(--fg); }
 
-.quick-chips { padding: 6px 18px 4px 18px; }
+.quick-chips {
+    padding: 8px 18px 8px 18px;
+    border-top-width: 1px;
+    border-color: var(--border);
+    background-color: var(--bg);
+}
+.preset-chip {
+    padding: 7px 12px;
+    border-radius: 10px;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.preset-chip:hover {
+    background-color: var(--accent-soft);
+    border-color: var(--accent);
+}
+.preset-icon { font-size: 16px; color: var(--accent); }
+.preset-name { font-size: 12px; font-weight: 700; color: var(--fg); }
+.preset-tag { font-size: 10px; color: var(--muted); }
+
+.voice-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background-color: var(--accent-soft);
+    border: 1px solid var(--accent);
+}
+.voice-icon { font-size: 16px; color: var(--accent); }
+
+.like-icon { font-size: 18px; color: var(--muted); }
+.like-icon.active { color: #F43F5E; }
+
+.stars-row { padding: 0px 4px; }
+.star-btn {
+    width: 22px;
+    height: 28px;
+    border-radius: 6px;
+}
+.star-btn:hover { background-color: var(--hover); }
+.star-icon { font-size: 16px; color: var(--muted); }
+.star-icon.active { color: #F59E0B; }
+
 .ai-composer {
     padding: 10px 18px 14px 18px;
     border-top-width: 1px;

@@ -89,18 +89,24 @@ pub fn analyze_audio(
     let model = pick_recognition_model(&mut client, preferred_model)?;
 
     let question = concat!(
-        "Проанализируй этот музыкальный фрагмент и верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков со следующими полями:\n",
+        "Проанализируй этот музыкальный фрагмент максимально подробно (включая детальное описание голоса и вокала) и верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
         "{\n",
         "  \"genre\": \"основной жанр на русском\",\n",
-        "  \"subgenre\": \"поджанр или стиль\",\n",
+        "  \"subgenre\": \"поджанр или направление\",\n",
         "  \"bpm\": 120,\n",
         "  \"key\": \"тональность (например Am)\",\n",
         "  \"mood\": \"настроение и атмосфера на русском\",\n",
-        "  \"vocals\": \"тип вокала (мужской/женский/инструментал, манера)\",\n",
+        "  \"energy\": \"уровень энергии (спокойный / средний / высокий / взрывной)\",\n",
+        "  \"vocals\": \"кратко: пол и тип вокала или Инструментал без вокала\",\n",
+        "  \"vocal_gender\": \"мужской / женский / дуэт / хор / инструментал\",\n",
+        "  \"vocal_timbre\": \"тембр голоса (например: тёплый баритон с лёгкой хрипотцой, звонкое сопрано, глубокий низкий, воздушный фальцет)\",\n",
+        "  \"vocal_technique\": \"манера и техника (чистый вокал, рэп-читка, скрим, шёпот, автотюн, дабл-трек, реверб, бэк-вокал)\",\n",
+        "  \"voice_description\": \"подробное описание голоса в 2-3 предложениях на русском: тембр, высота, эмоциональная окраска, подача, эффекты и обработка голоса (если инструментал — напиши, что вокала нет)\",\n",
+        "  \"production\": \"описание звучания и сведения (плотность микса, бас, ударные, эффекты, акустика/электроника)\",\n",
         "  \"instruments\": [\"инструмент 1\", \"инструмент 2\"],\n",
         "  \"language\": \"язык вокала или instrumental\",\n",
-        "  \"style_tags\": \"dense English music production tags for ACE Step generator: genre, subgenre, BPM, vocal style, drums, bass, lead instruments, atmosphere\",\n",
-        "  \"summary\": \"краткое описание звучания трека в 2 предложениях на русском\"\n",
+        "  \"style_tags\": \"dense English music production tags for ACE Step generator including vocal timbre, gender, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere\",\n",
+        "  \"summary\": \"общее резюме трека в 2 предложениях на русском\"\n",
         "}"
     );
 
@@ -110,7 +116,7 @@ pub fn analyze_audio(
         path: clip.display().to_string(),
     });
 
-    let res = client.generate(&model, vec![msg], 1024, Some(0.2), |_| {});
+    let res = client.generate(&model, vec![msg], 1400, Some(0.2), |_| {});
     let _ = std::fs::remove_file(&clip);
     cancel.set_canceller(None);
 
@@ -138,7 +144,13 @@ fn parse_recognized(raw: &str) -> RecognizedStyle {
         bpm: infer_bpm(cleaned),
         key: String::new(),
         mood: String::new(),
+        energy: String::new(),
         vocals: String::new(),
+        vocal_gender: String::new(),
+        vocal_timbre: String::new(),
+        vocal_technique: String::new(),
+        voice_description: String::new(),
+        production: String::new(),
         instruments: Vec::new(),
         language: String::new(),
         style_tags: summary.clone(),

@@ -6,7 +6,7 @@ use syngui::async_runtime::run_on_main_thread;
 
 use crate::ai::{dj, recognize, AiJobState, ChatMessage, RecognizedStyle, RadioSession, SongPlan};
 use crate::library::{self, Track, TrackMeta};
-use crate::settings::Settings;
+use crate::settings::{PromptPreset, Settings};
 use crate::state::{CancelSlot, St};
 
 fn sanitize_filename(name: &str) -> String {
@@ -116,6 +116,10 @@ fn synthesize_plan(
         style: plan.style_prompt.clone(),
         mood: plan.mood.clone(),
         bpm: plan.bpm,
+        key: String::new(),
+        vocals: String::new(),
+        voice_description: String::new(),
+        production: String::new(),
         tags: plan
             .style_prompt
             .split(',')
@@ -231,12 +235,67 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
 
 pub fn quick_recognize_track(st: St, path: PathBuf) {
     st.open_page(crate::state::Page::AiStudio);
-    submit_user_prompt(st, "Узнай жанр, BPM, инструменты и стиль этого трека".into(), Some(path));
+    submit_user_prompt(
+        st,
+        "Узнай жанр, стиль, BPM, инструменты и подробно опиши голос/вокал этого трека".into(),
+        Some(path),
+    );
 }
 
 pub fn quick_similar_track(st: St, path: PathBuf) {
     st.open_page(crate::state::Page::AiStudio);
     submit_user_prompt(st, "Генери мне песни в том же стиле".into(), Some(path));
+}
+
+pub fn launch_preset(st: St, preset: PromptPreset) {
+    if st.ai_job.get_untracked().is_busy() {
+        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+        return;
+    }
+    st.open_page(crate::state::Page::AiStudio);
+    st.ai_messages.update(|v| {
+        v.push(ChatMessage::user(
+            format!("Пресет «{}»: {}", preset.name, preset.prompt),
+            None,
+        ));
+    });
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let settings = st.settings.get_untracked();
+    let continuous = settings.auto_generate_next;
+    st.ai_job.set(AiJobState::Working {
+        stage: format!("{} сочиняет в стиле «{}»...", settings.llm_model, preset.name),
+        step: 0,
+        total: 0,
+        background: false,
+    });
+    std::thread::Builder::new()
+        .name("sap-ai-preset".into())
+        .spawn(move || {
+            let res = run_generation_session(
+                st,
+                preset.prompt,
+                None,
+                None,
+                continuous,
+                preset.instrumental,
+                None,
+                settings,
+                cancel.clone(),
+            );
+            run_on_main_thread(move || {
+                if let Err(e) = res {
+                    if !cancel.is_cancelled() {
+                        st.ai_messages
+                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
+                    }
+                }
+                if !st.radio.get_untracked().pregenerating {
+                    st.ai_job.set(AiJobState::Idle);
+                }
+            });
+        })
+        .ok();
 }
 
 pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
@@ -399,6 +458,18 @@ fn save_recognized_to_track(st: St, path: &Path, rec: &RecognizedStyle, save_dis
                 }
                 if !rec_clone.mood.is_empty() {
                     meta.mood = rec_clone.mood.clone();
+                }
+                if !rec_clone.key.is_empty() {
+                    meta.key = rec_clone.key.clone();
+                }
+                if !rec_clone.vocals.is_empty() {
+                    meta.vocals = rec_clone.vocals.clone();
+                }
+                if !rec_clone.voice_description.is_empty() {
+                    meta.voice_description = rec_clone.voice_description.clone();
+                }
+                if !rec_clone.production.is_empty() {
+                    meta.production = rec_clone.production.clone();
                 }
                 if !rec_clone.style_tags.is_empty() {
                     meta.style = rec_clone.style_tags.clone();
