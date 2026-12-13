@@ -5,7 +5,8 @@ use synaptixd::{Client, Params};
 use syngui::async_runtime::run_on_main_thread;
 
 use crate::ai::{
-    dj, recognize, AiJobState, ChatMessage, RadioSession, RecognizedStyle, ReferenceMode, SongPlan,
+    dj, recognize, AiJobState, ChatMessage, ChatRole, RadioSession, RecognizedStyle, ReferenceMode,
+    SongPlan,
 };
 use crate::library::{self, Track, TrackMeta};
 use crate::settings::{PromptPreset, Settings};
@@ -226,15 +227,58 @@ fn insert_track_in_library(st: St, track: Track) {
     });
 }
 
+fn fresh_cancel(st: St) -> CancelSlot {
+    let cancel = CancelSlot::default();
+    st.ai_cancel.set(cancel.clone());
+    cancel
+}
+
+fn preempt_background_or_reject(st: St) -> bool {
+    match st.ai_job.get_untracked() {
+        AiJobState::Working { background: false, .. } => {
+            st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Отмена»");
+            false
+        }
+        AiJobState::Working { background: true, .. } => {
+            st.ai_cancel.get_untracked().cancel();
+            st.radio.update(|r| r.pregenerating = false);
+            st.ai_job.set(AiJobState::Idle);
+            true
+        }
+        AiJobState::Idle => true,
+    }
+}
+
 pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
-    if st.ai_job.get_untracked().is_busy() {
-        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+    if !preempt_background_or_reject(st) {
         return;
     }
     let clean = text.trim().to_string();
     if clean.is_empty() && attachment.is_none() {
         return;
     }
+
+    let recent_chat: Vec<String> = st
+        .ai_messages
+        .get_untracked()
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .map(|m| {
+            let who = match m.role {
+                ChatRole::User => "Пользователь",
+                ChatRole::Assistant => "ИИ-Диджей",
+            };
+            let body: String = m.text.chars().take(180).collect();
+            if let Some(ref title) = m.track_title {
+                format!("{who}: {body} [трек: {title}]")
+            } else {
+                format!("{who}: {body}")
+            }
+        })
+        .collect();
+    let radio_snapshot = st.radio.get_untracked();
 
     st.ai_messages.update(|v| {
         v.push(ChatMessage::user(
@@ -249,8 +293,7 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
     st.ai_input.set(String::new());
     st.ai_attachment.set(None);
 
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let settings = st.settings.get_untracked();
     let currently_playing = st.current.get_untracked().map(|p| {
         let label = st
@@ -276,13 +319,23 @@ pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
     std::thread::Builder::new()
         .name("sap-ai-dj".into())
         .spawn(move || {
-            let result = run_dj_flow(st, clean, attachment, currently_playing, settings, cancel.clone());
+            let result = run_dj_flow(
+                st,
+                clean,
+                attachment,
+                currently_playing,
+                radio_snapshot,
+                recent_chat,
+                settings,
+                cancel.clone(),
+            );
             run_on_main_thread(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 if let Err(e) = result {
-                    if !cancel.is_cancelled() {
-                        st.ai_messages
-                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
-                    }
+                    st.ai_messages
+                        .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
                 }
                 if !st.radio.get_untracked().pregenerating {
                     st.ai_job.set(AiJobState::Idle);
@@ -307,8 +360,7 @@ pub fn quick_similar_track(st: St, path: PathBuf) {
 }
 
 pub fn launch_preset(st: St, preset: PromptPreset) {
-    if st.ai_job.get_untracked().is_busy() {
-        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+    if !preempt_background_or_reject(st) {
         return;
     }
     st.open_page(crate::state::Page::AiStudio);
@@ -318,8 +370,7 @@ pub fn launch_preset(st: St, preset: PromptPreset) {
             None,
         ));
     });
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let settings = st.settings.get_untracked();
     let continuous = settings.auto_generate_next;
     st.ai_job.set(AiJobState::Working {
@@ -344,11 +395,12 @@ pub fn launch_preset(st: St, preset: PromptPreset) {
                 cancel.clone(),
             );
             run_on_main_thread(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 if let Err(e) = res {
-                    if !cancel.is_cancelled() {
-                        st.ai_messages
-                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
-                    }
+                    st.ai_messages
+                        .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
                 }
                 if !st.radio.get_untracked().pregenerating {
                     st.ai_job.set(AiJobState::Idle);
@@ -359,12 +411,10 @@ pub fn launch_preset(st: St, preset: PromptPreset) {
 }
 
 pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
-    if st.ai_job.get_untracked().is_busy() {
-        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+    if !preempt_background_or_reject(st) {
         return;
     }
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let settings = st.settings.get_untracked();
     st.ai_job.set(AiJobState::Working {
         stage: "Сочиняю песню в этом стиле...".into(),
@@ -388,11 +438,12 @@ pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Op
                 cancel.clone(),
             );
             run_on_main_thread(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 if let Err(e) = res {
-                    if !cancel.is_cancelled() {
-                        st.ai_messages
-                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
-                    }
+                    st.ai_messages
+                        .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
                 }
                 if !st.radio.get_untracked().pregenerating {
                     st.ai_job.set(AiJobState::Idle);
@@ -407,12 +458,10 @@ pub fn generate_inspired_by_recognized(
     rec: RecognizedStyle,
     reference_path: Option<PathBuf>,
 ) {
-    if st.ai_job.get_untracked().is_busy() {
-        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+    if !preempt_background_or_reject(st) {
         return;
     }
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let settings = st.settings.get_untracked();
     st.ai_job.set(AiJobState::Working {
         stage: format!("{} сочиняет новую песню по мотивам текста...", settings.llm_model),
@@ -436,11 +485,12 @@ pub fn generate_inspired_by_recognized(
                 cancel.clone(),
             );
             run_on_main_thread(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 if let Err(e) = res {
-                    if !cancel.is_cancelled() {
-                        st.ai_messages
-                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
-                    }
+                    st.ai_messages
+                        .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
                 }
                 if !st.radio.get_untracked().pregenerating {
                     st.ai_job.set(AiJobState::Idle);
@@ -451,12 +501,10 @@ pub fn generate_inspired_by_recognized(
 }
 
 pub fn remix_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
-    if st.ai_job.get_untracked().is_busy() {
-        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+    if !preempt_background_or_reject(st) {
         return;
     }
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let settings = st.settings.get_untracked();
     st.ai_job.set(AiJobState::Working {
         stage: format!("{} готовит ремикс...", settings.llm_model),
@@ -480,11 +528,12 @@ pub fn remix_from_recognized(st: St, rec: RecognizedStyle, reference_path: Optio
                 cancel.clone(),
             );
             run_on_main_thread(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
                 if let Err(e) = res {
-                    if !cancel.is_cancelled() {
-                        st.ai_messages
-                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
-                    }
+                    st.ai_messages
+                        .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
                 }
                 if !st.radio.get_untracked().pregenerating {
                     st.ai_job.set(AiJobState::Idle);
@@ -512,11 +561,21 @@ fn run_dj_flow(
     text: String,
     attachment: Option<PathBuf>,
     currently_playing: Option<(PathBuf, String)>,
+    radio_snapshot: RadioSession,
+    recent_chat: Vec<String>,
     settings: Settings,
     cancel: CancelSlot,
 ) -> Result<(), String> {
     let playing_label = currently_playing.as_ref().map(|(_, l)| l.as_str());
-    let intent = dj::parse_intent(&text, attachment.is_some(), playing_label, &settings, &cancel)?;
+    let intent = dj::parse_intent(
+        &text,
+        attachment.is_some(),
+        playing_label,
+        &radio_snapshot,
+        &recent_chat,
+        &settings,
+        &cancel,
+    )?;
     let use_playing = attachment.is_none()
         && currently_playing.is_some()
         && (intent.use_current_playing || dj::refers_to_now_playing(&text));
@@ -532,6 +591,72 @@ fn run_dj_flow(
     };
 
     match action {
+        "stop_radio" => {
+            run_on_main_thread(move || {
+                crate::ai::stop_radio(st);
+                st.ai_messages.update(|v| {
+                    v.push(ChatMessage::assistant(
+                        "ИИ-радио остановлено. Контекст сессии сохранён — напишите «продолжи», чтобы возобновить.",
+                    ));
+                });
+            });
+            Ok(())
+        }
+        "continue_radio" => {
+            if !radio_snapshot.has_context() {
+                push_msg(
+                    st,
+                    ChatMessage::assistant(
+                        "Предыдущей сессии генерации ещё нет — напишите желаемый стиль или прикрепите трек.",
+                    ),
+                );
+                return Ok(());
+            }
+            let tweak = intent.style_request.trim().to_string();
+            let low_text = text.to_lowercase();
+            let wants_vocals = low_text.contains("с вокалом") || low_text.contains("со словами");
+            let wants_inst = intent.instrumental
+                || low_text.contains("инструментал")
+                || low_text.contains("без слов")
+                || low_text.contains("без вокала");
+            let dur_override = intent.duration_sec;
+            let buffer_ahead = settings.max_auto_tracks.max(1) as usize;
+            run_on_main_thread(move || {
+                let mut queued_now = 0usize;
+                st.radio.update(|r| {
+                    r.active = true;
+                    if !tweak.is_empty() && !r.style_request.to_lowercase().contains(&tweak.to_lowercase()) {
+                        if r.style_request.trim().is_empty() {
+                            r.style_request = tweak.clone();
+                        } else {
+                            r.style_request = format!("{}. Уточнение: {}", r.style_request.trim(), tweak);
+                        }
+                    }
+                    if wants_vocals {
+                        r.instrumental = false;
+                    } else if wants_inst {
+                        r.instrumental = true;
+                    }
+                    if dur_override.is_some() {
+                        r.duration_override = dur_override;
+                    }
+                    queued_now = r.ready_queue.len();
+                });
+                let msg = if queued_now < buffer_ahead {
+                    format!(
+                        "Продолжаю ИИ-радио в текущем стиле (в запасе {queued_now}/{buffer_ahead}) — готовлю следующий трек."
+                    )
+                } else {
+                    format!(
+                        "ИИ-радио возобновлено в текущем стиле. В очереди уже {queued_now}/{buffer_ahead} готовых треков — следующий сгенерируется автоматически по мере прослушивания."
+                    )
+                };
+                st.ai_messages.update(|v| v.push(ChatMessage::assistant(msg)));
+                st.ai_job.set(AiJobState::Idle);
+                maybe_pregenerate_next(st);
+            });
+            Ok(())
+        }
         "recognize_audio" => {
             let Some(path) = effective_ref else {
                 push_msg(
@@ -896,8 +1021,8 @@ fn run_generation_session(
     } else {
         Some(plan.lyrics.clone())
     };
-    let max_tracks = settings.max_auto_tracks.max(1);
-    let should_continue = continuous && settings.auto_generate_next && max_tracks > 1;
+    let buffer_ahead = settings.max_auto_tracks.max(1) as usize;
+    let should_continue = continuous && settings.auto_generate_next;
     let title_for_radio = plan.title.clone();
     let style_for_radio = style_request.clone();
     let ref_for_radio = reference_path.clone();
@@ -909,13 +1034,13 @@ fn run_generation_session(
         let already_playing = st.is_playing();
         let info_line = match (already_playing, should_continue) {
             (true, true) => format!(
-                "Трек 1/{max_tracks} готов и добавлен в очередь сессии — включится после текущего. Пока играет музыка, готовлю следующий трек."
+                "Радио · трек #1 готов и добавлен в очередь сессии — включится после текущего. Держу в запасе до {buffer_ahead} треков вперёд."
             ),
             (true, false) => format!(
                 "Трек готов, сохранён в {out_dir_disp} и добавлен в очередь сессии (включится после текущего)."
             ),
             (false, true) => format!(
-                "Трек 1/{max_tracks} готов и запущен! Пока он играет, готовлю следующий трек в этом стиле."
+                "Радио · трек #1 готов и запущен! Пока он играет, держу в запасе до {buffer_ahead} треков вперёд."
             ),
             (false, false) => format!(
                 "Трек готов и сохранён в {out_dir_disp}. Включаю!"
@@ -943,7 +1068,6 @@ fn run_generation_session(
             reference_path: ref_for_radio,
             recognized: rec_for_radio,
             generated_count: 1,
-            max_count: max_tracks,
             previous_titles: vec![title_for_radio],
             ready_queue,
             pregenerating: false,
@@ -954,10 +1078,9 @@ fn run_generation_session(
         if !already_playing {
             crate::player::play_path(st, out_path);
         }
+        st.ai_job.set(AiJobState::Idle);
         if should_continue {
             maybe_pregenerate_next(st);
-        } else {
-            st.ai_job.set(AiJobState::Idle);
         }
     });
 
@@ -965,26 +1088,28 @@ fn run_generation_session(
 }
 
 pub fn maybe_pregenerate_next(st: St) {
+    if st.ai_job.get_untracked().is_foreground_busy() {
+        return;
+    }
     let radio = st.radio.get_untracked();
     let settings = st.settings.get_untracked();
+    let buffer_ahead = settings.max_auto_tracks.max(1) as usize;
     if !radio.active || !settings.auto_generate_next {
         return;
     }
-    if radio.pregenerating || radio.ready_queue.len() >= 2 {
-        return;
-    }
-    if radio.generated_count >= radio.max_count {
-        st.radio.update(|r| r.active = false);
+    if radio.pregenerating || radio.ready_queue.len() >= buffer_ahead {
         return;
     }
 
     st.radio.update(|r| r.pregenerating = true);
-    let cancel = st.ai_cancel.get_untracked();
-    cancel.reset();
+    let cancel = fresh_cancel(st);
     let next_num = radio.generated_count + 1;
-    let max_n = radio.max_count;
+    let target_slot = radio.ready_queue.len() + 1;
     st.ai_job.set(AiJobState::Working {
-        stage: format!("Подготовка трека {next_num}/{max_n} ({})...", settings.llm_model),
+        stage: format!(
+            "Радио #{next_num} (запас {target_slot}/{buffer_ahead}, {})...",
+            settings.llm_model
+        ),
         step: 0,
         total: 0,
         background: true,
@@ -1011,18 +1136,19 @@ pub fn maybe_pregenerate_next(st: St) {
                 Ok(p) => p,
                 Err(e) => {
                     run_on_main_thread(move || {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
                         st.radio.update(|r| {
                             r.pregenerating = false;
                             r.active = false;
                         });
                         st.ai_job.set(AiJobState::Idle);
-                        if !cancel.is_cancelled() {
-                            st.ai_messages.update(|v| {
-                                v.push(ChatMessage::assistant(format!(
-                                    "Автогенерация остановлена: {e}"
-                                )));
-                            });
-                        }
+                        st.ai_messages.update(|v| {
+                            v.push(ChatMessage::assistant(format!(
+                                "Автогенерация остановлена: {e}"
+                            )));
+                        });
                     });
                     return;
                 }
@@ -1030,7 +1156,7 @@ pub fn maybe_pregenerate_next(st: St) {
 
             set_stage(
                 st,
-                format!("Фон {next_num}/{max_n}: «{}»...", plan.title),
+                format!("Радио #{next_num} (запас {target_slot}/{buffer_ahead}): «{}»...", plan.title),
                 true,
             );
 
@@ -1055,42 +1181,56 @@ pub fn maybe_pregenerate_next(st: St) {
                     let genre = (!plan.genre.is_empty()).then(|| plan.genre.clone());
                     let path_for_msg = out_path.clone();
                     run_on_main_thread(move || {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
                         st.enqueue_track(out_path.clone());
+                        let mut queued_after = 0usize;
+                        let mut still_active = false;
                         st.radio.update(|r| {
                             r.pregenerating = false;
                             r.generated_count += 1;
                             r.previous_titles.push(title.clone());
-                            r.ready_queue.push(out_path);
-                            if r.generated_count >= r.max_count {
-                                r.active = false;
+                            if r.previous_titles.len() > 30 {
+                                r.previous_titles.remove(0);
                             }
+                            r.ready_queue.push(out_path);
+                            queued_after = r.ready_queue.len();
+                            still_active = r.active;
                         });
+                        let buf = st.settings.get_untracked().max_auto_tracks.max(1) as usize;
                         st.ai_job.set(AiJobState::Idle);
                         st.ai_messages.update(|v| {
                             v.push(ChatMessage::with_track(
-                                format!("Трек {next_num}/{max_n} добавлен в очередь сессии — включится автоматически после текущего."),
+                                format!(
+                                    "Радио · трек #{next_num} добавлен в очередь сессии (в запасе {queued_after}/{buf})."
+                                ),
                                 path_for_msg,
                                 title,
                                 genre,
                                 lyrics_preview,
                             ));
                         });
+                        if still_active && queued_after < buf {
+                            maybe_pregenerate_next(st);
+                        }
                     });
                 }
                 Err(e) => {
                     run_on_main_thread(move || {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
                         st.radio.update(|r| {
                             r.pregenerating = false;
                             r.active = false;
                         });
                         st.ai_job.set(AiJobState::Idle);
-                        if !cancel.is_cancelled() {
-                            st.ai_messages.update(|v| {
-                                v.push(ChatMessage::assistant(format!(
-                                    "Фоновая генерация остановлена: {e}"
-                                )));
-                            });
-                        }
+                        st.ai_messages.update(|v| {
+                            v.push(ChatMessage::assistant(format!(
+                                "Фоновая генерация остановлена: {e}"
+                            )));
+                        });
                     });
                 }
             }

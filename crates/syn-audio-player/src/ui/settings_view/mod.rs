@@ -337,18 +337,19 @@ fn generation_section(st: St, s: &Settings) -> W {
                         DecoratedBox::new().class("grow").child(
                             Column::new()
                                 .gap(2.0)
-                                .child(Text::new("Лимит треков за одну ИИ-сессию").class("set-label"))
-                                .child(Text::new("Ограничивает серию автогенерации, чтобы не расходовать GPU бесконечно").class("row-sub")),
+                                .child(Text::new("Запас треков вперёд (буфер радио)").class("set-label"))
+                                .child(Text::new("Сколько готовых треков держать в очереди впереди текущего; радио играет непрерывно и догенерирует следующий по мере прослушивания").class("row-sub")),
                         ),
                     )
                     .child(
                         SpinBox::new()
                             .value(s.max_auto_tracks as f64)
-                            .range(1.0, 50.0)
+                            .range(1.0, 20.0)
                             .step(1.0)
                             .width(120.0)
                             .on_change(move |v| {
-                                apply_settings(st, |cfg| cfg.max_auto_tracks = v.round().clamp(1.0, 50.0) as u32);
+                                apply_settings(st, |cfg| cfg.max_auto_tracks = v.round().clamp(1.0, 20.0) as u32);
+                                crate::ai::generate::maybe_pregenerate_next(st);
                             }),
                     ),
             ),

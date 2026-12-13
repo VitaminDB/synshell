@@ -81,11 +81,6 @@ impl PartialEq for CancelSlot {
 }
 
 impl CancelSlot {
-    pub fn reset(&self) {
-        self.flag.store(false, Ordering::Release);
-        *self.canceller.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
     pub fn set_canceller(&self, c: Option<synaptixd::Canceller>) {
         *self.canceller.lock().unwrap_or_else(|e| e.into_inner()) = c;
     }

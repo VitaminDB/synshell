@@ -202,8 +202,8 @@ pub enum AiJobState {
 }
 
 impl AiJobState {
-    pub fn is_busy(&self) -> bool {
-        !matches!(self, AiJobState::Idle)
+    pub fn is_foreground_busy(&self) -> bool {
+        matches!(self, AiJobState::Working { background: false, .. })
     }
 }
 
@@ -222,13 +222,49 @@ pub struct RadioSession {
     pub reference_path: Option<PathBuf>,
     pub recognized: Option<RecognizedStyle>,
     pub generated_count: u32,
-    pub max_count: u32,
     pub previous_titles: Vec<String>,
     pub ready_queue: Vec<PathBuf>,
     pub pregenerating: bool,
     pub instrumental: bool,
     pub ref_mode: ReferenceMode,
     pub duration_override: Option<u32>,
+}
+
+impl RadioSession {
+    pub fn has_context(&self) -> bool {
+        !self.style_request.trim().is_empty() || self.recognized.is_some()
+    }
+
+    pub fn context_summary(&self) -> String {
+        if !self.has_context() {
+            return "нет".into();
+        }
+        let state = if self.active { "активно" } else { "на паузе" };
+        let inst = if self.instrumental { "инструментал" } else { "с вокалом" };
+        let mode = match self.ref_mode {
+            ReferenceMode::StyleOnly => "по стилю",
+            ReferenceMode::InspiredByLyrics => "по мотивам текста",
+            ReferenceMode::Remix => "ремикс",
+        };
+        let recent: Vec<&str> = self
+            .previous_titles
+            .iter()
+            .rev()
+            .take(5)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        let titles_part = if recent.is_empty() {
+            String::new()
+        } else {
+            format!("; последние треки: {}", recent.join(", "))
+        };
+        format!(
+            "статус={state}, запрос=«{}», {inst}, режим={mode}, сгенерировано={}{titles_part}",
+            self.style_request.trim(),
+            self.generated_count
+        )
+    }
 }
 
 pub fn refresh_models(st: St) {

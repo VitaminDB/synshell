@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use synaptixd::{Client, Message, Params};
 
-use crate::ai::{RecognizedStyle, ReferenceMode, SongPlan};
+use crate::ai::{RadioSession, RecognizedStyle, ReferenceMode, SongPlan};
 use crate::settings::Settings;
 use crate::state::CancelSlot;
 
@@ -44,8 +44,112 @@ pub fn refers_to_now_playing(text: &str) -> bool {
     .any(|k| low.contains(k))
 }
 
-fn fast_route(text: &str, has_attachment: bool, has_playing: bool) -> Option<DjIntent> {
+fn is_stop_radio_cmd(low: &str) -> bool {
+    low.contains("стоп радио")
+        || low.contains("останови радио")
+        || low.contains("выключи радио")
+        || low.contains("хватит генер")
+        || low.contains("перестань генер")
+        || low.contains("не генери больше")
+        || low.contains("останови автогенерац")
+        || low.contains("stop radio")
+}
+
+fn is_pure_continue_cmd(low: &str) -> bool {
+    let has_trigger = low.contains("продолж")
+        || low.contains("генери дальше")
+        || low.contains("генерируй дальше")
+        || low.contains("возобнови радио")
+        || low.contains("включи радио")
+        || low.contains("давай ещё")
+        || low.contains("давай еще")
+        || low.contains("ещё трек")
+        || low.contains("еще трек")
+        || low.contains("ещё песн")
+        || low.contains("еще песн")
+        || low == "ещё"
+        || low == "еще"
+        || low == "дальше"
+        || low == "continue"
+        || low == "more";
+    if !has_trigger {
+        return false;
+    }
+    let filler = [
+        "продолжи",
+        "продолжай",
+        "продолжить",
+        "генерить",
+        "генерировать",
+        "генери",
+        "генерируй",
+        "генерацию",
+        "дальше",
+        "радио",
+        "ещё",
+        "еще",
+        "трек",
+        "треки",
+        "треков",
+        "песню",
+        "песни",
+        "песен",
+        "музыку",
+        "давай",
+        "пожалуйста",
+        "плиз",
+        "возобнови",
+        "включи",
+        "обратно",
+        "снова",
+        "мне",
+        "в",
+        "том",
+        "же",
+        "стиле",
+        "духе",
+        "так",
+        "continue",
+        "more",
+    ];
+    let rest: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !filler.contains(w))
+        .collect();
+    rest.is_empty()
+}
+
+fn fast_route(
+    text: &str,
+    has_attachment: bool,
+    has_playing: bool,
+    has_radio_context: bool,
+) -> Option<DjIntent> {
     let low = text.to_lowercase();
+    if !has_attachment && is_stop_radio_cmd(&low) {
+        return Some(DjIntent {
+            action: "stop_radio".into(),
+            style_request: String::new(),
+            query: String::new(),
+            continuous: false,
+            instrumental: false,
+            use_current_playing: false,
+            duration_sec: None,
+            reply: String::new(),
+        });
+    }
+    if !has_attachment && has_radio_context && is_pure_continue_cmd(&low) {
+        return Some(DjIntent {
+            action: "continue_radio".into(),
+            style_request: String::new(),
+            query: String::new(),
+            continuous: true,
+            instrumental: false,
+            use_current_playing: false,
+            duration_sec: None,
+            reply: String::new(),
+        });
+    }
     let instrumental = low.contains("инструментал")
         || low.contains("без слов")
         || low.contains("без вокала")
@@ -180,6 +284,8 @@ pub fn parse_intent(
     user_text: &str,
     has_attachment: bool,
     currently_playing: Option<&str>,
+    radio: &RadioSession,
+    recent_chat: &[String],
     settings: &Settings,
     cancel: &CancelSlot,
 ) -> Result<DjIntent, String> {
@@ -187,7 +293,12 @@ pub fn parse_intent(
         return Err("Отменено".into());
     }
     let trimmed = user_text.trim();
-    if let Some(fast) = fast_route(trimmed, has_attachment, currently_playing.is_some()) {
+    if let Some(fast) = fast_route(
+        trimmed,
+        has_attachment,
+        currently_playing.is_some(),
+        radio.has_context(),
+    ) {
         return Ok(fast);
     }
 
@@ -200,6 +311,8 @@ pub fn parse_intent(
             "action": {
                 "type": "string",
                 "enum": [
+                    "continue_radio",
+                    "stop_radio",
                     "remix_track",
                     "generate_from_lyrics",
                     "generate_from_reference",
@@ -223,26 +336,37 @@ pub fn parse_intent(
 
     let skills = crate::settings::active_skills_prompt(settings);
     let now_info = currently_playing.unwrap_or("ничего не играет");
+    let radio_info = radio.context_summary();
+    let history_block = if recent_chat.is_empty() {
+        String::new()
+    } else {
+        format!("\nПоследние сообщения диалога:\n{}\n", recent_chat.join("\n"))
+    };
     let system = format!(
         concat!(
             "Ты маршрутизатор команд умного музыкального плеера «Музыка».\n",
-            "Определи намерение пользователя и верни JSON строго по схеме.\n",
+            "Определи намерение пользователя с учётом контекста диалога и ИИ-радио, и верни JSON строго по схеме.\n",
             "Правила выбора action:\n",
+            "- continue_radio: если уже есть контекст сессии ИИ-радио и пользователь просит продолжить генерацию («продолжи», «продолжай генерить», «ещё треков», «дальше», «возобнови радио») или продолжить с небольшим уточнением («продолжи, но быстрее», «добавь гитар», «теперь с вокалом» — в style_request укажи ТОЛЬКО уточнение, иначе оставь пустым). НЕ используй generate_from_reference для продолжения уже идущей/остановленной сессии!\n",
+            "- stop_radio: если пользователь просит остановить фоновое радио или автогенерацию.\n",
             "- remix_track: если пользователь просит сделать ремикс, кавер или переаранжировку прикреплённого или текущего играющего трека с сохранением его текста/слов (например «сделай ремикс в стиле синтвейв», «сделай фонк-ремикс»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
             "- generate_from_lyrics: если пользователь просит сочинить НОВУЮ песню на основе/по мотивам текста, смысла или сюжета прикреплённого или текущего трека («новая по тексту», «на основании этого текста», «продолжение песни»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
-            "- generate_from_reference: если прикреплён аудиофайл ИЛИ пользователь просит сгенерировать новую похожую песню только в том же музыкальном стиле («как сейчас играет», «в стиле текущего трека», «похожую на этот трек»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
+            "- generate_from_reference: если прикреплён аудиофайл ИЛИ пользователь просит прослушать текущий играющий трек как новый референс и сгенерировать похожую музыку («как сейчас играет», «в стиле текущего трека»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
             "- recognize_audio: если прикреплён аудиофайл ИЛИ пользователь спрашивает жанр, стиль, BPM, голос, инструменты или текст текущего играющего трека (ставь use_current_playing: true, если про текущий трек).\n",
-            "- generate_style: если пользователь просит сгенерировать, сочинить или «играй музыку в стиле ...» без опоры на конкретный аудиофайл. Если просит «песни» во множественном числе или «играй музыку в стиле ...» — ставь continuous: true.\n",
+            "- generate_style: если пользователь просит сгенерировать, сочинить или «играй музыку в стиле ...» в новом стиле без опоры на конкретный аудиофайл. Если просит «песни» во множественном числе или «играй музыку в стиле ...» — ставь continuous: true.\n",
             "- download_track: если пользователь просит скачать или найти онлайн конкретный трек/исполнителя (помести запрос поиска в query).\n",
             "- play_local: если пользователь просит включить уже имеющийся трек из локальной библиотеки (помести название/ключевые слова в query).\n",
             "- chat: обычный вопрос о музыке без запуска генерации/скачивания (помести краткий ответ на русском в reply).\n",
             "Если пользователь просит без слов / минус / инструментал — ставь instrumental: true.\n",
             "Если указана длительность (например 3 минуты = 180, 1 минута = 60) — заполни duration_sec, иначе null.\n",
             "Прикреплён аудиофайл: {}.\n",
-            "Сейчас играет в плеере: {}.\n{}"
+            "Сейчас играет в плеере: {}.\n",
+            "Контекст сессии ИИ-радио: {}.{}\n{}"
         ),
         if has_attachment { "да" } else { "нет" },
         now_info,
+        radio_info,
+        history_block,
         skills
     );
 
@@ -847,5 +971,16 @@ mod tests {
         let clean = sanitize_lyrics(&plan.lyrics);
         assert!(!clean.contains("Обрезанная"));
         assert_eq!(clean.lines().filter(|l| *l == "Повтор").count(), 3);
+    }
+
+    #[test]
+    fn routes_continue_and_stop_radio() {
+        let cont = fast_route("продолжи генерить", false, true, true).unwrap();
+        assert_eq!(cont.action, "continue_radio");
+        assert!(!cont.use_current_playing);
+        let cont_with_tweak = fast_route("продолжи генерить, но с женским вокалом", false, true, true);
+        assert!(cont_with_tweak.is_none());
+        let stop = fast_route("стоп радио", false, true, true).unwrap();
+        assert_eq!(stop.action, "stop_radio");
     }
 }

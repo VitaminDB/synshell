@@ -40,6 +40,7 @@ pub fn view(st: St) -> W {
             .child(DecoratedBox::new().class("grow"));
 
         if radio.active || radio.pregenerating {
+            let buffer_ahead = s.max_auto_tracks.max(1) as usize;
             row = row.child(
                 DecoratedBox::new().class("radio-pill").child(
                     Row::new()
@@ -48,10 +49,10 @@ pub fn view(st: St) -> W {
                         .child(Icon::new(icons::RADIO).class("radio-icon"))
                         .child(
                             Text::new(format!(
-                                "ИИ-радио {}/{} {}",
-                                radio.generated_count,
-                                radio.max_count,
-                                if radio.pregenerating { "· готовлю следующий" } else { "· активно" }
+                                "ИИ-радио · запас {}/{} {}",
+                                radio.ready_queue.len(),
+                                buffer_ahead,
+                                if radio.pregenerating { "· готовлю" } else { "· активно" }
                             ))
                             .class("radio-text"),
                         )
@@ -208,7 +209,7 @@ pub fn view(st: St) -> W {
 
     let quick_chips = Reactive::new(move || -> Vec<W> {
         let presets = st.settings.get().presets;
-        let busy = st.ai_job.get().is_busy();
+        let busy = st.ai_job.get().is_foreground_busy();
         let mut row = Row::new()
             .gap(6.0)
             .cross_axis_alignment(CrossAxisAlignment::Center);
@@ -259,7 +260,7 @@ pub fn view(st: St) -> W {
     });
 
     let input_box = Reactive::new(move || -> Vec<W> {
-        let busy = st.ai_job.get().is_busy();
+        let busy = st.ai_job.get().is_foreground_busy();
         let text = st.ai_input.get_untracked();
         vec![Box::new(
             DecoratedBox::new().class("ai-composer").child(

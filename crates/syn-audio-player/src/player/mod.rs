@@ -26,7 +26,15 @@ pub fn play_path(st: St, path: PathBuf) {
             q.push(path.clone());
         }
     });
-    st.radio.update(|r| r.ready_queue.retain(|p| p != &path));
+    let mut consumed_radio = false;
+    st.radio.update(|r| {
+        let before = r.ready_queue.len();
+        r.ready_queue.retain(|p| p != &path);
+        consumed_radio = r.ready_queue.len() < before;
+    });
+    if consumed_radio {
+        crate::ai::generate::maybe_pregenerate_next(st);
+    }
     st.opening.set(true);
     st.error.set(None);
     st.pos.set(0.0);

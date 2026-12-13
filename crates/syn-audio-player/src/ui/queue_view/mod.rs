@@ -113,8 +113,12 @@ pub fn view(st: St) -> W {
                                     .child(Text::new(stage).max_lines(1).class("progress-title")),
                             )
                             .child(
-                                Text::new(format!("{}/{}", radio.generated_count + 1, radio.max_count))
-                                    .class("row-sub"),
+                                Text::new(format!(
+                                    "запас {}/{}",
+                                    radio.ready_queue.len(),
+                                    st.settings.get().max_auto_tracks.max(1)
+                                ))
+                                .class("row-sub"),
                             )
                             .child(
                                 Button::new("Стоп")
