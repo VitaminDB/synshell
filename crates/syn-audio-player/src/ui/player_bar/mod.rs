@@ -134,6 +134,9 @@ pub fn view(st: St) -> W {
             let p_pl = p.clone();
             right = right
                 .child(like_button(st, p_like, liked))
+                .child(icon_button_sm(icons::QUEUE_MUSIC, "Очередь сессии", move || {
+                    st.open_page(Page::Queue);
+                }))
                 .child(icon_button_sm(icons::AUTO_AWESOME, "Генерировать похожий трек (ИИ)", move || {
                     crate::ai::generate::quick_similar_track(st, p_sim.clone());
                 }))

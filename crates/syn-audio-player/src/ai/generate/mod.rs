@@ -600,32 +600,45 @@ fn run_generation_session(
     };
     let max_tracks = settings.max_auto_tracks.max(1);
     let should_continue = continuous && settings.auto_generate_next && max_tracks > 1;
-    let info_line = if should_continue {
-        format!(
-            "Трек 1/{max_tracks} готов и запущен! Пока он играет, готовлю следующий трек в этом стиле."
-        )
-    } else {
-        format!("Трек готов и сохранён в {}. Включаю!", settings.output_dir.display())
-    };
-
-    push_msg(
-        st,
-        ChatMessage::with_track(
-            info_line,
-            out_path.clone(),
-            plan.title.clone(),
-            (!plan.genre.is_empty()).then(|| plan.genre.clone()),
-            lyrics_preview,
-        ),
-    );
-
     let title_for_radio = plan.title.clone();
     let style_for_radio = style_request.clone();
     let ref_for_radio = reference_path.clone();
     let rec_for_radio = recognized.clone();
-    let play_p = out_path.clone();
+    let genre_opt = (!plan.genre.is_empty()).then(|| plan.genre.clone());
+    let out_dir_disp = settings.output_dir.display().to_string();
 
     run_on_main_thread(move || {
+        let already_playing = st.is_playing();
+        let info_line = match (already_playing, should_continue) {
+            (true, true) => format!(
+                "Трек 1/{max_tracks} готов и добавлен в очередь сессии — включится после текущего. Пока играет музыка, готовлю следующий трек."
+            ),
+            (true, false) => format!(
+                "Трек готов, сохранён в {out_dir_disp} и добавлен в очередь сессии (включится после текущего)."
+            ),
+            (false, true) => format!(
+                "Трек 1/{max_tracks} готов и запущен! Пока он играет, готовлю следующий трек в этом стиле."
+            ),
+            (false, false) => format!(
+                "Трек готов и сохранён в {out_dir_disp}. Включаю!"
+            ),
+        };
+
+        st.ai_messages.update(|v| {
+            v.push(ChatMessage::with_track(
+                info_line,
+                out_path.clone(),
+                title_for_radio.clone(),
+                genre_opt,
+                lyrics_preview,
+            ));
+        });
+
+        st.enqueue_track(out_path.clone());
+        let mut ready_queue = Vec::new();
+        if already_playing {
+            ready_queue.push(out_path.clone());
+        }
         st.radio.set(RadioSession {
             active: should_continue,
             style_request: style_for_radio,
@@ -634,12 +647,14 @@ fn run_generation_session(
             generated_count: 1,
             max_count: max_tracks,
             previous_titles: vec![title_for_radio],
-            ready_queue: Vec::new(),
+            ready_queue,
             pregenerating: false,
             instrumental,
             duration_override,
         });
-        crate::player::play_path(st, play_p);
+        if !already_playing {
+            crate::player::play_path(st, out_path);
+        }
         if should_continue {
             maybe_pregenerate_next(st);
         } else {
@@ -656,7 +671,7 @@ pub fn maybe_pregenerate_next(st: St) {
     if !radio.active || !settings.auto_generate_next {
         return;
     }
-    if radio.pregenerating || !radio.ready_queue.is_empty() {
+    if radio.pregenerating || radio.ready_queue.len() >= 2 {
         return;
     }
     if radio.generated_count >= radio.max_count {
@@ -739,6 +754,7 @@ pub fn maybe_pregenerate_next(st: St) {
                     let genre = (!plan.genre.is_empty()).then(|| plan.genre.clone());
                     let path_for_msg = out_path.clone();
                     run_on_main_thread(move || {
+                        st.enqueue_track(out_path.clone());
                         st.radio.update(|r| {
                             r.pregenerating = false;
                             r.generated_count += 1;
@@ -751,7 +767,7 @@ pub fn maybe_pregenerate_next(st: St) {
                         st.ai_job.set(AiJobState::Idle);
                         st.ai_messages.update(|v| {
                             v.push(ChatMessage::with_track(
-                                format!("Трек {next_num}/{max_n} готов в очереди — включится автоматически после текущего."),
+                                format!("Трек {next_num}/{max_n} добавлен в очередь сессии — включится автоматически после текущего."),
                                 path_for_msg,
                                 title,
                                 genre,

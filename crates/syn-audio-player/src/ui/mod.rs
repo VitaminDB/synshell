@@ -5,6 +5,7 @@ pub mod now_playing;
 pub mod online_view;
 pub mod player_bar;
 pub mod playlist_view;
+pub mod queue_view;
 pub mod settings_view;
 pub mod sidebar;
 
@@ -20,6 +21,7 @@ pub type W = Box<dyn Widget>;
 
 pub const DRAG_TRACK: &str = "sap_track";
 pub const DRAG_PLAYLIST_ITEM: &str = "sap_playlist_item";
+pub const DRAG_QUEUE_ITEM: &str = "sap_queue_item";
 
 pub fn root(st: St) -> W {
     let body = Reactive::new(move || -> Vec<W> {
@@ -42,18 +44,21 @@ pub fn root(st: St) -> W {
             return vec![];
         };
         vec![Box::new(
-            Row::new()
-                .main_axis_alignment(MainAxisAlignment::End)
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .child(
-                    DecoratedBox::new().class("toast").child(
-                        Row::new()
-                            .gap(8.0)
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .child(Icon::new(icons::AUTO_AWESOME).class("toast-icon"))
-                            .child(Text::new(msg).class("toast-text")),
+            DecoratedBox::new().class("overlay-top").child(
+                Row::new()
+                    .main_axis_alignment(MainAxisAlignment::End)
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .class("overlay-row")
+                    .child(
+                        DecoratedBox::new().class("toast").child(
+                            Row::new()
+                                .gap(8.0)
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .child(Icon::new(icons::AUTO_AWESOME).class("toast-icon"))
+                                .child(Text::new(msg).class("toast-text")),
+                        ),
                     ),
-                ),
+            ),
         )]
     });
 
@@ -81,6 +86,7 @@ pub fn root(st: St) -> W {
 fn desktop_shell(st: St, page: Page) -> W {
     let main_content = match page {
         Page::Library => library_view::view(st),
+        Page::Queue => queue_view::view(st),
         Page::Playlist(id) => playlist_view::view(st, id),
         Page::Online => online_view::view(st),
         Page::AiStudio => ai_view::view(st),
@@ -132,6 +138,7 @@ fn top_chrome_bar(st: St) -> W {
     let title = Reactive::new(move || -> Vec<W> {
         let label = match st.page.get() {
             Page::Library => "Библиотека".to_string(),
+            Page::Queue => "Очередь сессии".to_string(),
             Page::Playlist(id) => st
                 .playlists
                 .get()
@@ -225,8 +232,9 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
         );
     }
 
-    Box::new(
-        DecoratedBox::new().class("modal-scrim").child(center(
+    let card = GestureDetector::new()
+        .on_click(|| {})
+        .child(
             DecoratedBox::new().class("modal-card").child(
                 Column::new()
                     .gap(12.0)
@@ -249,7 +257,20 @@ fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
                     )
                     .child(list_col),
             ),
-        )),
+        );
+
+    Box::new(
+        DecoratedBox::new().class("modal-scrim").child(
+            GestureDetector::new()
+                .on_click(move || st.playlist_picker_track.set(None))
+                .child(
+                    Row::new()
+                        .main_axis_alignment(MainAxisAlignment::Center)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .class("modal-center")
+                        .child(card),
+                ),
+        ),
     )
 }
 

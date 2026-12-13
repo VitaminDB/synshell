@@ -563,11 +563,25 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 }
 .ctl-main-icon { font-size: 36px; color: var(--accent-fg); }
 
+.queue-gen-card {
+    margin: 8px 0px 0px 0px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background-color: var(--surface);
+    border: 1px solid var(--accent);
+}
+
 .modal-scrim {
+    width: 100%;
+    height: 100%;
     background-color: var(--scrim);
 }
+.modal-center {
+    width: 100%;
+    height: 100%;
+}
 .modal-card {
-    width: 360px;
+    width: 380px;
     padding: 18px;
     border-radius: 16px;
     background-color: var(--surface);
@@ -581,6 +595,8 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
 }
 .modal-row:hover { background-color: var(--hover); }
 
+.overlay-top { width: 100%; }
+.overlay-row { width: 100%; }
 .toast {
     margin: 56px 18px 0px 0px;
     padding: 10px 14px;

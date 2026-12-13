@@ -21,6 +21,12 @@ pub fn play_path(st: St, path: PathBuf) {
         std::thread::spawn(move || drop(old));
     }
     st.current.set(Some(path.clone()));
+    st.queue.update(|q| {
+        if !q.contains(&path) {
+            q.push(path.clone());
+        }
+    });
+    st.radio.update(|r| r.ready_queue.retain(|p| p != &path));
     st.opening.set(true);
     st.error.set(None);
     st.pos.set(0.0);

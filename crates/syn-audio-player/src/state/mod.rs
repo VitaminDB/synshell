@@ -32,6 +32,7 @@ pub enum Repeat {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
     Library,
+    Queue,
     Playlist(String),
     Online,
     AiStudio,
@@ -273,5 +274,25 @@ impl St {
         let mut store = self.ratings.get_untracked();
         store.set_stars(path, stars);
         self.ratings.set(store);
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.player.get_untracked().is_some() && !self.paused.get_untracked()
+    }
+
+    pub fn enqueue_track(&self, path: PathBuf) {
+        let cur = self.current.get_untracked();
+        self.queue.update(|q| {
+            if q.is_empty() {
+                if let Some(c) = cur {
+                    if c != path {
+                        q.push(c);
+                    }
+                }
+            }
+            if !q.contains(&path) {
+                q.push(path);
+            }
+        });
     }
 }

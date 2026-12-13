@@ -11,6 +11,7 @@ pub fn view(st: St) -> W {
     let nav = Reactive::new(move || -> Vec<W> {
         let cur = st.page.get();
         let track_count = st.tracks.get().len();
+        let queue_count = st.queue.get().len();
         let radio_on = st.radio.get().active;
         vec![Box::new(
             Column::new()
@@ -22,6 +23,13 @@ pub fn view(st: St) -> W {
                     Some(format!("{track_count}")),
                     cur == Page::Library,
                     move || st.open_page(Page::Library),
+                ))
+                .child(nav_item(
+                    icons::QUEUE_MUSIC,
+                    "Очередь сессии",
+                    (queue_count > 0).then(|| format!("{queue_count}")),
+                    cur == Page::Queue,
+                    move || st.open_page(Page::Queue),
                 ))
                 .child(nav_item(
                     icons::PUBLIC,
