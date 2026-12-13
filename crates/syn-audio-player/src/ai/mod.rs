@@ -1,3 +1,4 @@
+pub mod asr;
 pub mod dj;
 pub mod generate;
 pub mod recognize;
@@ -23,6 +24,7 @@ pub struct ModelsCatalog {
     pub music: Vec<ModelOption>,
     pub llm: Vec<ModelOption>,
     pub recognition: Vec<ModelOption>,
+    pub asr: Vec<ModelOption>,
     pub llm_reasoning_levels: Vec<String>,
     pub llm_reasoning_default: Option<String>,
     pub online: bool,
@@ -63,6 +65,8 @@ pub struct RecognizedStyle {
     pub style_tags: String,
     #[serde(default)]
     pub summary: String,
+    #[serde(default)]
+    pub extracted_lyrics: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -215,6 +219,7 @@ pub struct RadioSession {
     pub ready_queue: Vec<PathBuf>,
     pub pregenerating: bool,
     pub instrumental: bool,
+    pub remix: bool,
     pub duration_override: Option<u32>,
 }
 
@@ -280,6 +285,7 @@ pub fn fetch_catalog(llm_model: &str) -> ModelsCatalog {
     let mut llm = Vec::new();
     let mut rec_audio = Vec::new();
     let mut rec_other = Vec::new();
+    let mut asr = Vec::new();
     for e in entries {
         let opt = ModelOption {
             id: e.id.clone(),
@@ -289,6 +295,7 @@ pub fn fetch_catalog(llm_model: &str) -> ModelsCatalog {
         };
         match e.kind {
             ModelKind::Music => music.push(opt),
+            ModelKind::Asr => asr.push(opt),
             ModelKind::Llm => {
                 let low_id = e.id.to_ascii_lowercase();
                 let low_arch = e.arch.to_ascii_lowercase();
@@ -316,6 +323,7 @@ pub fn fetch_catalog(llm_model: &str) -> ModelsCatalog {
         music,
         llm,
         recognition: rec_audio,
+        asr,
         llm_reasoning_levels,
         llm_reasoning_default,
         online: true,

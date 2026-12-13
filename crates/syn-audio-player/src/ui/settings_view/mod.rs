@@ -146,6 +146,7 @@ fn models_section(st: St, s: &Settings) -> W {
     let music_items = dropdown_items(&cat.music, &s.music_model);
     let llm_items = dropdown_items(&cat.llm, &s.llm_model);
     let rec_items = dropdown_items(&cat.recognition, &s.recognition_model);
+    let asr_items = dropdown_items(&cat.asr, &s.asr_model);
 
     let top = Row::new()
         .gap(10.0)
@@ -281,13 +282,25 @@ fn models_section(st: St, s: &Settings) -> W {
 
     let rec_card = card(
         "Распознавание музыки и жанра",
-        "Слушает прикреплённый трек и определяет жанр, BPM, тональность, вокал и инструменты (как в видеоредакторе).",
+        "Слушает весь трек целиком и определяет жанр, BPM, тональность, всех вокалистов, хор и инструменты.",
         Dropdown::with_items(rec_items)
             .selected(s.recognition_model.clone())
             .width(340.0)
             .on_change(move |v| {
                 let val = v.to_string();
                 apply_settings(st, |cfg| cfg.recognition_model = val);
+            }),
+    );
+
+    let asr_card = card(
+        "Распознавание текста песен (ASR)",
+        "Быстрая модель (работает на CPU параллельно с анализом музыки), автоматически извлекает текст песни для ремиксов и метаданных. По умолчанию gigaam-v4-ctc.",
+        Dropdown::with_items(asr_items)
+            .selected(s.asr_model.clone())
+            .width(340.0)
+            .on_change(move |v| {
+                let val = v.to_string();
+                apply_settings(st, |cfg| cfg.asr_model = val);
             }),
     );
 
@@ -298,7 +311,8 @@ fn models_section(st: St, s: &Settings) -> W {
             .child(top)
             .child(music_card)
             .child(llm_card)
-            .child(rec_card),
+            .child(rec_card)
+            .child(asr_card),
     )
 }
 

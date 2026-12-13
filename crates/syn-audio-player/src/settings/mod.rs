@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MUSIC_MODEL: &str = "ace-music-v1-flash";
 pub const DEFAULT_LLM_MODEL: &str = "qwen4-35b-a3b";
 pub const DEFAULT_RECOGNITION_MODEL: &str = "moss-audio-8b-thinking";
+pub const DEFAULT_ASR_MODEL: &str = "gigaam-v4-ctc";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Skill {
@@ -32,6 +33,7 @@ pub struct Settings {
     pub music_model: String,
     pub llm_model: String,
     pub recognition_model: String,
+    pub asr_model: String,
     pub output_dir: PathBuf,
     pub download_dir: PathBuf,
     pub save_metadata: bool,
@@ -54,6 +56,7 @@ impl Default for Settings {
             music_model: DEFAULT_MUSIC_MODEL.to_string(),
             llm_model: DEFAULT_LLM_MODEL.to_string(),
             recognition_model: DEFAULT_RECOGNITION_MODEL.to_string(),
+            asr_model: DEFAULT_ASR_MODEL.to_string(),
             output_dir: music.join("AI"),
             download_dir: music.join("Downloads"),
             save_metadata: true,
@@ -274,6 +277,9 @@ fn load_from_disk() -> Settings {
     }
     if s.recognition_model.trim().is_empty() {
         s.recognition_model = DEFAULT_RECOGNITION_MODEL.into();
+    }
+    if s.asr_model.trim().is_empty() {
+        s.asr_model = DEFAULT_ASR_MODEL.into();
     }
     if s.max_auto_tracks == 0 {
         s.max_auto_tracks = 1;

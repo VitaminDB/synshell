@@ -50,8 +50,28 @@ fn fast_route(text: &str, has_attachment: bool, has_playing: bool) -> Option<DjI
         || low.contains("без слов")
         || low.contains("без вокала")
         || low.contains("минус");
-    let use_cur = !has_attachment && has_playing && refers_to_now_playing(text);
+    let wants_remix = low.contains("ремикс")
+        || low.contains("remix")
+        || low.contains("перепой")
+        || low.contains("переделай песню")
+        || low.contains("кавер")
+        || low.contains("cover")
+        || low.contains("с тем же текстом")
+        || low.contains("сохрани слова");
+    let use_cur = !has_attachment && has_playing && (refers_to_now_playing(text) || wants_remix);
     if has_attachment || use_cur {
+        if wants_remix {
+            return Some(DjIntent {
+                action: "remix_track".into(),
+                style_request: text.to_string(),
+                query: String::new(),
+                continuous: false,
+                instrumental,
+                use_current_playing: use_cur,
+                duration_sec: None,
+                reply: String::new(),
+            });
+        }
         let wants_gen = low.contains("генер")
             || low.contains("сочини")
             || low.contains("создай")
@@ -64,9 +84,12 @@ fn fast_route(text: &str, has_attachment: bool, has_playing: bool) -> Option<DjI
             || low.contains("голос")
             || low.contains("вокал")
             || low.contains("bpm")
+            || low.contains("текст")
+            || low.contains("слова")
             || low.contains("узнай")
             || low.contains("опиши")
             || low.contains("распознай")
+            || low.contains("извлеки")
             || low.contains("что это")
             || low.contains("что играет")
             || low.contains("что за");
@@ -155,6 +178,7 @@ pub fn parse_intent(
             "action": {
                 "type": "string",
                 "enum": [
+                    "remix_track",
                     "generate_from_reference",
                     "generate_style",
                     "recognize_audio",
@@ -181,8 +205,9 @@ pub fn parse_intent(
             "Ты маршрутизатор команд умного музыкального плеера «Музыка».\n",
             "Определи намерение пользователя и верни JSON строго по схеме.\n",
             "Правила выбора action:\n",
-            "- generate_from_reference: если прикреплён аудиофайл ИЛИ пользователь просит сгенерировать похожую музыку на ту, что сейчас играет («как сейчас играет», «в стиле текущего трека», «похожую на этот трек»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
-            "- recognize_audio: если прикреплён аудиофайл ИЛИ пользователь спрашивает жанр, стиль, BPM, голос, инструменты текущего играющего трека (ставь use_current_playing: true, если про текущий трек).\n",
+            "- remix_track: если пользователь просит сделать ремикс, кавер или переаранжировку прикреплённого или текущего играющего трека с сохранением его текста/слов (например «сделай ремикс в стиле синтвейв», «сделай фонк-ремикс»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
+            "- generate_from_reference: если прикреплён аудиофайл ИЛИ пользователь просит сгенерировать новую похожую песню на ту, что сейчас играет («как сейчас играет», «в стиле текущего трека», «похожую на этот трек»). Если референс — текущий играющий трек, ставь use_current_playing: true.\n",
+            "- recognize_audio: если прикреплён аудиофайл ИЛИ пользователь спрашивает жанр, стиль, BPM, голос, инструменты или текст текущего играющего трека (ставь use_current_playing: true, если про текущий трек).\n",
             "- generate_style: если пользователь просит сгенерировать, сочинить или «играй музыку в стиле ...» без опоры на конкретный аудиофайл. Если просит «песни» во множественном числе или «играй музыку в стиле ...» — ставь continuous: true.\n",
             "- download_track: если пользователь просит скачать или найти онлайн конкретный трек/исполнителя (помести запрос поиска в query).\n",
             "- play_local: если пользователь просит включить уже имеющийся трек из локальной библиотеки (помести название/ключевые слова в query).\n",
@@ -291,6 +316,7 @@ pub fn compose_song_plan(
     recognized: Option<&RecognizedStyle>,
     previous_titles: &[String],
     instrumental: bool,
+    remix: bool,
     duration_target: Option<u32>,
     settings: &Settings,
     cancel: &CancelSlot,
@@ -355,24 +381,51 @@ pub fn compose_song_plan(
     );
 
     if let Some(rec) = recognized {
-        prompt.push_str(&format!(
-            "\nАнализ аудио-референса (сохрани этот стиль, характер голоса, энергию и продакшн, но напиши новую оригинальную композицию):\n- Жанр: {} ({})\n- BPM: {:?}\n- Тональность: {}\n- Настроение / энергия: {} ({})\n- Вокал: {} | Пол: {} | Тембр: {} | Техника: {}\n- Подробное описание голоса: {}\n- Продакшн и сведение: {}\n- Инструменты: {}\n- Теги звучания: {}\n- Описание: {}\n",
-            rec.genre,
-            rec.subgenre,
-            rec.bpm,
-            rec.key,
-            rec.mood,
-            rec.energy,
-            rec.vocals,
-            rec.vocal_gender,
-            rec.vocal_timbre,
-            rec.vocal_technique,
-            rec.voice_description,
-            rec.production,
-            rec.instruments.join(", "),
-            rec.style_tags,
-            rec.summary
-        ));
+        if remix {
+            prompt.push_str(&format!(
+                "\nРЕЖИМ РЕМИКСА / ПЕРЕАРАНЖИРОВКИ. Дан полный анализ исходного трека и текст песни, извлечённый ASR.\nТвоя задача:\n1) Опирайся на извлечённый текст оригинала: аккуратно исправь возможные опечатки/ослышки ASR, сохрани реальные слова, смысл и припев песни, разбей строки по ритму и ОБЯЗАТЕЛЬНО расставь структурные теги ACE Step Flash: [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Pre-Chorus], [Chorus], [Bridge], [Final Chorus], [Outro] (и при наличии нескольких вокалистов/хора — укажи их в тегах).\n2) В поле style_prompt создай подробное английское описание звучания РЕМИКСА по запросу пользователя (если пользователь указал новый жанр/стиль — перенеси песню в этот стиль; если нет — сделай современную выразительную ремикс-аранжировку на основе оригинала).\n3) В title укажи название ремикса.\n\nАнализ исходного трека:\n- Жанр: {} ({})\n- BPM: {:?}\n- Тональность: {}\n- Настроение / энергия: {} ({})\n- Вокал: {} | Состав: {} | Тембр: {} | Техника: {}\n- Подробное описание голоса: {}\n- Продакшн и сведение: {}\n- Инструменты: {}\n- Теги звучания: {}\n- Описание: {}\n",
+                rec.genre,
+                rec.subgenre,
+                rec.bpm,
+                rec.key,
+                rec.mood,
+                rec.energy,
+                rec.vocals,
+                rec.vocal_gender,
+                rec.vocal_timbre,
+                rec.vocal_technique,
+                rec.voice_description,
+                rec.production,
+                rec.instruments.join(", "),
+                rec.style_tags,
+                rec.summary
+            ));
+            if !rec.extracted_lyrics.trim().is_empty() {
+                prompt.push_str(&format!(
+                    "\nИзвлечённый текст оригинала (ASR — исправь опечатки распознавания и разметкой [Intro]/[Verse]/[Pre-Chorus]/[Chorus]/[Bridge]/[Outro] оформи для ACE Flash):\n{}\n",
+                    rec.extracted_lyrics.trim()
+                ));
+            }
+        } else {
+            prompt.push_str(&format!(
+                "\nАнализ аудио-референса (сохрани этот музыкальный стиль, тембр и состав голосов, энергию и продакшн, но напиши ПОЛНОСТЬЮ НОВУЮ оригинальную композицию; СТРОГО НЕ копируй и НЕ вставляй в style_prompt и lyrics никакие конкретные слова, слоги, выкрики или фразы из оригинала):\n- Жанр: {} ({})\n- BPM: {:?}\n- Тональность: {}\n- Настроение / энергия: {} ({})\n- Вокал: {} | Состав: {} | Тембр: {} | Техника: {}\n- Подробное описание голоса: {}\n- Продакшн и сведение: {}\n- Инструменты: {}\n- Теги звучания: {}\n- Описание: {}\n",
+                rec.genre,
+                rec.subgenre,
+                rec.bpm,
+                rec.key,
+                rec.mood,
+                rec.energy,
+                rec.vocals,
+                rec.vocal_gender,
+                rec.vocal_timbre,
+                rec.vocal_technique,
+                rec.voice_description,
+                rec.production,
+                rec.instruments.join(", "),
+                rec.style_tags,
+                rec.summary
+            ));
+        }
     }
 
     if !previous_titles.is_empty() {

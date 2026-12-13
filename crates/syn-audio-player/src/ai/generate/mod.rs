@@ -336,6 +336,7 @@ pub fn launch_preset(st: St, preset: PromptPreset) {
                 None,
                 continuous,
                 preset.instrumental,
+                false,
                 None,
                 settings,
                 cancel.clone(),
@@ -379,6 +380,51 @@ pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Op
                 Some(rec),
                 true,
                 false,
+                false,
+                None,
+                settings,
+                cancel.clone(),
+            );
+            run_on_main_thread(move || {
+                if let Err(e) = res {
+                    if !cancel.is_cancelled() {
+                        st.ai_messages
+                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
+                    }
+                }
+                if !st.radio.get_untracked().pregenerating {
+                    st.ai_job.set(AiJobState::Idle);
+                }
+            });
+        })
+        .ok();
+}
+
+pub fn remix_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
+    if st.ai_job.get_untracked().is_busy() {
+        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+        return;
+    }
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let settings = st.settings.get_untracked();
+    st.ai_job.set(AiJobState::Working {
+        stage: format!("{} готовит ремикс...", settings.llm_model),
+        step: 0,
+        total: 0,
+        background: false,
+    });
+    std::thread::Builder::new()
+        .name("sap-ai-remix".into())
+        .spawn(move || {
+            let res = run_generation_session(
+                st,
+                "Сделай современный ремикс этой песни, сохранив её текст и расставив теги структуры".into(),
+                reference_path,
+                Some(rec),
+                false,
+                false,
+                true,
                 None,
                 settings,
                 cancel.clone(),
@@ -440,7 +486,7 @@ fn run_dj_flow(
             let Some(path) = effective_ref else {
                 push_msg(
                     st,
-                    ChatMessage::assistant("Прикрепите аудиофайл (кнопка скрепки или перетащите файл сюда) или включите трек, чтобы я распознал его жанр и голос."),
+                    ChatMessage::assistant("Прикрепите аудиофайл (кнопка скрепки или перетащите файл сюда) или включите трек, чтобы я распознал его жанр, голос и текст."),
                 );
                 return Ok(());
             };
@@ -450,10 +496,19 @@ fn run_dj_flow(
                 .unwrap_or_default();
             set_stage(
                 st,
-                format!("{} слушает «{ref_name}»...", settings.recognition_model),
+                format!(
+                    "{} + {} анализируют «{ref_name}»...",
+                    settings.recognition_model, settings.asr_model
+                ),
                 false,
             );
-            let rec = recognize::analyze_audio(&path, &settings.recognition_model, settings.llm_thinking, &cancel)?;
+            let rec = recognize::analyze_full(
+                &path,
+                &settings.recognition_model,
+                &settings.asr_model,
+                settings.llm_thinking,
+                &cancel,
+            )?;
             save_recognized_to_track(st, &path, &rec, settings.save_metadata);
             push_msg(
                 st,
@@ -465,6 +520,65 @@ fn run_dj_flow(
             );
             Ok(())
         }
+        "remix_track" => {
+            let Some(path) = effective_ref else {
+                push_msg(
+                    st,
+                    ChatMessage::assistant("Прикрепите аудиофайл или включите трек, чтобы я извлёк его текст и сделал ремикс."),
+                );
+                return Ok(());
+            };
+            let ref_name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            set_stage(
+                st,
+                format!(
+                    "{} + {} разбирают «{ref_name}» для ремикса...",
+                    settings.recognition_model, settings.asr_model
+                ),
+                false,
+            );
+            let mut rec = recognize::analyze_full(
+                &path,
+                &settings.recognition_model,
+                &settings.asr_model,
+                settings.llm_thinking,
+                &cancel,
+            )?;
+            if let Some(existing_lyrics) = library::load_sidecar_meta(&path)
+                .map(|m| m.lyrics)
+                .filter(|l| l.trim().lines().count() >= 6 && l.trim() != "[Instrumental]")
+            {
+                rec.extracted_lyrics = existing_lyrics;
+            }
+            save_recognized_to_track(st, &path, &rec, settings.save_metadata);
+            push_msg(
+                st,
+                ChatMessage::with_recognition(
+                    format!("Распознал «{ref_name}» и извлёк текст, готовлю ремикс:"),
+                    path.clone(),
+                    rec.clone(),
+                ),
+            );
+            run_generation_session(
+                st,
+                if intent.style_request.trim().is_empty() {
+                    text
+                } else {
+                    intent.style_request
+                },
+                Some(path),
+                Some(rec),
+                intent.continuous,
+                intent.instrumental,
+                true,
+                intent.duration_sec,
+                settings,
+                cancel,
+            )
+        }
         "generate_from_reference" => {
             let rec = if let Some(ref path) = effective_ref {
                 let ref_name = path
@@ -473,10 +587,19 @@ fn run_dj_flow(
                     .unwrap_or_default();
                 set_stage(
                     st,
-                    format!("{} слушает «{ref_name}»...", settings.recognition_model),
+                    format!(
+                        "{} + {} слушают «{ref_name}»...",
+                        settings.recognition_model, settings.asr_model
+                    ),
                     false,
                 );
-                let r = recognize::analyze_audio(path, &settings.recognition_model, settings.llm_thinking, &cancel)?;
+                let r = recognize::analyze_full(
+                    path,
+                    &settings.recognition_model,
+                    &settings.asr_model,
+                    settings.llm_thinking,
+                    &cancel,
+                )?;
                 save_recognized_to_track(st, path, &r, settings.save_metadata);
                 push_msg(
                     st,
@@ -506,6 +629,7 @@ fn run_dj_flow(
                 rec,
                 continuous,
                 instrumental,
+                false,
                 intent.duration_sec,
                 settings,
                 cancel,
@@ -524,6 +648,7 @@ fn run_dj_flow(
                 None,
                 continuous,
                 intent.instrumental,
+                false,
                 intent.duration_sec,
                 settings,
                 cancel,
@@ -591,6 +716,9 @@ fn save_recognized_to_track(st: St, path: &Path, rec: &RecognizedStyle, save_dis
                 if rec_clone.bpm.is_some() {
                     meta.bpm = rec_clone.bpm;
                 }
+                if meta.lyrics.trim().is_empty() && !rec_clone.extracted_lyrics.trim().is_empty() {
+                    meta.lyrics = rec_clone.extracted_lyrics.clone();
+                }
                 if save_disk {
                     let _ = library::save_sidecar_meta(&p, &meta, None);
                 }
@@ -608,6 +736,7 @@ fn run_generation_session(
     recognized: Option<RecognizedStyle>,
     continuous: bool,
     instrumental: bool,
+    remix: bool,
     duration_override: Option<u32>,
     settings: Settings,
     cancel: CancelSlot,
@@ -615,12 +744,21 @@ fn run_generation_session(
     let duration_target = duration_override
         .or_else(|| (!settings.auto_duration).then_some(settings.default_duration_sec))
         .map(|d| d.clamp(25, 360));
-    set_stage(st, format!("{} сочиняет песню...", settings.llm_model), false);
+    set_stage(
+        st,
+        if remix {
+            format!("{} готовит текст и стиль ремикса...", settings.llm_model)
+        } else {
+            format!("{} сочиняет песню...", settings.llm_model)
+        },
+        false,
+    );
     let plan = dj::compose_song_plan(
         &style_request,
         recognized.as_ref(),
         &[],
         instrumental,
+        remix,
         duration_target,
         &settings,
         &cancel,
@@ -696,6 +834,7 @@ fn run_generation_session(
             ready_queue,
             pregenerating: false,
             instrumental,
+            remix,
             duration_override,
         });
         if !already_playing {
@@ -749,6 +888,7 @@ pub fn maybe_pregenerate_next(st: St) {
                 radio.recognized.as_ref(),
                 &radio.previous_titles,
                 radio.instrumental,
+                radio.remix,
                 duration_target,
                 &settings,
                 &cancel,

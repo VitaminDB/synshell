@@ -33,7 +33,8 @@ pub fn view(st: St) -> W {
                             })
                             .class("model-chip"),
                         )
-                        .child(Text::new(format!("Слух: {}", s.recognition_model)).class("model-chip")),
+                        .child(Text::new(format!("Слух: {}", s.recognition_model)).class("model-chip"))
+                        .child(Text::new(format!("ASR: {}", s.asr_model)).class("model-chip")),
                 ),
             )
             .child(DecoratedBox::new().class("grow"));
@@ -147,23 +148,35 @@ pub fn view(st: St) -> W {
                     .child(Icon::new(icons::MUSIC_NOTE).class("accent-icon"))
                     .child(
                         DecoratedBox::new()
-                            .class("grow")
+                            .class("grow-clip")
                             .child(Text::new(format!("Референс: {name}")).max_lines(1).class("attach-text")),
                     )
                     .child(
-                        Button::new("Жанр и голос")
+                        Button::new("Анализ + текст")
                             .class("btn-small")
                             .on_click(move || {
                                 let att = st.ai_attachment.get_untracked();
                                 crate::ai::generate::submit_user_prompt(
                                     st,
-                                    "Узнай жанр, стиль, BPM, инструменты и подробно опиши голос/вокал этого трека".into(),
+                                    "Узнай жанр, стиль, BPM, инструменты, подробно опиши голос/вокал и извлеки текст этого трека".into(),
                                     att,
                                 );
                             }),
                     )
                     .child(
-                        Button::new("Генерировать в этом стиле")
+                        Button::new("Ремикс")
+                            .class("btn-small")
+                            .on_click(move || {
+                                let att = st.ai_attachment.get_untracked();
+                                crate::ai::generate::submit_user_prompt(
+                                    st,
+                                    "Сделай ремикс этого трека".into(),
+                                    att,
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new("В этом стиле")
                             .class("btn-small btn-primary")
                             .on_click(move || {
                                 let att = st.ai_attachment.get_untracked();
@@ -419,6 +432,9 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
     }
 
     let rec_gen = rec.clone();
+    let rec_remix = rec.clone();
+    let ref_gen = ref_path.clone();
+    let ref_remix = ref_path.clone();
     let mut col = Column::new()
         .gap(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -473,15 +489,48 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
         col = col.child(Text::new(rec.summary.clone()).class("note"));
     }
 
+    if !rec.extracted_lyrics.trim().is_empty() {
+        let preview: String = rec
+            .extracted_lyrics
+            .lines()
+            .take(8)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let clipped: String = if preview.chars().count() > 420 {
+            format!("{}…", preview.chars().take(420).collect::<String>())
+        } else {
+            preview
+        };
+        col = col.child(
+            DecoratedBox::new().class("lyrics-snippet").child(
+                Column::new()
+                    .gap(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(Text::new("ИЗВЛЕЧЁННЫЙ ТЕКСТ (ASR)").class("section-title"))
+                    .child(Text::new(clipped).class("lyrics-snippet-text")),
+            ),
+        );
+    }
+
     col = col.child(
-        Row::new().gap(8.0).child(
-            Button::new("Генерировать песни в этом стиле")
-                .icon(icons::AUTO_AWESOME)
-                .class("btn-small btn-primary")
-                .on_click(move || {
-                    crate::ai::generate::generate_from_recognized(st, rec_gen.clone(), ref_path.clone());
-                }),
-        ),
+        Row::new()
+            .gap(8.0)
+            .child(
+                Button::new("Генерировать песни в этом стиле")
+                    .icon(icons::AUTO_AWESOME)
+                    .class("btn-small btn-primary")
+                    .on_click(move || {
+                        crate::ai::generate::generate_from_recognized(st, rec_gen.clone(), ref_gen.clone());
+                    }),
+            )
+            .child(
+                Button::new("Сделать ремикс")
+                    .icon(icons::GRAPHIC_EQ)
+                    .class("btn-small")
+                    .on_click(move || {
+                        crate::ai::generate::remix_from_recognized(st, rec_remix.clone(), ref_remix.clone());
+                    }),
+            ),
     );
 
     Box::new(DecoratedBox::new().class("sub-card").child(col))

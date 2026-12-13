@@ -91,7 +91,7 @@ pub fn analyze_audio(
     let model = pick_recognition_model(&mut client, preferred_model)?;
 
     let question = concat!(
-        "Прослушай ВЕСЬ этот музыкальный трек целиком от начала до конца и проанализируй его максимально подробно. Особое внимание обрати на ВСЕ голоса на протяжении всей песни: один вокалист или несколько разных вокалистов (дуэт, фит, смена голосов в куплетах/припевах), есть ли хор, хоровые вставки, групповые выкрики/чант, бэк-вокал или многоголосие. Верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
+        "Прослушай ВЕСЬ этот музыкальный трек целиком от начала до конца и проанализируй его максимально подробно. Особое внимание обрати на ВСЕ голоса на протяжении всей песни: один вокалист или несколько разных вокалистов (дуэт, фит, смена голосов в куплетах/припевах), есть ли хор, хоровые вставки, групповые подпевки, бэк-вокал или многоголосие. СТРОГОЕ ПРАВИЛО: НИКОГДА не цитируй и не упоминай конкретные слова, слоги, выкрики, припевы или фразы из текста песни (например «ай», «оу», «дон» и т.п.) — описывай ТОЛЬКО музыкальные характеристики, тембр, ритм, подачу, инструменты и продакшн (текст извлекается отдельно). Верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
         "{\n",
         "  \"genre\": \"основной жанр на русском\",\n",
         "  \"subgenre\": \"поджанр или направление\",\n",
@@ -102,13 +102,13 @@ pub fn analyze_audio(
         "  \"vocals\": \"кратко: состав вокала по всему треку (например: несколько мужских вокалистов + хор в припеве, мужской и женский дуэт + бэк-вокал, сольный женский вокал, или Инструментал без вокала)\",\n",
         "  \"vocal_gender\": \"соло мужской / соло женский / несколько вокалистов / дуэт (М+Ж) / мужской + хор / смешанный хор / инструментал\",\n",
         "  \"vocal_timbre\": \"тембр каждого заметного голоса и хора (например: хриплый баритон + высокий тенор + плотный хоровой припев)\",\n",
-        "  \"vocal_technique\": \"манера и техника всех вокальных партий (чистый вокал, рэп-читка, хоровое пение, групповые выкрики, бэк-вокал, дабл-трек, автотюн, перекличка голосов, реверб)\",\n",
-        "  \"voice_description\": \"подробное описание ВСЕХ голосов и вокальной аранжировки в 2-4 предложениях на русском: сколько вокалистов, как они сменяют друг друга, где вступает хор/бэк-вокал/групповые подпевки, тембр, подача и обработка (если инструментал — напиши, что вокала нет)\",\n",
+        "  \"vocal_technique\": \"манера и техника всех вокальных партий без цитирования слов (чистый вокал, рэп-читка, хоровое пение, групповые подпевки, бэк-вокал, дабл-трек, автотюн, перекличка голосов, реверб)\",\n",
+        "  \"voice_description\": \"подробное описание ВСЕХ голосов и вокальной аранжировки в 2-4 предложениях на русском без цитирования слов песни: сколько вокалистов, как они сменяют друг друга, где вступает хор/бэк-вокал, тембр, подача и обработка (если инструментал — напиши, что вокала нет)\",\n",
         "  \"production\": \"описание звучания и сведения (плотность микса, бас, ударные, эффекты, акустика/электроника)\",\n",
         "  \"instruments\": [\"инструмент 1\", \"инструмент 2\"],\n",
         "  \"language\": \"язык вокала или instrumental\",\n",
-        "  \"style_tags\": \"dense English music production tags for ACE Step generator including exact vocal lineup (solo vs multiple vocalists, duet, choir, gang vocals, backing harmonies), vocal timbres, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere\",\n",
-        "  \"summary\": \"общее резюме трека в 2 предложениях на русском\"\n",
+        "  \"style_tags\": \"dense English music production tags for ACE Step generator including exact vocal lineup (solo vs multiple vocalists, duet, choir, backing harmonies), vocal timbres, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere — NEVER quote literal lyrics, vocal chants, syllables, or specific words from the song\",\n",
+        "  \"summary\": \"общее музыкальное резюме трека в 2 предложениях на русском без цитирования слов песни\"\n",
         "}"
     );
 
@@ -143,6 +143,37 @@ pub fn analyze_audio(
     Ok(parse_recognized(&generated.text))
 }
 
+pub fn analyze_full(
+    audio_path: &Path,
+    preferred_rec_model: &str,
+    preferred_asr_model: &str,
+    thinking: bool,
+    cancel: &CancelSlot,
+) -> Result<RecognizedStyle, String> {
+    std::thread::scope(|s| {
+        let asr_handle = s.spawn(|| {
+            crate::ai::asr::transcribe_audio(audio_path, preferred_asr_model, cancel)
+        });
+        let mut rec = analyze_audio(audio_path, preferred_rec_model, thinking, cancel)?;
+        match asr_handle.join() {
+            Ok(Ok(text)) => {
+                let trimmed = text.trim();
+                let words = trimmed.split_whitespace().count();
+                if words >= 4 {
+                    rec.extracted_lyrics = trimmed.to_string();
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("asr skipped: {e}");
+            }
+            Err(_) => {
+                tracing::warn!("asr thread panicked");
+            }
+        }
+        Ok(rec)
+    })
+}
+
 fn parse_recognized(raw: &str) -> RecognizedStyle {
     let cleaned = raw.trim();
     if let Some(json_slice) = extract_json_object(cleaned) {
@@ -174,6 +205,7 @@ fn parse_recognized(raw: &str) -> RecognizedStyle {
             language: json_str_field(cleaned, "language"),
             style_tags: json_str_field(cleaned, "style_tags"),
             summary: json_str_field(cleaned, "summary"),
+            extracted_lyrics: String::new(),
         };
         if parsed.summary.trim().is_empty() {
             parsed.summary = build_summary(&parsed);
@@ -201,6 +233,7 @@ fn parse_recognized(raw: &str) -> RecognizedStyle {
         language: String::new(),
         style_tags: summary.clone(),
         summary,
+        extracted_lyrics: String::new(),
     }
 }
 
