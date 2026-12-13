@@ -78,7 +78,7 @@ fn resolve_music_seconds(
     if settings.auto_duration {
         let instrumental = is_instrumental_lyrics(&plan.lyrics);
         if !instrumental && model_has_native_auto_duration(&settings.music_model) {
-            return None;
+            return Some(0);
         }
         return plan
             .duration_sec
