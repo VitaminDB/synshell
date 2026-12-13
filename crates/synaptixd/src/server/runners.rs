@@ -1419,12 +1419,14 @@ impl Loaded {
         Ok((mp4, out))
     }
 
-    /// Музыка: WAV-байты и описание.
     pub fn music(&self, req: &synaptix_gen::music::MusicRequest, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, progress: &mut dyn FnMut(usize, usize)) -> anyhow::Result<(Vec<u8>, synaptix_gen::music::MusicOutput)> {
         let Loaded::Music(m, dev, quant) = self else { anyhow::bail!("модель не создаёт музыку") };
         let mut req = req.clone();
         if req.quant.is_none() {
             req.quant = quant.clone();
+        }
+        if req.seconds == 0 && !req.lyrics.trim().is_empty() && matches!(m, MusicModel::Yue { .. } | MusicModel::Minimax3 { .. }) {
+            req.seconds = 180;
         }
         let req = &req;
         let device = devices::device(*dev);

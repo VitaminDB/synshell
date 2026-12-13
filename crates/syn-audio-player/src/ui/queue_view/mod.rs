@@ -215,7 +215,7 @@ fn queue_row(st: St, index: usize, t: Track, rating: TrackRating, active: bool) 
         .label(t.display_label())
         .on_click(move || crate::player::play_path(st, p_play.clone()))
         .child(
-            DecoratedBox::new().class("grow").child(
+            DecoratedBox::new().class("grow-clip").child(
                 Row::new()
                     .gap(10.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -225,7 +225,7 @@ fn queue_row(st: St, index: usize, t: Track, rating: TrackRating, active: bool) 
                     } else {
                         Box::new(Text::new(format!("{}", index + 1)).class("pl-idx")) as W
                     })
-                    .child(DecoratedBox::new().class("grow").child(info)),
+                    .child(DecoratedBox::new().class("grow-clip").child(info)),
             ),
         );
 
@@ -235,7 +235,7 @@ fn queue_row(st: St, index: usize, t: Track, rating: TrackRating, active: bool) 
             Row::new()
                 .gap(6.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
-                .child(DecoratedBox::new().class("grow").child(drag_item))
+                .child(DecoratedBox::new().class("grow-clip").child(drag_item))
                 .child(like_button(st, p_like, rating.liked))
                 .child(stars_bar(st, p_star, rating.stars))
                 .child(icon_button_sm(icons::PLAYLIST_ADD, "В плейлист", move || {

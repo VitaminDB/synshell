@@ -270,7 +270,7 @@ pub fn compose_song_plan(
     recognized: Option<&RecognizedStyle>,
     previous_titles: &[String],
     instrumental: bool,
-    duration_sec: u32,
+    duration_target: Option<u32>,
     settings: &Settings,
     cancel: &CancelSlot,
 ) -> Result<SongPlan, String> {
@@ -306,21 +306,25 @@ pub fn compose_song_plan(
             "- mood: настроение на русском.\n",
             "- bpm: число BPM (например 122).\n",
             "- style_prompt: подробное описание звучания НА АНГЛИЙСКОМ языке через запятую для ACE Step (жанр, поджанр, темп BPM, тональность, вокал, ведущие инструменты, бас, ударные, сведение, атмосфера).\n",
-            "- lyrics: полноценный текст песни с тегами [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Chorus], [Bridge], [Outro]. Если нужен инструментал — просто «[Instrumental]».\n",
-            "- duration_sec: длительность в секундах (близко к запрошенной).\n",
+            "- lyrics: полноценный, но лаконичный текст песни (24–42 строки, не длиннее 1600 символов) с тегами [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Chorus], [Bridge], [Outro], без зацикленных повторов. Если нужен инструментал — просто «[Instrumental]».\n",
+            "- duration_sec: естественный прогноз длительности песни в секундах под её темп BPM, структуру и объём текста (обычно 150–260 сек для полноценной песни, 90–210 сек для инструментала; если задана конкретная длительность — ориентируйся на неё).\n",
             "{}"
         ),
         skills
     );
 
+    let duration_line = match duration_target {
+        Some(sec) => format!("Желаемая длительность: {sec} секунд."),
+        None => "Длительность: авто — сам оцени естественную длительность трека в поле duration_sec (в секундах под темп BPM, жанр и длину текста).".into(),
+    };
     let mut prompt = format!(
-        "Запрос пользователя: {}\nЖелаемая длительность: {} секунд.\nИнструментал (без вокала): {}.\n",
+        "Запрос пользователя: {}\n{}\nИнструментал (без вокала): {}.\n",
         if style_request.trim().is_empty() {
             "Создай выразительную песню в стиле референса"
         } else {
             style_request.trim()
         },
-        duration_sec,
+        duration_line,
         if instrumental { "да" } else { "нет" }
     );
 
@@ -352,20 +356,160 @@ pub fn compose_song_plan(
         ));
     }
 
-    let messages = vec![Message::system(system), Message::user(prompt)];
-    let params = Params::new()
-        .with("max_tokens", 1800i64)
-        .with("temperature", 0.82f64)
-        .with("thinking", false);
+    let schema_str = schema.to_string();
+    let attempts: &[(f64, f64, Option<&str>)] = &[
+        (0.72, 1.08, None),
+        (
+            0.55,
+            1.15,
+            Some("\nПиши компактно: текст песни строго 24–36 строк без повторения одних и тех же строк."),
+        ),
+    ];
 
-    let res = client.generate_json(&settings.llm_model, messages, &schema, &params, |_| {});
+    let mut last_err = String::new();
+    let mut best_recovered: Option<SongPlan> = None;
+
+    for (attempt_idx, (temp, rep_pen, extra_hint)) in attempts.iter().enumerate() {
+        if cancel.is_cancelled() {
+            cancel.set_canceller(None);
+            return Err("Отменено".into());
+        }
+        let mut user_prompt = prompt.clone();
+        if let Some(hint) = extra_hint {
+            user_prompt.push_str(hint);
+        }
+        let messages = vec![Message::system(system.clone()), Message::user(user_prompt)];
+        let params = Params::new()
+            .with("max_tokens", 2600i64)
+            .with("temperature", *temp)
+            .with("repeat_penalty", *rep_pen)
+            .with("repeat_last_n", 128i64)
+            .with("thinking", false)
+            .with("json_schema", schema_str.clone());
+
+        let gen = match client.generate_with(&settings.llm_model, messages, &params, |_| {}) {
+            Ok(g) => g,
+            Err(e) => {
+                last_err = format!("LLM ({}): {e}", settings.llm_model);
+                if cancel.is_cancelled() {
+                    cancel.set_canceller(None);
+                    return Err("Отменено".into());
+                }
+                continue;
+            }
+        };
+
+        let raw = gen.text.trim();
+        match parse_song_plan_strict(raw) {
+            Ok(plan) => {
+                cancel.set_canceller(None);
+                return Ok(finalize_song_plan(plan, recognized, previous_titles, instrumental, duration_target));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "compose_song_plan attempt {} JSON parse failed ({e}), attempting recovery",
+                    attempt_idx + 1
+                );
+                if let Some(rec_plan) = recover_truncated_song_plan(raw) {
+                    let has_core = !rec_plan.style_prompt.trim().is_empty()
+                        && (instrumental || rec_plan.lyrics.lines().count() >= 6);
+                    if has_core {
+                        cancel.set_canceller(None);
+                        return Ok(finalize_song_plan(
+                            rec_plan,
+                            recognized,
+                            previous_titles,
+                            instrumental,
+                            duration_target,
+                        ));
+                    }
+                    if best_recovered.is_none()
+                        && (instrumental || rec_plan.lyrics.lines().count() >= 6)
+                    {
+                        best_recovered = Some(rec_plan);
+                    }
+                }
+                last_err = format!("LLM ({}): ответ не JSON: {e}", settings.llm_model);
+            }
+        }
+    }
+
     cancel.set_canceller(None);
+    if let Some(plan) = best_recovered {
+        return Ok(finalize_song_plan(
+            plan,
+            recognized,
+            previous_titles,
+            instrumental,
+            duration_target,
+        ));
+    }
+    Err(last_err)
+}
 
-    let (val, _) = res.map_err(|e| format!("LLM ({}): {e}", settings.llm_model))?;
-    let mut plan: SongPlan = serde_json::from_value(val)
-        .map_err(|e| format!("Не удалось разобрать план песни: {e}"))?;
+fn parse_song_plan_strict(raw: &str) -> Result<SongPlan, String> {
+    if let Ok(plan) = serde_json::from_str::<SongPlan>(raw) {
+        return Ok(plan);
+    }
+    if let (Some(start), Some(end)) = (raw.find('{'), raw.rfind('}')) {
+        if end > start {
+            if let Ok(plan) = serde_json::from_str::<SongPlan>(&raw[start..=end]) {
+                return Ok(plan);
+            }
+        }
+    }
+    serde_json::from_str::<SongPlan>(raw).map_err(|e| e.to_string())
+}
+
+fn sanitize_short_field(raw: &str, max_chars: usize) -> String {
+    let cut = raw
+        .split("\",\"")
+        .next()
+        .unwrap_or(raw)
+        .split("\\n")
+        .next()
+        .unwrap_or(raw);
+    let line = cut
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .trim_matches(|c| matches!(c, '"' | '\'' | '«' | '»' | ',' | ':'))
+        .trim();
+    line.chars().take(max_chars).collect()
+}
+
+fn finalize_song_plan(
+    mut plan: SongPlan,
+    recognized: Option<&RecognizedStyle>,
+    previous_titles: &[String],
+    instrumental: bool,
+    duration_target: Option<u32>,
+) -> SongPlan {
+    plan.title = sanitize_short_field(&plan.title, 80);
+    plan.artist = sanitize_short_field(&plan.artist, 48);
+    plan.genre = sanitize_short_field(&plan.genre, 48);
+    plan.mood = sanitize_short_field(&plan.mood, 48);
+    plan.lyrics = sanitize_lyrics(&plan.lyrics);
     if plan.title.trim().is_empty() {
         plan.title = format!("AI Track {}", previous_titles.len() + 1);
+    }
+    if plan.genre.trim().is_empty() {
+        if let Some(r) = recognized {
+            if !r.genre.trim().is_empty() {
+                plan.genre = r.genre.clone();
+            }
+        }
+    }
+    if plan.mood.trim().is_empty() {
+        if let Some(r) = recognized {
+            if !r.mood.trim().is_empty() {
+                plan.mood = r.mood.clone();
+            }
+        }
+    }
+    if plan.bpm.is_none() {
+        plan.bpm = recognized.and_then(|r| r.bpm);
     }
     if plan.style_prompt.trim().is_empty() {
         plan.style_prompt = recognized
@@ -379,10 +523,146 @@ pub fn compose_song_plan(
             plan.style_prompt.push_str(", instrumental, no vocals");
         }
     }
-    plan.duration_sec = Some(
-        plan.duration_sec
-            .unwrap_or(duration_sec)
-            .clamp(25, 360),
-    );
-    Ok(plan)
+    plan.duration_sec = match duration_target {
+        Some(target) => Some(target.clamp(25, 360)),
+        None => plan.duration_sec.map(|d| d.clamp(30, 360)),
+    };
+    plan
+}
+
+fn sanitize_lyrics(raw: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut repeat_run = 0usize;
+    let mut prev_norm = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push("");
+            }
+            continue;
+        }
+        let norm = trimmed.to_lowercase();
+        if norm == prev_norm {
+            repeat_run += 1;
+            if repeat_run >= 3 {
+                continue;
+            }
+        } else {
+            repeat_run = 0;
+            prev_norm = norm;
+        }
+        out.push(trimmed);
+    }
+    out.join("\n").trim().to_string()
+}
+
+fn recover_truncated_song_plan(raw: &str) -> Option<SongPlan> {
+    if !raw.contains('{') {
+        return None;
+    }
+    let (title, _) = extract_json_str(raw, "title");
+    let (artist, _) = extract_json_str(raw, "artist");
+    let (genre, _) = extract_json_str(raw, "genre");
+    let (mood, _) = extract_json_str(raw, "mood");
+    let (style_prompt, _) = extract_json_str(raw, "style_prompt");
+    let (mut lyrics, lyrics_closed) = extract_json_str(raw, "lyrics");
+    if !lyrics_closed && !lyrics.is_empty() {
+        if let Some(pos) = lyrics.rfind('\n') {
+            lyrics.truncate(pos);
+        }
+    }
+    let bpm = extract_json_u32(raw, "bpm");
+    let duration_sec = extract_json_u32(raw, "duration_sec");
+    if title.is_empty() && style_prompt.is_empty() && lyrics.is_empty() && genre.is_empty() {
+        return None;
+    }
+    Some(SongPlan {
+        title,
+        artist,
+        genre,
+        mood,
+        bpm,
+        style_prompt,
+        lyrics,
+        duration_sec,
+    })
+}
+
+fn find_json_value_start<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\"");
+    let mut offset = 0usize;
+    while let Some(rel) = src[offset..].find(&pat) {
+        let idx = offset + rel;
+        let after_key = &src[idx + pat.len()..];
+        let trimmed = after_key.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            return Some(after_colon.trim_start());
+        }
+        offset = idx + pat.len();
+    }
+    None
+}
+
+fn extract_json_str(src: &str, key: &str) -> (String, bool) {
+    let Some(after) = find_json_value_start(src, key) else {
+        return (String::new(), false);
+    };
+    let Some(body) = after.strip_prefix('"') else {
+        return (String::new(), false);
+    };
+    let mut out = String::new();
+    let mut chars = body.chars();
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => {}
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(c) = char::from_u32(code) {
+                            out.push(c);
+                        }
+                    }
+                }
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else if ch == '"' {
+            closed = true;
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    (out, closed)
+}
+
+fn extract_json_u32(src: &str, key: &str) -> Option<u32> {
+    let after = find_json_value_start(src, key)?;
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovers_truncated_json_and_strips_repeat_loop() {
+        let truncated = r#"{"artist":"Velvet Tone","bpm":120,"duration_sec":180,"genre":"Рэп / Хип-хоп","lyrics":"[Intro]\nНочной проспект горит огнём\n[Verse 1]\nСтрока один\nСтрока два\nПовтор\nПовтор\nПовтор\nПовтор\nПовтор\nПовтор\nОбрезанная"#;
+        let plan = recover_truncated_song_plan(truncated).expect("must recover");
+        assert_eq!(plan.artist, "Velvet Tone");
+        assert_eq!(plan.bpm, Some(120));
+        assert_eq!(plan.duration_sec, Some(180));
+        let clean = sanitize_lyrics(&plan.lyrics);
+        assert!(!clean.contains("Обрезанная"));
+        assert_eq!(clean.lines().filter(|l| *l == "Повтор").count(), 3);
+    }
 }

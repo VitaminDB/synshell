@@ -216,13 +216,13 @@ fn track_row(st: St, t: Track, rating: TrackRating, active: bool, queue: Vec<Pat
                 ),
             ),
         )
-        .child(DecoratedBox::new().class("grow").child(info));
+        .child(DecoratedBox::new().class("grow-clip").child(info));
 
     let draggable = Draggable::new(DRAG_TRACK, p_drag)
         .threshold(6.0)
         .label(drag_label)
         .on_click(move || crate::player::play_with_queue(st, queue.clone(), p_play.clone()))
-        .child(DecoratedBox::new().class("grow").child(left_part));
+        .child(DecoratedBox::new().class("grow-clip").child(left_part));
 
     let actions = Row::new()
         .gap(3.0)
@@ -247,7 +247,7 @@ fn track_row(st: St, t: Track, rating: TrackRating, active: bool, queue: Vec<Pat
                 Row::new()
                     .gap(8.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(DecoratedBox::new().class("grow").child(draggable))
+                    .child(DecoratedBox::new().class("grow-clip").child(draggable))
                     .child(actions),
             ),
     )

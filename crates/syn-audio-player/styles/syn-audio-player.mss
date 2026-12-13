@@ -1,4 +1,5 @@
 .grow { flex-grow: 1; }
+.grow-clip { flex-grow: 1; min-width: 0px; overflow: hidden; }
 .root { background-color: var(--bg); }
 Text { color: var(--fg); font-size: 14px; }
 

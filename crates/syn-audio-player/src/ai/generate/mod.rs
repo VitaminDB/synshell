@@ -51,9 +51,35 @@ fn unique_wav_path(dir: &Path, title: &str) -> PathBuf {
     dir.join(format!("{base}-{ts}.wav"))
 }
 
+fn model_has_native_auto_duration(model_id: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    id.contains("ace-music") || id.contains("ace_music") || id.contains("acestep") || id.contains("ace-step")
+}
+
+fn resolve_music_seconds(
+    plan: &SongPlan,
+    duration_override: Option<u32>,
+    settings: &Settings,
+) -> Option<u32> {
+    if let Some(d) = duration_override {
+        return Some(d.clamp(25, 360));
+    }
+    if settings.auto_duration {
+        if model_has_native_auto_duration(&settings.music_model) {
+            return None;
+        }
+        return plan
+            .duration_sec
+            .map(|d| d.clamp(30, 360))
+            .or_else(|| Some(settings.default_duration_sec.clamp(25, 360)));
+    }
+    Some(settings.default_duration_sec.clamp(25, 360))
+}
+
 fn synthesize_plan(
     plan: &SongPlan,
     reference_path: Option<&Path>,
+    duration_override: Option<u32>,
     settings: &Settings,
     cancel: &CancelSlot,
     background: bool,
@@ -65,7 +91,7 @@ fn synthesize_plan(
     let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
     cancel.set_canceller(client.canceller());
 
-    let duration = plan.duration_sec.unwrap_or(settings.default_duration_sec).clamp(25, 360);
+    let duration = resolve_music_seconds(plan, duration_override, settings);
     let params = Params::new().with("steps", settings.generation_steps as i64);
     let title_for_ui = plan.title.clone();
 
@@ -73,7 +99,7 @@ fn synthesize_plan(
         &settings.music_model,
         &plan.style_prompt,
         &plan.lyrics,
-        Some(duration),
+        duration,
         None,
         &params,
         |step, total| {
@@ -569,14 +595,16 @@ fn run_generation_session(
     settings: Settings,
     cancel: CancelSlot,
 ) -> Result<(), String> {
-    let duration = duration_override.unwrap_or(settings.default_duration_sec).clamp(25, 360);
+    let duration_target = duration_override
+        .or_else(|| (!settings.auto_duration).then_some(settings.default_duration_sec))
+        .map(|d| d.clamp(25, 360));
     set_stage(st, format!("{} сочиняет песню...", settings.llm_model), false);
     let plan = dj::compose_song_plan(
         &style_request,
         recognized.as_ref(),
         &[],
         instrumental,
-        duration,
+        duration_target,
         &settings,
         &cancel,
     )?;
@@ -585,6 +613,7 @@ fn run_generation_session(
     let (out_path, track) = synthesize_plan(
         &plan,
         reference_path.as_deref(),
+        duration_override,
         &settings,
         &cancel,
         false,
@@ -694,16 +723,16 @@ pub fn maybe_pregenerate_next(st: St) {
     std::thread::Builder::new()
         .name("sap-ai-radio".into())
         .spawn(move || {
-            let duration = radio
+            let duration_target = radio
                 .duration_override
-                .unwrap_or(settings.default_duration_sec)
-                .clamp(25, 360);
+                .or_else(|| (!settings.auto_duration).then_some(settings.default_duration_sec))
+                .map(|d| d.clamp(25, 360));
             let plan_res = dj::compose_song_plan(
                 &radio.style_request,
                 radio.recognized.as_ref(),
                 &radio.previous_titles,
                 radio.instrumental,
-                duration,
+                duration_target,
                 &settings,
                 &cancel,
             );
@@ -737,6 +766,7 @@ pub fn maybe_pregenerate_next(st: St) {
             match synthesize_plan(
                 &plan,
                 radio.reference_path.as_deref(),
+                radio.duration_override,
                 &settings,
                 &cancel,
                 true,

@@ -248,58 +248,70 @@ fn generation_section(st: St, s: &Settings) -> W {
             ),
     );
 
-    let synth_card = card(
-        "Параметры генерации ACE Flash",
-        "Длительность и число шагов диффузии для новых песен.",
-        Column::new()
-            .gap(12.0)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .child(
-                Row::new()
-                    .gap(12.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(
-                        DecoratedBox::new().class("grow").child(
-                            Column::new()
-                                .gap(2.0)
-                                .child(Text::new("Длительность трека по умолчанию (сек)").class("set-label"))
-                                .child(Text::new("180–240 сек — полноценная песня 3–4 минуты").class("row-sub")),
-                        ),
-                    )
-                    .child(
-                        SpinBox::new()
-                            .value(s.default_duration_sec as f64)
-                            .range(30.0, 360.0)
-                            .step(15.0)
-                            .width(120.0)
-                            .on_change(move |v| {
-                                apply_settings(st, |cfg| cfg.default_duration_sec = v.round().clamp(30.0, 360.0) as u32);
-                            }),
+    let mut synth_col = Column::new()
+        .gap(12.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(toggle_row(
+            "Автотайминг трека",
+            "ACE Flash и ACE-Step сами подбирают естественную длительность под текст и BPM; для моделей без родного автотайминга длительность прогнозирует LLM",
+            s.auto_duration,
+            move |v| apply_settings(st, |cfg| cfg.auto_duration = v),
+        ));
+
+    if !s.auto_duration {
+        synth_col = synth_col.child(
+            Row::new()
+                .gap(12.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(
+                    DecoratedBox::new().class("grow").child(
+                        Column::new()
+                            .gap(2.0)
+                            .child(Text::new("Фиксированная длительность трека (сек)").class("set-label"))
+                            .child(Text::new("180–240 сек — полноценная песня 3–4 минуты").class("row-sub")),
                     ),
+                )
+                .child(
+                    SpinBox::new()
+                        .value(s.default_duration_sec as f64)
+                        .range(30.0, 360.0)
+                        .step(15.0)
+                        .width(120.0)
+                        .on_change(move |v| {
+                            apply_settings(st, |cfg| cfg.default_duration_sec = v.round().clamp(30.0, 360.0) as u32);
+                        }),
+                ),
+        );
+    }
+
+    synth_col = synth_col.child(
+        Row::new()
+            .gap(12.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .child(
+                DecoratedBox::new().class("grow").child(
+                    Column::new()
+                        .gap(2.0)
+                        .child(Text::new("Шаги генерации").class("set-label"))
+                        .child(Text::new("12–15 шагов оптимальны для ACE Music V1 Flash").class("row-sub")),
+                ),
             )
             .child(
-                Row::new()
-                    .gap(12.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(
-                        DecoratedBox::new().class("grow").child(
-                            Column::new()
-                                .gap(2.0)
-                                .child(Text::new("Шаги генерации").class("set-label"))
-                                .child(Text::new("12–15 шагов оптимальны для ACE Music V1 Flash").class("row-sub")),
-                        ),
-                    )
-                    .child(
-                        SpinBox::new()
-                            .value(s.generation_steps as f64)
-                            .range(4.0, 50.0)
-                            .step(1.0)
-                            .width(120.0)
-                            .on_change(move |v| {
-                                apply_settings(st, |cfg| cfg.generation_steps = v.round().clamp(4.0, 50.0) as u32);
-                            }),
-                    ),
+                SpinBox::new()
+                    .value(s.generation_steps as f64)
+                    .range(4.0, 50.0)
+                    .step(1.0)
+                    .width(120.0)
+                    .on_change(move |v| {
+                        apply_settings(st, |cfg| cfg.generation_steps = v.round().clamp(4.0, 50.0) as u32);
+                    }),
             ),
+    );
+
+    let synth_card = card(
+        "Параметры генерации музыки",
+        "Автоматическая или фиксированная длительность и число шагов диффузии.",
+        synth_col,
     );
 
     Box::new(
