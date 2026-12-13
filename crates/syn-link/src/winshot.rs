@@ -23,8 +23,6 @@ pub fn outputs(device: &str) -> Result<Vec<OutputInfo>> {
     }
 }
 
-/// Подходит ли окно под запрос: `id:N`, `pid:N`, иначе часть app_id или
-/// заголовка (без учёта регистра). Вес: точный app_id > часть app_id > часть заголовка.
 fn score(w: &WindowInfo, q: &str) -> Option<u32> {
     let q = q.trim();
     if let Some(id) = q.strip_prefix("id:") {
@@ -32,6 +30,11 @@ fn score(w: &WindowInfo, q: &str) -> Option<u32> {
     }
     if let Some(pid) = q.strip_prefix("pid:") {
         return (pid.trim().parse::<i32>().ok() == w.pid).then_some(if w.override_redirect { 1 } else { 50 });
+    }
+    if !q.is_empty() && q.bytes().all(|b| b.is_ascii_digit()) {
+        if q.parse::<u64>().ok() == Some(w.id) {
+            return Some(90);
+        }
     }
     let ql = q.to_lowercase();
     let app = w.app_id.to_lowercase();
@@ -50,10 +53,9 @@ fn score(w: &WindowInfo, q: &str) -> Option<u32> {
     }
 }
 
-/// Окно по запросу. Меню и подсказки (override-redirect) выбираются только по
-/// `id:`; из равных — с фокусом, затем самое большое.
 pub fn pick<'a>(list: &'a [WindowInfo], q: &str) -> Result<&'a WindowInfo> {
-    let by_id = q.trim().starts_with("id:");
+    let qt = q.trim();
+    let by_id = qt.starts_with("id:") || (!qt.is_empty() && qt.bytes().all(|b| b.is_ascii_digit()));
     list.iter()
         .filter(|w| by_id || !w.override_redirect)
         .filter_map(|w| score(w, q).map(|s| (s, w)))
@@ -193,6 +195,8 @@ mod tests {
         assert_eq!(pick(&list, "Без имени").unwrap().id, 2);
         assert_eq!(pick(&list, "pid:20").unwrap().id, 2);
         assert_eq!(pick(&list, "id:3").unwrap().id, 3);
+        assert_eq!(pick(&list, "2").unwrap().id, 2);
+        assert_eq!(pick(&list, "3").unwrap().id, 3);
         assert_eq!(pick(&list, "synfiles").unwrap().id, 1);
         assert!(pick(&list, "нет-такого").is_err());
         let mut w = list[1].clone();

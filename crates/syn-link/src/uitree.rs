@@ -86,19 +86,17 @@ pub fn syngui_request(pid: i32, req: &str) -> Result<Value> {
     Ok(v)
 }
 
-/// Окно X11 для помощника Wine: id окна, его [x, y, w, h] глазами X-сервера, масштаб Xwayland.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct X11Ctx {
     pub id: u32,
     pub geo: [i32; 4],
     pub scale: f64,
+    pub title: String,
 }
 
-/// Дерево окна процесса на этой машине: программа Windows под Wine — помощник
-/// syn-wine-inspect.exe, иначе syngui, иначе AT-SPI.
 pub fn local_tree(pid: i32, x11: Option<X11Ctx>) -> Result<Tree> {
     if let Some(x) = x11.filter(|_| is_wine(pid)) {
-        return wine_tree(pid, x);
+        return wine_tree(pid, &x);
     }
     match syngui_request(pid, "tree") {
         Ok(v) => {
@@ -220,18 +218,21 @@ fn wine_helper() -> Option<std::path::PathBuf> {
     dev.exists().then_some(dev)
 }
 
-/// Элементы окна программы под Wine: тот же Wine и префикс, что у неё.
-fn wine_tree(pid: i32, x: X11Ctx) -> Result<Tree> {
+fn wine_tree(pid: i32, x: &X11Ctx) -> Result<Tree> {
     let helper = wine_helper().context(t!("нет syn-wine-inspect.exe (пакет synshell-link)"))?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))?;
     let wine = exe.parent().map(|d| d.join("wine")).filter(|p| p.exists()).unwrap_or_else(|| "wine".into());
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let mut cmd = std::process::Command::new(&wine);
-    cmd.arg(&helper).arg(x.id.to_string()).env("WINEDEBUG", "-all").env_remove("_");
+    cmd.arg(&helper).arg(x.id.to_string());
+    if !x.title.is_empty() {
+        cmd.arg(&x.title);
+    }
+    cmd.env("WINEDEBUG", "-all").env_remove("_");
     for kv in environ.split(|b| *b == 0) {
         let kv = String::from_utf8_lossy(kv);
         if let Some((k, v)) = kv.split_once('=') {
-            if matches!(k, "WINEPREFIX" | "WINEARCH" | "WINESERVER" | "WINEDLLPATH" | "WINELOADER") {
+            if matches!(k, "WINEPREFIX" | "WINEARCH" | "WINESERVER" | "WINEDLLPATH" | "WINELOADER" | "DISPLAY" | "WAYLAND_DISPLAY") {
                 cmd.env(k, v);
             }
         }

@@ -1,10 +1,3 @@
-//! `syn-wine-inspect.exe <X11-id окна>` — запускается тем же Wine (тот же
-//! префикс), что и программа. Находит её окно по X11-идентификатору (Wine
-//! хранит его в свойстве `__wine_x11_whole_window`) и печатает JSON: дочерние
-//! окна (кнопки, поля, списки — у классических программ Win32 и Delphi это
-//! настоящие окна), строку меню и открытые меню (`#32768`). Координаты —
-//! экранные Wine, они же координаты X-сервера.
-
 #[cfg(not(windows))]
 fn main() {
     eprintln!("syn-wine-inspect — программа Windows: запускается через wine");
@@ -14,7 +7,8 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     let target: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
-    match win::run(target) {
+    let title: String = std::env::args().nth(2).unwrap_or_default();
+    match win::run(target, &title) {
         Ok(json) => println!("{json}"),
         Err(e) => {
             println!("{{\"ok\":false,\"error\":\"{}\"}}", win::esc(&e));
@@ -26,7 +20,8 @@ fn main() {
 #[cfg(windows)]
 mod win {
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -56,7 +51,6 @@ mod win {
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
-    /// Текст окна; у полей чужого процесса — через WM_GETTEXT (с тайм-аутом).
     fn text_of(h: HWND) -> String {
         let mut buf = vec![0u16; 4096];
         let mut res: usize = 0;
@@ -74,7 +68,18 @@ mod win {
         r
     }
 
-    /// Роль по классу окна (стандартные элементы, Delphi/VCL, MFC).
+    fn client_screen_rect(h: HWND) -> RECT {
+        let mut cr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(h, &mut cr) };
+        let mut tl = POINT { x: cr.left, y: cr.top };
+        let mut br = POINT { x: cr.right, y: cr.bottom };
+        unsafe {
+            ClientToScreen(h, &mut tl);
+            ClientToScreen(h, &mut br);
+        }
+        RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
+    }
+
     fn role_of(h: HWND, class: &str) -> &'static str {
         let c = class.to_lowercase();
         let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
@@ -152,7 +157,6 @@ mod win {
         s
     }
 
-    /// Пункты меню (строки меню окна или открытого меню).
     fn menu_items(owner: HWND, menu: HMENU, depth: u32, out: &mut Vec<Node>) {
         let count = unsafe { GetMenuItemCount(menu) };
         for i in 0..count.max(0) {
@@ -189,10 +193,23 @@ mod win {
         }
     }
 
+    struct Cand {
+        hwnd: HWND,
+        title: String,
+        class: String,
+        rect: RECT,
+    }
+
     struct Ctx {
         target: usize,
         found: HWND,
         popups: Vec<HWND>,
+        cands: Vec<Cand>,
+    }
+
+    fn is_system_class(c: &str) -> bool {
+        let l = c.to_lowercase();
+        l == "#32768" || l == "progman" || l == "shell_traywnd" || l == "ime" || l == "msctfime ui" || l.starts_with("__wine") || l == "tooltips_class32"
     }
 
     unsafe extern "system" fn top(h: HWND, l: LPARAM) -> BOOL {
@@ -202,8 +219,16 @@ mod win {
         if ctx.target != 0 && x == ctx.target {
             ctx.found = h;
         }
-        if class_of(h) == "#32768" && IsWindowVisible(h) != 0 {
+        let class = class_of(h);
+        if class == "#32768" && IsWindowVisible(h) != 0 {
             ctx.popups.push(h);
+        } else if IsWindowVisible(h) != 0 && !is_system_class(&class) {
+            let rect = rect_of(h);
+            let w = rect.right - rect.left;
+            let hh = rect.bottom - rect.top;
+            if w > 8 && hh > 8 {
+                ctx.cands.push(Cand { hwnd: h, title: text_of(h), class, rect });
+            }
         }
         1
     }
@@ -214,49 +239,79 @@ mod win {
         1
     }
 
-    pub fn run(target: usize) -> Result<String, String> {
-        let mut ctx = Ctx { target, found: std::ptr::null_mut(), popups: Vec::new() };
+    fn pick_fallback(cands: &[Cand], want_title: &str) -> HWND {
+        let wt = want_title.trim();
+        let wtl = wt.to_lowercase();
+        if !wt.is_empty() {
+            if let Some(c) = cands.iter().find(|c| c.title == wt) {
+                return c.hwnd;
+            }
+            if let Some(c) = cands.iter().find(|c| c.title.to_lowercase() == wtl) {
+                return c.hwnd;
+            }
+            if let Some(c) = cands.iter().find(|c| {
+                let tl = c.title.to_lowercase();
+                !tl.is_empty() && (tl.contains(&wtl) || wtl.contains(&tl))
+            }) {
+                return c.hwnd;
+            }
+        }
+        cands
+            .iter()
+            .filter(|c| !c.title.is_empty() || !c.class.is_empty())
+            .max_by_key(|c| i64::from(c.rect.right - c.rect.left) * i64::from(c.rect.bottom - c.rect.top))
+            .map(|c| c.hwnd)
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    pub fn run(target: usize, want_title: &str) -> Result<String, String> {
+        let mut ctx = Ctx { target, found: std::ptr::null_mut(), popups: Vec::new(), cands: Vec::new() };
         unsafe { EnumWindows(Some(top), &mut ctx as *mut Ctx as LPARAM) };
-        let main = ctx.found;
+        let main = if !ctx.found.is_null() { ctx.found } else { pick_fallback(&ctx.cands, want_title) };
         if main.is_null() {
-            return Err(format!("окно X11 {target} не найдено среди окон этого префикса Wine"));
+            return Err(format!("окно X11 {target} (заголовок «{want_title}») не найдено среди окон этого префикса Wine"));
         }
         let mut pid_main = 0u32;
         unsafe { GetWindowThreadProcessId(main, &mut pid_main) };
+        let wr = rect_of(main);
+        let cr = client_screen_rect(main);
+        let title = text_of(main);
+        let class = class_of(main);
         let mut nodes: Vec<Node> = Vec::new();
-        // Строка меню окна.
+        nodes.push(Node { role: "window".into(), label: title.clone(), shortcut: String::new(), class: class.clone(), rect: wr, depth: 0, state: Vec::new() });
+        if cr.right > cr.left && cr.bottom > cr.top {
+            nodes.push(Node { role: "client".into(), label: format!("client {}x{}", cr.right - cr.left, cr.bottom - cr.top), shortcut: String::new(), class: class.clone(), rect: cr, depth: 1, state: Vec::new() });
+        }
         let menu = unsafe { GetMenu(main) };
         if !menu.is_null() {
-            menu_items(main, menu, 0, &mut nodes);
+            menu_items(main, menu, 1, &mut nodes);
         }
-        // Дочерние окна: глубина — по цепочке родителей.
         let mut kids: Vec<HWND> = Vec::new();
         unsafe { EnumChildWindows(main, Some(child), &mut kids as *mut Vec<HWND> as LPARAM) };
         for h in kids {
             if unsafe { IsWindowVisible(h) } == 0 {
                 continue;
             }
-            let mut depth = 0;
+            let mut depth = 1;
             let mut p = unsafe { GetParent(h) };
             while !p.is_null() && p != main && depth < 30 {
                 depth += 1;
                 p = unsafe { GetParent(p) };
             }
-            let class = class_of(h);
+            let kclass = class_of(h);
             let mut state = Vec::new();
             if unsafe { IsWindowEnabled(h) } == 0 {
                 state.push("disabled");
             }
-            let role = role_of(h, &class);
+            let role = role_of(h, &kclass);
             if role == "checkbox" || role == "radiobutton" {
                 let st = unsafe { SendMessageW(h, BM_GETCHECK, 0, 0) };
                 if st == 1 {
                     state.push("checked");
                 }
             }
-            nodes.push(Node { role: role.into(), label: text_of(h).replace('&', ""), shortcut: String::new(), class, rect: rect_of(h), depth, state });
+            nodes.push(Node { role: role.into(), label: text_of(h).replace('&', ""), shortcut: String::new(), class: kclass, rect: rect_of(h), depth, state });
         }
-        // Открытые меню этого процесса.
         for p in ctx.popups {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(p, &mut pid) };
@@ -270,15 +325,18 @@ mod win {
                 menu_items(std::ptr::null_mut(), hm, 1, &mut nodes);
             }
         }
-        let wr = rect_of(main);
         let mut s = format!(
-            "{{\"ok\":true,\"window\":{{\"title\":\"{}\",\"class\":\"{}\",\"screen\":[{},{},{},{}]}},\"nodes\":[",
-            esc(&text_of(main)),
-            esc(&class_of(main)),
+            "{{\"ok\":true,\"window\":{{\"title\":\"{}\",\"class\":\"{}\",\"screen\":[{},{},{},{}],\"client\":[{},{},{},{}]}},\"nodes\":[",
+            esc(&title),
+            esc(&class),
             wr.left,
             wr.top,
             wr.right - wr.left,
-            wr.bottom - wr.top
+            wr.bottom - wr.top,
+            cr.left,
+            cr.top,
+            cr.right - cr.left,
+            cr.bottom - cr.top
         );
         for (i, n) in nodes.iter().enumerate() {
             if i > 0 {

@@ -600,6 +600,10 @@ impl Agent {
                         None => self.execute(&model, &call.name, &call.arguments, confirm, cancel, on),
                     };
                     let ok = msg.tool.as_ref().is_some_and(|t| t.ok);
+                    if ok && is_mutating_call(&call.name, &call.arguments) {
+                        recent.clear();
+                        recent_shapes.clear();
+                    }
                     if stateful {
                         let same_out = last_stateful
                             .as_ref()
@@ -859,6 +863,32 @@ impl Agent {
             (Ok(()), Some(a)) => ChatMsg::tool(SUBAGENT, summary, true, a, Vec::new()),
             (Ok(()), None) => ChatMsg::tool(SUBAGENT, summary, false, "Субагент не вернул итог. Сформулируй задачу уже.".into(), Vec::new()),
         }
+    }
+}
+
+fn is_mutating_call(name: &str, args: &str) -> bool {
+    match name {
+        "bash" => true,
+        "files" => args.contains("\"write\"") || args.contains("\"append\"") || args.contains("\"move\"") || args.contains("\"delete\"") || args.contains("\"mkdir\""),
+        "synlink" => {
+            args.contains("\"tap\"")
+                || args.contains("\"long_press\"")
+                || args.contains("\"swipe\"")
+                || args.contains("\"scroll\"")
+                || args.contains("\"type_text\"")
+                || args.contains("\"key\"")
+                || args.contains("\"press\"")
+                || args.contains("\"action\"")
+                || args.contains("\"exec\"")
+                || args.contains("\"sandbox\"")
+                || args.contains("\"write_file\"")
+        }
+        "run_rhai" => {
+            ["write_text(", "write_file(", "save_text(", "append_text(", "write_bytes(", "edit_file(", "patch_file(", "edit_lines(", "mkdir(", "rm(", "rmdir(", "copy_file(", "move_file(", "spawn(", "kill_pid(", "call_script(", "toolchain_exec("]
+                .iter()
+                .any(|k| args.contains(k))
+        }
+        _ => false,
     }
 }
 

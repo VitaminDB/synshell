@@ -187,6 +187,28 @@ fn arg_str<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
     a.get(k).and_then(Value::as_str).with_context(|| t!("нужен параметр {k}", k = k))
 }
 
+fn opt_window(a: &Value) -> Result<Option<String>> {
+    match a.get("window") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            Ok((!t.is_empty()).then(|| t.to_string()))
+        }
+        Some(Value::Number(n)) => {
+            if let Some(id) = n.as_u64() {
+                Ok(Some(format!("id:{id}")))
+            } else {
+                bail!("{}", t!("параметр window: строка (app_id, заголовок, pid:N, id:N) или числовой id"))
+            }
+        }
+        _ => bail!("{}", t!("параметр window: строка (app_id, заголовок, pid:N, id:N) или числовой id")),
+    }
+}
+
+fn arg_window(a: &Value) -> Result<String> {
+    opt_window(a)?.with_context(|| t!("нужен параметр window"))
+}
+
 fn arg_num(a: &Value, k: &str) -> Result<f64> {
     a.get(k).and_then(Value::as_f64).with_context(|| t!("нужен числовой параметр {k}", k = k))
 }
@@ -306,12 +328,13 @@ impl Server {
     }
 
 
-    /// Элементы окна: syngui или AT-SPI; песочница и другие устройства — через
-    /// `synlink ui-tree` там (у песочницы своя шина доступности).
     fn ui_tree(&self, device: &str, w: &synshell_common::ipc::WindowInfo) -> Result<crate::uitree::Tree> {
         let pid = w.pid.context(t!("у окна нет pid (X11-программа без _NET_WM_PID?)"))?;
-        let x11 = w.x11_id.zip(w.x11_geometry).map(|(id, geo)| crate::uitree::X11Ctx { id, geo, scale: w.x11_scale.unwrap_or(1.0) });
-        let x11_args = x11.map(|x| format!(" {} {} {} {} {} {}", x.id, x.geo[0], x.geo[1], x.geo[2], x.geo[3], x.scale)).unwrap_or_default();
+        let x11 = w.x11_id.zip(w.x11_geometry).map(|(id, geo)| crate::uitree::X11Ctx { id, geo, scale: w.x11_scale.unwrap_or(1.0), title: w.title.clone() });
+        let x11_args = x11
+            .as_ref()
+            .map(|x| format!(" {} {} {} {} {} {} {}", x.id, x.geo[0], x.geo[1], x.geo[2], x.geo[3], x.scale, sh_quote(&x.title)))
+            .unwrap_or_default();
         if matches!(device, "local" | "self" | "") {
             return crate::uitree::local_tree(pid, x11);
         }
@@ -384,9 +407,29 @@ impl Server {
         Ok((png, ox, oy, kpx))
     }
 
-    /// Текст на снимке окна (с его меню) — узлы в логических пикселях окна.
+    fn offscreen_png(&self, device: &str, w: &synshell_common::ipc::WindowInfo) -> Result<Vec<u8>> {
+        let px = |v: i32| v.max(1) as u32;
+        let r = gestures::req(&Request::Wm {
+            device: device.into(),
+            wm: synshell_common::ipc::Request::Thumbnails { ids: vec![w.id], max: [px(w.geometry[2]).max(1), px(w.geometry[3]).max(1)] },
+        })?;
+        let Response::Wm { wm: synshell_common::ipc::Response::Thumbnails { thumbs: thumbnails } } = r else { bail!("{}", t!("композитор не отдал окно")) };
+        let th = thumbnails.into_iter().next().context(t!("у окна ещё нет кадра"))?;
+        let rgba = std::fs::read(&th.path)?;
+        let _ = std::fs::remove_file(&th.path);
+        crate::services::encode_png(th.width, th.height, &rgba)
+    }
+
     fn ocr_tree(&self, device: &str, list: &[synshell_common::ipc::WindowInfo], w: &synshell_common::ipc::WindowInfo) -> Result<crate::uitree::Tree> {
-        let (png, ox, oy, kpx) = self.window_crop(device, list, w)?;
+        let (png, ox, oy, kpx) = if !w.focused && matches!(device, "local" | "self" | "") {
+            if let Ok(png) = self.offscreen_png(device, w) {
+                (png, 0.0, 0.0, 1.0)
+            } else {
+                self.window_crop(device, list, w)?
+            }
+        } else {
+            self.window_crop(device, list, w)?
+        };
         let mut nodes = crate::ocr::read(&png)?;
         for n in &mut nodes {
             n.bounds = [ox + n.bounds[0] / kpx, oy + n.bounds[1] / kpx, n.bounds[2] / kpx, n.bounds[3] / kpx];
@@ -476,8 +519,8 @@ impl Server {
                 Ok(text(serde_json::to_string_pretty(&status)?))
             }
             "screenshot" => {
-                if let Some(q) = a.get("window").and_then(Value::as_str).filter(|q| !q.trim().is_empty()) {
-                    return self.window_shot(&device, q, a);
+                if let Some(q) = opt_window(a)? {
+                    return self.window_shot(&device, &q, a);
                 }
                 // Разбудить экран (погашенный монитор — клиенты стоят на полпути
                 // анимаций): нулевое движение указателя = активность.
@@ -603,7 +646,8 @@ impl Server {
             }
             "ui" => {
                 let list = crate::winshot::windows(&device)?;
-                let w = crate::winshot::pick(&list, arg_str(a, "window")?)?.clone();
+                let qwin = arg_window(a)?;
+                let w = crate::winshot::pick(&list, &qwin)?.clone();
                 let t = if a.get("ocr").and_then(Value::as_bool).unwrap_or(false) {
                     self.ocr_tree(&device, &list, &w)?
                 } else {
@@ -625,7 +669,8 @@ impl Server {
             }
             "press" => {
                 let list = crate::winshot::windows(&device)?;
-                let w = crate::winshot::pick(&list, arg_str(a, "window")?)?.clone();
+                let qwin = arg_window(a)?;
+                let w = crate::winshot::pick(&list, &qwin)?.clone();
                 // По описанию — моделью со зрением (значки без подписи, игры).
                 if let Some(d) = a.get("describe").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
                     let (png, ox, oy, kpx) = self.window_crop(&device, &list, &w)?;
@@ -697,7 +742,7 @@ impl Server {
                 Ok(text(t!("{how}: {n}", how = how, n = n.line().trim())))
             }
             "wait" => {
-                let q = arg_str(a, "window")?.to_string();
+                let q = arg_window(a)?;
                 let gone = a.get("gone").and_then(Value::as_bool).unwrap_or(false);
                 let deadline = std::time::Instant::now() + Duration::from_secs_f64(a.get("timeout_s").and_then(Value::as_f64).unwrap_or(10.0).clamp(0.1, 300.0));
                 loop {

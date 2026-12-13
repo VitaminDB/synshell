@@ -22,6 +22,7 @@ use synshell_tr::t;
 use crate::tools::{need_str, str_arg, Danger, Tool, ToolOutput, ToolResult};
 
 const OPS: &[&str] = &[
+    "help",
     "devices",
     "screenshot",
     "tap",
@@ -171,6 +172,24 @@ impl Default for SynlinkTool {
 }
 
 impl SynlinkTool {
+    fn list_tools(&self) -> Result<Value, String> {
+        let mut guard = self.proc.lock().map_err(|_| "synlink: состояние повреждено".to_string())?;
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(McpProc::spawn()?);
+            }
+            let proc = guard.as_mut().unwrap();
+            match proc.rpc("tools/list", json!({})) {
+                Ok(v) => return Ok(v),
+                Err(e) if attempt == 0 && e.contains("synlink mcp") => {
+                    *guard = None;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err("synlink mcp не отвечает".into())
+    }
+
     fn call(&self, op: &str, arguments: Value) -> Result<Value, String> {
         let mut guard = self.proc.lock().map_err(|_| "synlink: состояние повреждено".to_string())?;
         for attempt in 0..2 {
@@ -199,14 +218,20 @@ impl Tool for SynlinkTool {
         "synlink"
     }
 
+    fn stateful(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> String {
-        "Полное управление устройствами synshell (local — этот компьютер, phone — телефон, sandbox — песочница) через synlink: \
-         devices (список устройств), screenshot (снимок экрана/окна PNG; координаты для tap/swipe/scroll — пиксели снимка), \
-         windows (окна), ui (дерево элементов окна / OCR), press (нажать элемент по тексту/описанию), \
-         tap (click/double/right/hover), long_press, swipe, pinch, scroll, type_text, key (сочетание клавиш), \
-         action (действие synwm: back, shell home, workspace N, close, lock…), wait (ждать окно), \
-         exec (команда sh -c на устройстве), logs (journalctl / файл журнала), notifications, \
-         read_file, write_file, record (запись видео экрана: start/stop), sandbox (start/stop/list)."
+        "Полное управление устройствами synshell (local — этот компьютер, phone — телефон, sandbox — изолированная песочница) через synlink. \
+         Операции: sandbox ({action: 'start'|'stop'|'list'} — изолированная Wayland-сессия для проверки GUI без помех пользователю; внутри device='sandbox', GUI запускать через exec с setsid -f … >/dev/null 2>&1), \
+         windows ({device, filter?}), wait ({device, window, gone?, timeout_s?} — ждать окно вместо sleep), \
+         screenshot ({device, window?, offscreen?, max_size?} — снимок экрана или ОДНОГО окна; window = часть app_id/заголовка, 'id:N', 'pid:N' или число N; координаты жестов — в пикселях последнего снимка), \
+         ui ({device, window, filter?, role?, ocr?} — элементы окна: syngui, Wine, AT-SPI или OCR), \
+         press ({device, window, text|describe, action?, value?} — нажать элемент по тексту/описанию), \
+         tap ({device, x, y, action?: 'click'|'double'|'right'|'hover', mods?} — клик по координатам последнего screenshot, без window), \
+         long_press, swipe, pinch, scroll, type_text ({device, text}), key ({device, combo}), action, exec ({device, command, cwd?, timeout_s?}), \
+         logs, notifications, read_file, write_file, record, devices, help ({op?} — точные параметры операций из MCP)."
             .into()
     }
 
@@ -217,11 +242,11 @@ impl Tool for SynlinkTool {
                 "op": {
                     "type": "string",
                     "enum": OPS,
-                    "description": "Операция synlink"
+                    "description": "Операция synlink (help — подробная схема параметров)"
                 },
                 "args": {
                     "type": "object",
-                    "description": "Параметры операции (device: 'local'|'phone'|'sandbox'|имя, window, x, y, text, combo, command, path, content, action и т.д.); можно также передавать поля напрямую на верхнем уровне."
+                    "description": "Параметры операции (device: 'local'|'sandbox'|'phone', window: 'app_id'|'id:N'|'pid:N'|N, x, y, text, combo, command, action и т.д.); можно передавать и на верхнем уровне."
                 }
             },
             "required": ["op"]
@@ -231,7 +256,7 @@ impl Tool for SynlinkTool {
     fn danger(&self, args: &Value) -> Danger {
         let op = str_arg(args, "op").unwrap_or("");
         match op {
-            "devices" | "screenshot" | "windows" | "ui" | "wait" | "logs" | "notifications" | "read_file" => Danger::Safe,
+            "help" | "devices" | "screenshot" | "windows" | "ui" | "wait" | "logs" | "notifications" | "read_file" => Danger::Safe,
             "sandbox" => {
                 let p = extract_arguments(args);
                 if p.get("action").and_then(Value::as_str) == Some("list") {
@@ -261,6 +286,37 @@ impl Tool for SynlinkTool {
             return Err(format!("неизвестная операция synlink «{op}» (доступны: {})", OPS.join(", ")));
         }
         let params = extract_arguments(args);
+        if op == "help" {
+            let filter = params.get("op").or_else(|| params.get("name")).and_then(Value::as_str).unwrap_or("").trim();
+            let list = self.list_tools()?;
+            let mut out = String::new();
+            if let Some(tools) = list.get("tools").and_then(Value::as_array) {
+                for t in tools {
+                    let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+                    if !filter.is_empty() && name != filter {
+                        continue;
+                    }
+                    let desc = t.get("description").and_then(Value::as_str).unwrap_or("");
+                    let props = t.get("inputSchema").and_then(|s| s.get("properties")).and_then(Value::as_object);
+                    let req: Vec<&str> = t.get("inputSchema").and_then(|s| s.get("required")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                    let params_s = props
+                        .map(|m| {
+                            m.iter()
+                                .map(|(k, v)| {
+                                    let ty = v.get("type").and_then(Value::as_str).unwrap_or("any");
+                                    let mark = if req.contains(&k.as_str()) { "*" } else { "" };
+                                    let d = v.get("description").and_then(Value::as_str).unwrap_or("");
+                                    if d.is_empty() { format!("{k}{mark}: {ty}") } else { format!("{k}{mark}: {ty} ({d})") }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        })
+                        .unwrap_or_default();
+                    out.push_str(&format!("- {name}: {desc}\n  args: {params_s}\n"));
+                }
+            }
+            return Ok(ToolOutput::text(if out.is_empty() { format!("операция «{filter}» не найдена") } else { out }));
+        }
         let result = self.call(op, params)?;
         let is_error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
         let mut texts: Vec<String> = Vec::new();
