@@ -79,6 +79,7 @@ fn pick_recognition_model(client: &mut Client, preferred: &str) -> Result<String
 pub fn analyze_audio(
     audio_path: &Path,
     preferred_model: &str,
+    fallback_llm: &str,
     thinking: bool,
     cancel: &CancelSlot,
 ) -> Result<RecognizedStyle, String> {
@@ -90,24 +91,39 @@ pub fn analyze_audio(
     cancel.set_canceller(client.canceller());
     let model = pick_recognition_model(&mut client, preferred_model)?;
 
+    let system = concat!(
+        "Ты русскоязычный музыкальный аналитик. ",
+        "Отвечай СТРОГО валидным JSON без markdown и пояснений. ",
+        "Все текстовые поля JSON (genre, subgenre, mood, energy, vocals, vocal_gender, ",
+        "vocal_timbre, vocal_technique, voice_description, production, instruments, language, summary) ",
+        "пиши ИСКЛЮЧИТЕЛЬНО на грамотном русском языке кириллицей. ",
+        "Поле key пиши строго в латинской нотации (например: C, Cm, Am, Dm, F#m, Bb) без слов и без иероглифов. ",
+        "Поле style_tags пиши строго на английском. ",
+        "Китайские иероглифы (CJK) КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ в любом поле."
+    );
+
     let question = concat!(
-        "Прослушай ВЕСЬ этот музыкальный трек целиком от начала до конца и проанализируй его максимально подробно. Особое внимание обрати на ВСЕ голоса на протяжении всей песни: один вокалист или несколько разных вокалистов (дуэт, фит, смена голосов в куплетах/припевах), есть ли хор, хоровые вставки, групповые подпевки, бэк-вокал или многоголосие. СТРОГОЕ ПРАВИЛО: НИКОГДА не цитируй и не упоминай конкретные слова, слоги, выкрики, припевы или фразы из текста песни (например «ай», «оу», «дон» и т.п.) — описывай ТОЛЬКО музыкальные характеристики, тембр, ритм, подачу, инструменты и продакшн (текст извлекается отдельно). Верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
+        "Прослушай ВЕСЬ этот музыкальный трек целиком от начала до конца и проанализируй его максимально подробно. ",
+        "Точно определи вокальный состав по всему треку: один сольный вокалист или несколько разных вокалистов (дуэт, фит, смена голосов), есть ли хор, хоровые вставки или бэк-вокал — указывай ТОЛЬКО то, что реально слышишь. ",
+        "СТРОГОЕ ПРАВИЛО 1: НИКОГДА не цитируй и не упоминай конкретные слова, слоги, выкрики, припевы или фразы из текста песни (например «ай», «оу», «дон» и т.п.) — описывай ТОЛЬКО музыкальные характеристики, тембр, ритм, подачу, инструменты и продакшн. ",
+        "СТРОГОЕ ПРАВИЛО 2: пиши ВСЕ значения (кроме key в латинской нотации и style_tags на английском) ИСКЛЮЧИТЕЛЬНО на русском языке кириллицей, без единого китайского иероглифа! ",
+        "Верни ТОЛЬКО валидный JSON:\n",
         "{\n",
         "  \"genre\": \"основной жанр на русском\",\n",
-        "  \"subgenre\": \"поджанр или направление\",\n",
+        "  \"subgenre\": \"поджанр на русском\",\n",
         "  \"bpm\": 120,\n",
-        "  \"key\": \"тональность (например Am)\",\n",
+        "  \"key\": \"тональность в латинской нотации (C, Cm, Am, Dm, F#m — без слов и иероглифов)\",\n",
         "  \"mood\": \"настроение и атмосфера на русском\",\n",
-        "  \"energy\": \"уровень энергии (спокойный / средний / высокий / взрывной)\",\n",
-        "  \"vocals\": \"кратко: состав вокала по всему треку (например: несколько мужских вокалистов + хор в припеве, мужской и женский дуэт + бэк-вокал, сольный женский вокал, или Инструментал без вокала)\",\n",
-        "  \"vocal_gender\": \"соло мужской / соло женский / несколько вокалистов / дуэт (М+Ж) / мужской + хор / смешанный хор / инструментал\",\n",
-        "  \"vocal_timbre\": \"тембр каждого заметного голоса и хора (например: хриплый баритон + высокий тенор + плотный хоровой припев)\",\n",
-        "  \"vocal_technique\": \"манера и техника всех вокальных партий без цитирования слов (чистый вокал, рэп-читка, хоровое пение, групповые подпевки, бэк-вокал, дабл-трек, автотюн, перекличка голосов, реверб)\",\n",
-        "  \"voice_description\": \"подробное описание ВСЕХ голосов и вокальной аранжировки в 2-4 предложениях на русском без цитирования слов песни: сколько вокалистов, как они сменяют друг друга, где вступает хор/бэк-вокал, тембр, подача и обработка (если инструментал — напиши, что вокала нет)\",\n",
-        "  \"production\": \"описание звучания и сведения (плотность микса, бас, ударные, эффекты, акустика/электроника)\",\n",
-        "  \"instruments\": [\"инструмент 1\", \"инструмент 2\"],\n",
-        "  \"language\": \"язык вокала или instrumental\",\n",
-        "  \"style_tags\": \"dense English music production tags for ACE Step generator including exact vocal lineup (solo vs multiple vocalists, duet, choir, backing harmonies), vocal timbres, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere — NEVER quote literal lyrics, vocal chants, syllables, or specific words from the song\",\n",
+        "  \"energy\": \"уровень энергии на русском (спокойный / средний / высокий / взрывной)\",\n",
+        "  \"vocals\": \"кратко на русском реальный состав вокала (например: сольный мужской вокал, сольный женский вокал, несколько мужских вокалистов + хор в припеве, мужской и женский дуэт, или Инструментал без вокала)\",\n",
+        "  \"vocal_gender\": \"на русском: соло мужской / соло женский / дуэт (М+Ж) / несколько вокалистов / мужской + хор / смешанный хор / инструментал\",\n",
+        "  \"vocal_timbre\": \"тембр голоса/голосов на русском (например: чистый тенор, хриплый баритон + плотный хоровой припев)\",\n",
+        "  \"vocal_technique\": \"манера и техника вокала на русском без цитирования слов (чистый вокал, рэп-читка, хоровое пение, бэк-вокал, дабл-трек, автотюн, реверб)\",\n",
+        "  \"voice_description\": \"подробное описание вокала в 2-4 предложениях на русском без цитирования слов песни: сколько вокалистов, как они сменяют друг друга, есть ли хор/бэк-вокал, тембр, подача и обработка (если инструментал — напиши, что вокала нет)\",\n",
+        "  \"production\": \"описание звучания и сведения на русском (плотность микса, бас, ударные, эффекты, акустика/электроника)\",\n",
+        "  \"instruments\": [\"инструмент 1 на русском\", \"инструмент 2 на русском\"],\n",
+        "  \"language\": \"язык вокала на русском (русский, английский, инструментал и т.д.)\",\n",
+        "  \"style_tags\": \"dense English music production tags for ACE Step generator matching the actual vocal lineup (solo vs multiple vocalists, duet, choir, backing harmonies), vocal timbres, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere — NEVER quote literal lyrics, vocal chants, syllables, or specific words from the song\",\n",
         "  \"summary\": \"общее музыкальное резюме трека в 2 предложениях на русском без цитирования слов песни\"\n",
         "}"
     );
@@ -119,13 +135,23 @@ pub fn analyze_audio(
     });
 
     let params = Params::new().with("thinking", thinking);
-    let res = client.generate_with(&model, vec![msg], &params, |_| {});
+    let res = client.generate_with(
+        &model,
+        vec![Message::system(system), msg],
+        &params,
+        |_| {},
+    );
     if cleanup_temp {
         let _ = std::fs::remove_file(&input_path);
     }
-    cancel.set_canceller(None);
 
-    let generated = res.map_err(|e| format!("Распознавание ({model}): {e}"))?;
+    let generated = match res {
+        Ok(g) => g,
+        Err(e) => {
+            cancel.set_canceller(None);
+            return Err(format!("Распознавание ({model}): {e}"));
+        }
+    };
     tracing::info!(
         "recognize model={} file={} prompt_tokens={} tokens={} finish={} thinking_len={} text_len={}",
         model,
@@ -140,13 +166,51 @@ pub fn analyze_audio(
         tracing::info!("recognize thinking:\n{}", generated.thinking.trim());
     }
     tracing::info!("recognize raw_text:\n{}", generated.text.trim());
-    Ok(parse_recognized(&generated.text))
+    let mut parsed = parse_recognized(&generated.text);
+    normalize_key(&mut parsed.key);
+    if recognized_has_cjk(&parsed) && !cancel.is_cancelled() {
+        tracing::warn!(
+            "recognize model={} emitted CJK characters, translating fields to clean Russian",
+            model
+        );
+        if let Ok(cleaned) = rewrite_to_russian(&mut client, &model, &parsed, cancel) {
+            if !recognized_has_cjk(&cleaned) {
+                parsed = cleaned;
+            } else if !fallback_llm.is_empty()
+                && fallback_llm != model
+                && !cancel.is_cancelled()
+            {
+                tracing::warn!(
+                    "recognize self-rewrite still contained CJK, falling back to {}",
+                    fallback_llm
+                );
+                if let Ok(llm_cleaned) =
+                    rewrite_to_russian(&mut client, fallback_llm, &parsed, cancel)
+                {
+                    if !recognized_has_cjk(&llm_cleaned) {
+                        parsed = llm_cleaned;
+                    }
+                }
+            }
+        } else if !fallback_llm.is_empty() && fallback_llm != model && !cancel.is_cancelled() {
+            if let Ok(llm_cleaned) =
+                rewrite_to_russian(&mut client, fallback_llm, &parsed, cancel)
+            {
+                if !recognized_has_cjk(&llm_cleaned) {
+                    parsed = llm_cleaned;
+                }
+            }
+        }
+    }
+    cancel.set_canceller(None);
+    Ok(parsed)
 }
 
 pub fn analyze_full(
     audio_path: &Path,
     preferred_rec_model: &str,
     preferred_asr_model: &str,
+    fallback_llm: &str,
     thinking: bool,
     cancel: &CancelSlot,
 ) -> Result<RecognizedStyle, String> {
@@ -154,7 +218,13 @@ pub fn analyze_full(
         let asr_handle = s.spawn(|| {
             crate::ai::asr::transcribe_audio(audio_path, preferred_asr_model, cancel)
         });
-        let mut rec = analyze_audio(audio_path, preferred_rec_model, thinking, cancel)?;
+        let mut rec = analyze_audio(
+            audio_path,
+            preferred_rec_model,
+            fallback_llm,
+            thinking,
+            cancel,
+        )?;
         match asr_handle.join() {
             Ok(Ok(text)) => {
                 let trimmed = text.trim();
@@ -172,6 +242,107 @@ pub fn analyze_full(
         }
         Ok(rec)
     })
+}
+
+fn rewrite_to_russian(
+    client: &mut Client,
+    model: &str,
+    src: &RecognizedStyle,
+    cancel: &CancelSlot,
+) -> Result<RecognizedStyle, String> {
+    if cancel.is_cancelled() {
+        return Err("Отменено".into());
+    }
+    let src_json = serde_json::to_string_pretty(src).map_err(|e| e.to_string())?;
+    let sys = concat!(
+        "Ты редактор музыкальных метаданных. ",
+        "Переведи и перепиши переданный JSON анализа трека ИСКЛЮЧИТЕЛЬНО на грамотный русский язык кириллицей, ",
+        "сохраняя все факты, числа и структуру JSON. ",
+        "Поле key оставь в латинской нотации (C, Cm, Am, F#m и т.д.). ",
+        "Поле style_tags оставь на английском. ",
+        "Удали все китайские иероглифы (CJK) и смешанные слова. ",
+        "Верни ТОЛЬКО валидный JSON без пояснений и markdown."
+    );
+    let user = format!(
+        "Исправь этот JSON так, чтобы в нём не было ни одного китайского иероглифа (все описания строго на русском, key латиницей, style_tags на английском):\n{src_json}"
+    );
+    let params = Params::new().with("thinking", false);
+    let generated = client
+        .generate_with(
+            model,
+            vec![Message::system(sys), Message::user(user)],
+            &params,
+            |_| {},
+        )
+        .map_err(|e| format!("rewrite ({model}): {e}"))?;
+    tracing::info!(
+        "recognize rewrite model={} tokens={} raw_text:\n{}",
+        model,
+        generated.tokens,
+        generated.text.trim()
+    );
+    let mut parsed = parse_recognized(&generated.text);
+    normalize_key(&mut parsed.key);
+    if parsed.bpm.is_none() {
+        parsed.bpm = src.bpm;
+    }
+    if parsed.style_tags.trim().is_empty() {
+        parsed.style_tags = src.style_tags.clone();
+    }
+    Ok(parsed)
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x303F
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
+fn has_cjk(s: &str) -> bool {
+    s.chars().any(is_cjk_char)
+}
+
+fn recognized_has_cjk(r: &RecognizedStyle) -> bool {
+    has_cjk(&r.genre)
+        || has_cjk(&r.subgenre)
+        || has_cjk(&r.key)
+        || has_cjk(&r.mood)
+        || has_cjk(&r.energy)
+        || has_cjk(&r.vocals)
+        || has_cjk(&r.vocal_gender)
+        || has_cjk(&r.vocal_timbre)
+        || has_cjk(&r.vocal_technique)
+        || has_cjk(&r.voice_description)
+        || has_cjk(&r.production)
+        || has_cjk(&r.language)
+        || has_cjk(&r.style_tags)
+        || has_cjk(&r.summary)
+        || r.instruments.iter().any(|s| has_cjk(s))
+}
+
+fn normalize_key(key: &mut String) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let replaced = trimmed
+        .replace("大调", "")
+        .replace("小调", "m")
+        .replace(" major", "")
+        .replace(" Major", "")
+        .replace(" minor", "m")
+        .replace(" Minor", "m")
+        .replace(" мажор", "")
+        .replace(" минор", "m");
+    let cleaned = replaced.trim().to_string();
+    if cleaned != *key {
+        *key = cleaned;
+    }
 }
 
 fn parse_recognized(raw: &str) -> RecognizedStyle {
@@ -421,4 +592,22 @@ fn build_fallback_tags(r: &RecognizedStyle) -> String {
     }
     parts.extend(r.instruments.iter().cloned());
     parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cjk_and_normalizes_key() {
+        assert!(has_cjk("ясной咬ing"));
+        assert!(has_cjk("C大调"));
+        assert!(!has_cjk("Поп-рок, чистый мужской вокал, 120 BPM"));
+        let mut k = "C大调".to_string();
+        normalize_key(&mut k);
+        assert_eq!(k, "C");
+        let mut km = "A小调".to_string();
+        normalize_key(&mut km);
+        assert_eq!(km, "Am");
+    }
 }

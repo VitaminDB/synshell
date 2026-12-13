@@ -506,6 +506,7 @@ fn run_dj_flow(
                 &path,
                 &settings.recognition_model,
                 &settings.asr_model,
+                &settings.llm_model,
                 settings.llm_thinking,
                 &cancel,
             )?;
@@ -544,6 +545,7 @@ fn run_dj_flow(
                 &path,
                 &settings.recognition_model,
                 &settings.asr_model,
+                &settings.llm_model,
                 settings.llm_thinking,
                 &cancel,
             )?;
@@ -597,6 +599,7 @@ fn run_dj_flow(
                     path,
                     &settings.recognition_model,
                     &settings.asr_model,
+                    &settings.llm_model,
                     settings.llm_thinking,
                     &cancel,
                 )?;
