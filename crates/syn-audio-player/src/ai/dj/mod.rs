@@ -277,16 +277,21 @@ pub fn compose_song_plan(
     let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
     cancel.set_canceller(client.canceller());
 
+    let lyrics_schema = if instrumental {
+        json!({ "type": "string" })
+    } else {
+        json!({ "type": "string", "minLength": 1 })
+    };
     let schema = json!({
         "type": "object",
         "properties": {
-            "title": { "type": "string" },
-            "artist": { "type": "string" },
+            "title": { "type": "string", "minLength": 1 },
+            "artist": { "type": "string", "minLength": 1 },
             "genre": { "type": "string" },
             "mood": { "type": "string" },
             "bpm": { "type": ["integer", "null"] },
-            "style_prompt": { "type": "string" },
-            "lyrics": { "type": "string" },
+            "style_prompt": { "type": "string", "minLength": 1 },
+            "lyrics": lyrics_schema,
             "duration_sec": { "type": "integer" }
         },
         "required": ["title", "artist", "genre", "mood", "style_prompt", "lyrics", "duration_sec"]
@@ -303,7 +308,7 @@ pub fn compose_song_plan(
             "- mood: настроение на русском.\n",
             "- bpm: число BPM (например 122).\n",
             "- style_prompt: подробное описание звучания НА АНГЛИЙСКОМ языке через запятую для ACE Step (жанр, поджанр, темп BPM, тональность, вокал, ведущие инструменты, бас, ударные, сведение, атмосфера).\n",
-            "- lyrics: полноценный, но лаконичный текст песни (24–42 строки, не длиннее 1600 символов) с тегами [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Chorus], [Bridge], [Outro], без зацикленных повторов. Если нужен инструментал — просто «[Instrumental]».\n",
+            "- lyrics: ОБЯЗАТЕЛЬНО полноценный текст песни (24–42 строки) с тегами [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Chorus], [Bridge], [Outro], без зацикленных повторов. Если в стиле несколько вокалистов или хор, отмечай смены в секциях (например [Verse 1], [Chorus - Choir]). НИКОГДА не оставляй поле lyrics пустым для вокальной песни; только если Инструментал = да — напиши «[Instrumental]».\n",
             "- duration_sec: естественный прогноз длительности трека в секундах под его темп BPM, структуру и объём текста (обычно 150–260 сек для полноценной песни и 150–240 сек для полноценного инструментального трека; если задана конкретная длительность — ориентируйся на неё).\n",
             "{}"
         ),
@@ -356,7 +361,7 @@ pub fn compose_song_plan(
     let schema_str = schema.to_string();
     let attempts: &[Option<&str>] = &[
         None,
-        Some("\nПиши компактно: текст песни строго 24–36 строк без повторения одних и тех же строк."),
+        Some("\nВАЖНО: обязательно заполни поле lyrics полным текстом песни (24–36 строк с [Intro], [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro]) — не оставляй lyrics пустым!"),
     ];
 
     let mut last_err = String::new();
@@ -391,8 +396,25 @@ pub fn compose_song_plan(
         let raw = gen.text.trim();
         match parse_song_plan_strict(raw) {
             Ok(plan) => {
-                cancel.set_canceller(None);
-                return Ok(finalize_song_plan(plan, recognized, previous_titles, instrumental, duration_target));
+                let finalized = finalize_song_plan(
+                    plan,
+                    recognized,
+                    previous_titles,
+                    instrumental,
+                    duration_target,
+                );
+                if instrumental || lyrics_have_words(&finalized.lyrics) {
+                    cancel.set_canceller(None);
+                    return Ok(finalized);
+                }
+                tracing::warn!(
+                    "compose_song_plan attempt {} returned empty lyrics for vocal song, retrying",
+                    attempt_idx + 1
+                );
+                last_err = format!(
+                    "LLM ({}) вернула пустой текст песни (lyrics)",
+                    settings.llm_model
+                );
             }
             Err(e) => {
                 tracing::warn!(
@@ -401,7 +423,7 @@ pub fn compose_song_plan(
                 );
                 if let Some(rec_plan) = recover_truncated_song_plan(raw) {
                     let has_core = !rec_plan.style_prompt.trim().is_empty()
-                        && (instrumental || rec_plan.lyrics.lines().count() >= 6);
+                        && (instrumental || lyrics_have_words(&rec_plan.lyrics));
                     if has_core {
                         cancel.set_canceller(None);
                         return Ok(finalize_song_plan(
@@ -413,7 +435,7 @@ pub fn compose_song_plan(
                         ));
                     }
                     if best_recovered.is_none()
-                        && (instrumental || rec_plan.lyrics.lines().count() >= 6)
+                        && (instrumental || lyrics_have_words(&rec_plan.lyrics))
                     {
                         best_recovered = Some(rec_plan);
                     }
@@ -475,10 +497,10 @@ fn finalize_song_plan(
     instrumental: bool,
     duration_target: Option<u32>,
 ) -> SongPlan {
-    plan.title = sanitize_short_field(&plan.title, 80);
-    plan.artist = sanitize_short_field(&plan.artist, 48);
-    plan.genre = sanitize_short_field(&plan.genre, 48);
-    plan.mood = sanitize_short_field(&plan.mood, 48);
+    plan.title = sanitize_short_field(&plan.title, 100);
+    plan.artist = sanitize_short_field(&plan.artist, 64);
+    plan.genre = sanitize_short_field(&plan.genre, 120);
+    plan.mood = sanitize_short_field(&plan.mood, 120);
     plan.lyrics = sanitize_lyrics(&plan.lyrics);
     if plan.title.trim().is_empty() {
         plan.title = format!("AI Track {}", previous_titles.len() + 1);
@@ -517,6 +539,20 @@ fn finalize_song_plan(
         None => plan.duration_sec.map(|d| d.clamp(30, 360)),
     };
     plan
+}
+
+fn lyrics_have_words(lyrics: &str) -> bool {
+    let mut lines_with_words = 0usize;
+    for line in lyrics.lines() {
+        let t = line.trim();
+        if t.is_empty() || (t.starts_with('[') && t.ends_with(']')) {
+            continue;
+        }
+        if t.chars().any(|c| c.is_alphabetic()) {
+            lines_with_words += 1;
+        }
+    }
+    lines_with_words >= 4
 }
 
 fn sanitize_lyrics(raw: &str) -> String {
