@@ -1,0 +1,306 @@
+pub mod ai_view;
+pub mod icons;
+pub mod library_view;
+pub mod now_playing;
+pub mod online_view;
+pub mod player_bar;
+pub mod playlist_view;
+pub mod settings_view;
+pub mod sidebar;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use syngui::prelude::*;
+use syngui::widgets::*;
+
+use crate::state::{Page, St};
+
+pub type W = Box<dyn Widget>;
+
+pub const DRAG_TRACK: &str = "sap_track";
+pub const DRAG_PLAYLIST_ITEM: &str = "sap_playlist_item";
+
+pub fn root(st: St) -> W {
+    let body = Reactive::new(move || -> Vec<W> {
+        let page = st.page.get();
+        if page == Page::NowPlaying {
+            return vec![now_playing::view(st)];
+        }
+        vec![desktop_shell(st, page)]
+    });
+
+    let picker_overlay = Reactive::new(move || -> Vec<W> {
+        let Some(track_path) = st.playlist_picker_track.get() else {
+            return vec![];
+        };
+        vec![playlist_picker_modal(st, track_path)]
+    });
+
+    let toast_overlay = Reactive::new(move || -> Vec<W> {
+        let Some(msg) = st.toast.get() else {
+            return vec![];
+        };
+        vec![Box::new(
+            Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::End)
+                .child(
+                    DecoratedBox::new().class("toast").child(
+                        Row::new()
+                            .gap(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Icon::new(icons::AUTO_AWESOME).class("toast-icon"))
+                            .child(Text::new(msg).class("toast-text")),
+                    ),
+                ),
+        )]
+    });
+
+    crate::chrome::frame(
+        st,
+        GestureDetector::new()
+            .on_back(move || {
+                if st.page.get_untracked() == Page::NowPlaying {
+                    st.page.set(st.prev_page.get_untracked());
+                    return true;
+                }
+                false
+            })
+            .child(
+                Stack::new()
+                    .fit(StackFit::Expand)
+                    .child(DecoratedBox::new().class("root"))
+                    .child(body)
+                    .child(picker_overlay)
+                    .child(toast_overlay),
+            ),
+    )
+}
+
+fn desktop_shell(st: St, page: Page) -> W {
+    let main_content = match page {
+        Page::Library => library_view::view(st),
+        Page::Playlist(id) => playlist_view::view(st, id),
+        Page::Online => online_view::view(st),
+        Page::AiStudio => ai_view::view(st),
+        Page::Settings => settings_view::view(st),
+        Page::NowPlaying => now_playing::view(st),
+    };
+
+    let err_banner = Reactive::new(move || -> Vec<W> {
+        match st.error.get() {
+            Some(e) => vec![Box::new(
+                DecoratedBox::new().class("error-bar").child(
+                    Row::new()
+                        .gap(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(
+                            DecoratedBox::new()
+                                .class("grow")
+                                .child(Text::new(e).class("error-text")),
+                        )
+                        .child(icon_button_sm(icons::CLOSE, "Закрыть", move || st.error.set(None))),
+                ),
+            )],
+            None => vec![],
+        }
+    });
+
+    let workspace = Row::new()
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(sidebar::view(st))
+        .child(
+            DecoratedBox::new().class("grow main-pane").child(
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(top_chrome_bar(st))
+                    .child(err_banner)
+                    .child(DecoratedBox::new().class("grow main-content").child(main_content)),
+            ),
+        );
+
+    Box::new(
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(DecoratedBox::new().class("grow").child(workspace))
+            .child(player_bar::view(st)),
+    )
+}
+
+fn top_chrome_bar(st: St) -> W {
+    let title = Reactive::new(move || -> Vec<W> {
+        let label = match st.page.get() {
+            Page::Library => "Библиотека".to_string(),
+            Page::Playlist(id) => st
+                .playlists
+                .get()
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name)
+                .unwrap_or_else(|| "Плейлист".into()),
+            Page::Online => "Онлайн-музыка · Rhai".to_string(),
+            Page::AiStudio => "ИИ-Диджей и студия".to_string(),
+            Page::Settings => "Настройки".to_string(),
+            Page::NowPlaying => "Сейчас играет".to_string(),
+        };
+        vec![Box::new(Text::new(label).class("top-title"))]
+    });
+
+    let job_badge = Reactive::new(move || -> Vec<W> {
+        match st.ai_job.get() {
+            crate::ai::AiJobState::Idle => vec![],
+            crate::ai::AiJobState::Working { stage, .. } => vec![Box::new(
+                GestureDetector::new()
+                    .on_click(move || st.open_page(Page::AiStudio))
+                    .child(
+                        DecoratedBox::new().class("job-pill").child(
+                            Row::new()
+                                .gap(6.0)
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .child(Icon::new(icons::AUTO_AWESOME).class("job-pill-icon"))
+                                .child(Text::new(stage).max_lines(1).class("job-pill-text")),
+                        ),
+                    ),
+            )],
+        }
+    });
+
+    Box::new(
+        DecoratedBox::new().class("topbar").child(
+            Row::new()
+                .gap(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(crate::chrome::drag(title))
+                .child(job_badge)
+                .child(crate::chrome::fullscreen_button(st))
+                .child(crate::chrome::controls(st)),
+        ),
+    )
+}
+
+fn playlist_picker_modal(st: St, track_path: PathBuf) -> W {
+    let playlists = st.playlists.get();
+    let track_name = track_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut list_col = Column::new()
+        .gap(6.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+
+    for pl in playlists {
+        let pid = pl.id.clone();
+        let pname = pl.name.clone();
+        let ppath = track_path.clone();
+        let already = pl.tracks.contains(&track_path);
+        list_col = list_col.child(
+            GestureDetector::new()
+                .on_click(move || {
+                    let mut list = st.playlists.get_untracked();
+                    let added = crate::playlists::add_track(&mut list, &pid, ppath.clone());
+                    st.playlists.set(list);
+                    st.playlist_picker_track.set(None);
+                    if added {
+                        st.notify(format!("Добавлено в плейлист «{pname}»"));
+                    } else {
+                        st.notify(format!("Уже есть в «{pname}»"));
+                    }
+                })
+                .child(
+                    DecoratedBox::new().class("modal-row").child(
+                        Row::new()
+                            .gap(10.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(Icon::new(icons::QUEUE_MUSIC).class("nav-icon"))
+                            .child(
+                                DecoratedBox::new()
+                                    .class("grow")
+                                    .child(Text::new(pl.name).max_lines(1).class("row-title")),
+                            )
+                            .child(Text::new(if already { "добавлен" } else { "+" }).class("row-sub")),
+                    ),
+                ),
+        );
+    }
+
+    Box::new(
+        DecoratedBox::new().class("modal-scrim").child(center(
+            DecoratedBox::new().class("modal-card").child(
+                Column::new()
+                    .gap(12.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(
+                        Row::new()
+                            .gap(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .child(
+                                DecoratedBox::new().class("grow").child(
+                                    Column::new()
+                                        .gap(2.0)
+                                        .child(Text::new("Добавить в плейлист").class("card-title"))
+                                        .child(Text::new(track_name).max_lines(1).class("row-sub")),
+                                ),
+                            )
+                            .child(icon_button_sm(icons::CLOSE, "Закрыть", move || {
+                                st.playlist_picker_track.set(None);
+                            })),
+                    )
+                    .child(list_col),
+            ),
+        )),
+    )
+}
+
+pub fn center<M>(child: impl IntoWidget<M>) -> W {
+    Box::new(
+        Column::new()
+            .main_axis_alignment(MainAxisAlignment::Center)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .child(child),
+    )
+}
+
+pub fn icon_button(glyph: &str, tip: &str, on_click: impl Fn() + Send + Sync + 'static) -> W {
+    let btn = GestureDetector::new().on_click(on_click).child(
+        DecoratedBox::new()
+            .class("ib")
+            .child(center(Icon::new(glyph).class("ib-icon"))),
+    );
+    Box::new(Tooltip::new(btn, tip))
+}
+
+pub fn icon_button_sm(glyph: &str, tip: &str, on_click: impl Fn() + Send + Sync + 'static) -> W {
+    let btn = GestureDetector::new().on_click(on_click).child(
+        DecoratedBox::new()
+            .class("ib-sm")
+            .child(center(Icon::new(glyph).class("ib-sm-icon"))),
+    );
+    Box::new(Tooltip::new(btn, tip))
+}
+
+pub fn cover_box(
+    key: String,
+    bytes: Option<Arc<Vec<u8>>>,
+    box_class: &str,
+    icon_class: &str,
+    aspect: Option<f32>,
+) -> W {
+    let inner: W = match bytes {
+        Some(b) => Box::new(
+            Image::from_bytes(key, b.as_ref().clone())
+                .fit(ImageFit::Cover)
+                .class("cover-img"),
+        ),
+        None => Box::new(
+            DecoratedBox::new()
+                .class("cover-bg")
+                .child(center(Icon::new(icons::MUSIC_NOTE).class(icon_class))),
+        ),
+    };
+    let clipped: W = Box::new(DecoratedBox::new().class(box_class).clip(true).child(inner));
+    match aspect {
+        Some(r) => Box::new(AspectRatio::new(r).child(clipped)),
+        None => clipped,
+    }
+}

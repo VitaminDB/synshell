@@ -1,12 +1,11 @@
-//! syn-audio-player — музыкальный плеер synshell: ffmpeg (любой аудиоформат, теги, обложки) потоком в стерео
-//! (`syngui::video::AudioFilePlayer`) и интерфейс syngui.
-//!
-//!   syn-audio-player [ФАЙЛ|URI …]
-//!
-//! Без файлов — библиотека из «Музыки» (XDG_MUSIC_DIR) и «Загрузок»; с файлами — они очередь, первый играет.
-
+mod ai;
 mod chrome;
 mod library;
+mod player;
+mod playlists;
+mod plugins;
+mod settings;
+mod state;
 mod ui;
 
 use std::path::PathBuf;
@@ -14,7 +13,8 @@ use std::path::PathBuf;
 use syngui::prelude::*;
 use synshell_common::Config;
 
-/// `file:///…` из ярлыка (`%U`) — в путь.
+use crate::state::{Page, St};
+
 fn input_of(arg: &str) -> PathBuf {
     match arg.strip_prefix("file://") {
         Some(p) => PathBuf::from(percent_decode(p)),
@@ -28,7 +28,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;
@@ -41,12 +44,18 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn main() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "syn_audio_player=info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "syn_audio_player=info".into());
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
     synshell_common::i18n::init(&synshell_common::catalogs!("../i18n"));
+    synaptixd::set_label(Some("Музыка · ИИ-плеер"));
+
     let mut files: Vec<PathBuf> = Vec::new();
     let mut shot: Option<String> = None;
-    let mut size = (420u32, 720u32);
+    let mut size = (1180u32, 760u32);
     let mut scale = 1.0f64;
     let mut page = String::from("library");
     let mut args = std::env::args().skip(1);
@@ -56,7 +65,6 @@ fn main() {
                 println!("{}", t!("syn-audio-player [ФАЙЛ|URI …]"));
                 return;
             }
-            // снимок без окна: syn-audio-player --screenshot СНИМОК.png [--size ШxВ] [--scale N] [--page library|player]
             "--screenshot" => shot = args.next(),
             "--size" => {
                 if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
@@ -68,17 +76,20 @@ fn main() {
             _ => files.push(input_of(&a)),
         }
     }
+
     let (cfg, _) = Config::load();
     let mss = theme(&cfg);
     if let Some(out) = shot {
-        std::process::exit(screenshot(&out, &mss, size, scale, page == "player"));
+        std::process::exit(screenshot(&out, &mss, size, scale, &page));
     }
+
     let win = use_signal(syngui::window::WindowState::default());
+    let init_size = if chrome::is_phone() { (420u32, 740u32) } else { (1180u32, 760u32) };
     App::new()
         .title(t!("Музыка"))
         .app_id("syn-audio-player")
-        .size(420, 720)
-        .min_size(320, 420)
+        .size(init_size.0, init_size.1)
+        .min_size(640, 480)
         .frameless()
         .transparent(true)
         .background(Color::from_srgb(0, 0, 0, 0.0))
@@ -87,76 +98,75 @@ fn main() {
         .with_icon_font(syngui::text::icon_fonts::material::FONT_DATA)
         .with_live_styles(synshell_common::live::styles(mss.clone(), theme))
         .run(move |_| {
-            let st = new_state(!files.is_empty(), win);
+            let st = St::new(!files.is_empty(), win);
             chrome::follow_window(st);
-            ui::start_ticker(st);
+            player::start_ticker(st);
+            ai::refresh_models(st);
             if files.is_empty() {
-                ui::rescan(st);
+                player::rescan(st);
             } else {
-                st.tracks.set(files.iter().cloned().map(library::Track::from_path).collect());
-                ui::play_path(st, files[0].clone());
-                ui::probe_all(st, files.clone());
+                st.tracks
+                    .set(files.iter().cloned().map(library::Track::from_path).collect());
+                st.queue.set(files.clone());
+                player::play_path(st, files[0].clone());
+                player::probe_all(st, files.clone());
             }
             ui::root(st)
         });
 }
 
-fn new_state(direct: bool, window: RwSignal<syngui::window::WindowState>) -> ui::St {
-    ui::St {
-        tracks: use_signal(Vec::new()),
-        scanning: use_signal(!direct),
-        current: use_signal(None),
-        player: use_signal(None),
-        cover: use_signal(None),
-        pos: use_signal(0.0),
-        dur: use_signal(0.0),
-        paused: use_signal(true),
-        opening: use_signal(false),
-        full: use_signal(direct),
-        repeat: use_signal(ui::Repeat::Off),
-        error: use_signal(None),
-        fs: use_signal(chrome::start_fullscreen()),
-        window,
-        direct,
-    }
-}
-
-/// Снимок окна без звука: библиотека читается как обычно, «текущий» трек — второй, на паузе
-/// (плеер не открывается — снимок не играет музыку); `full` — экран «Сейчас играет».
-fn screenshot(out: &str, mss: &str, size: (u32, u32), scale: f64, full: bool) -> i32 {
+fn screenshot(out: &str, mss: &str, size: (u32, u32), scale: f64, page: &str) -> i32 {
     use std::cell::Cell;
-    let st_cell: std::rc::Rc<Cell<Option<ui::St>>> = Default::default();
+    let target_page = match page {
+        "player" | "now" => Page::NowPlaying,
+        "ai" => Page::AiStudio,
+        "online" => Page::Online,
+        "settings" => Page::Settings,
+        _ => Page::Library,
+    };
+    let st_cell: std::rc::Rc<Cell<Option<St>>> = Default::default();
     let st_out = st_cell.clone();
     let done = Cell::new(false);
     let opts = syngui::shot::ShotOptions {
         ready: Some(Box::new(move || {
-            let Some(st) = st_cell.get() else { return false };
+            let Some(st) = st_cell.get() else {
+                return false;
+            };
             if done.get() {
                 return true;
             }
             let tracks = st.tracks.get_untracked();
-            if st.scanning.get_untracked() || tracks.is_empty() || tracks.iter().any(|t| !t.probed) {
+            if st.scanning.get_untracked() {
                 return false;
             }
-            let t = &tracks[1.min(tracks.len() - 1)];
-            let cover = syngui::video::probe_audio(&t.path.to_string_lossy()).ok().and_then(|m| m.cover);
-            st.current.set(Some(t.path.clone()));
-            st.cover.set(cover.map(std::sync::Arc::new));
-            st.dur.set(t.duration);
-            st.pos.set(t.duration * 0.38);
-            st.full.set(full);
+            if let Some(t) = tracks.first() {
+                let cover = syngui::video::probe_audio(&t.path.to_string_lossy())
+                    .ok()
+                    .and_then(|m| m.cover);
+                st.current.set(Some(t.path.clone()));
+                st.cover.set(cover.map(std::sync::Arc::new));
+                st.dur.set(t.duration.max(180.0));
+                st.pos.set(t.duration.max(180.0) * 0.35);
+            }
+            st.page.set(target_page.clone());
             done.set(true);
             true
         })),
         settle: std::time::Duration::from_millis(600),
-        timeout: std::time::Duration::from_secs(30),
+        timeout: std::time::Duration::from_secs(20),
         ..Default::default()
     };
     let r = syngui::shot::render_png_with(
         move || {
-            let st = new_state(false, use_signal(syngui::window::WindowState { focused: true, ..Default::default() }));
+            let st = St::new(
+                false,
+                use_signal(syngui::window::WindowState {
+                    focused: true,
+                    ..Default::default()
+                }),
+            );
             st_out.set(Some(st));
-            ui::rescan(st);
+            player::rescan(st);
             ui::root(st)
         },
         mss,
@@ -178,5 +188,16 @@ fn screenshot(out: &str, mss: &str, size: (u32, u32), scale: f64, full: bool) ->
 }
 
 fn theme(cfg: &Config) -> String {
-    synshell_common::style::AppStyle::new(cfg, "syn-audio-player").font_selector("Text, Button").base(include_str!("../styles/syn-audio-player.mss")).build()
+    let radius = synshell_common::style::px(cfg.decorations.corner_radius.max(0.0));
+    synshell_common::style::AppStyle::new(cfg, "syn-audio-player")
+        .vars(&[
+            ("window-radius", radius),
+            ("accent-soft", "rgba(99, 102, 241, 0.16)".into()),
+            ("ok", "#2ECC71".into()),
+            ("ok-soft", "rgba(46, 204, 113, 0.16)".into()),
+            ("scrim", "rgba(0, 0, 0, 0.56)".into()),
+        ])
+        .font_selector("Text, Button, TextField, MultilineEdit")
+        .base(include_str!("../styles/syn-audio-player.mss"))
+        .build()
 }

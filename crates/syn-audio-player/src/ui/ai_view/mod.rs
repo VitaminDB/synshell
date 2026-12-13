@@ -1,0 +1,457 @@
+use std::path::PathBuf;
+
+use syngui::input::DragData;
+use syngui::prelude::*;
+use syngui::widgets::*;
+
+use crate::ai::{AiJobState, ChatMessage, ChatRole, RecognizedStyle};
+use crate::state::{Page, St};
+use crate::ui::{center, icon_button_sm, icons, DRAG_TRACK, W};
+
+pub fn view(st: St) -> W {
+    let status_header = Reactive::new(move || -> Vec<W> {
+        let s = st.settings.get();
+        let radio = st.radio.get();
+        let mut row = Row::new()
+            .gap(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .child(
+                DecoratedBox::new().class("model-strip").child(
+                    Row::new()
+                        .gap(10.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(Text::new(format!("Музыка: {}", s.music_model)).class("model-chip"))
+                        .child(Text::new(format!("LLM: {}", s.llm_model)).class("model-chip"))
+                        .child(Text::new(format!("Слух: {}", s.recognition_model)).class("model-chip")),
+                ),
+            )
+            .child(DecoratedBox::new().class("grow"));
+
+        if radio.active || radio.pregenerating {
+            row = row.child(
+                DecoratedBox::new().class("radio-pill").child(
+                    Row::new()
+                        .gap(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(Icon::new(icons::RADIO).class("radio-icon"))
+                        .child(
+                            Text::new(format!(
+                                "ИИ-радио {}/{} {}",
+                                radio.generated_count,
+                                radio.max_count,
+                                if radio.pregenerating { "· готовлю следующий" } else { "· активно" }
+                            ))
+                            .class("radio-text"),
+                        )
+                        .child(icon_button_sm(icons::STOP, "Остановить ИИ-радио", move || {
+                            crate::ai::stop_radio(st);
+                        })),
+                ),
+            );
+        }
+
+        row = row.child(icon_button_sm(icons::SETTINGS, "Настройки моделей и скиллов", move || {
+            st.open_page(Page::Settings);
+            if st.models.get_untracked().music.is_empty() && !st.models_loading.get_untracked() {
+                crate::ai::refresh_models(st);
+            }
+        }));
+
+        vec![Box::new(DecoratedBox::new().class("ai-header").child(row))]
+    });
+
+    let messages_view = Reactive::new(move || -> Vec<W> {
+        let msgs = st.ai_messages.get();
+        let mut col = Column::new()
+            .gap(12.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .class("chat-list");
+        for m in msgs {
+            col = col.child(message_card(st, m));
+        }
+        vec![Box::new(ScrollView::new().vertical().child(col))]
+    });
+
+    let progress_card = Reactive::new(move || -> Vec<W> {
+        let AiJobState::Working {
+            stage,
+            step,
+            total,
+            background,
+        } = st.ai_job.get()
+        else {
+            return vec![];
+        };
+        let mut col = Column::new()
+            .gap(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(
+                Row::new()
+                    .gap(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(Icon::new(icons::AUTO_AWESOME).class("accent-icon"))
+                    .child(
+                        DecoratedBox::new().class("grow").child(
+                            Text::new(stage).max_lines(2).class("progress-title"),
+                        ),
+                    )
+                    .child(
+                        Button::new(if background { "Стоп фон" } else { "Отмена" })
+                            .icon(icons::STOP)
+                            .class("btn-small btn-danger")
+                            .on_click(move || {
+                                if background {
+                                    crate::ai::stop_radio(st);
+                                } else {
+                                    crate::ai::cancel_current_job(st);
+                                }
+                            }),
+                    ),
+            );
+        if total > 0 {
+            let ratio = (step as f32 / total as f32).clamp(0.0, 1.0);
+            col = col.child(ProgressBar::new().value(ratio).class("ai-progress"));
+        }
+        vec![Box::new(DecoratedBox::new().class("ai-progress-card").child(col))]
+    });
+
+    let attachment_bar = Reactive::new(move || -> Vec<W> {
+        let Some(p) = st.ai_attachment.get() else {
+            return vec![];
+        };
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        vec![Box::new(
+            DecoratedBox::new().class("attach-bar").child(
+                Row::new()
+                    .gap(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(Icon::new(icons::MUSIC_NOTE).class("accent-icon"))
+                    .child(
+                        DecoratedBox::new()
+                            .class("grow")
+                            .child(Text::new(format!("Референс: {name}")).max_lines(1).class("attach-text")),
+                    )
+                    .child(
+                        Button::new("Узнать жанр")
+                            .class("btn-small")
+                            .on_click(move || {
+                                let att = st.ai_attachment.get_untracked();
+                                crate::ai::generate::submit_user_prompt(
+                                    st,
+                                    "Узнай жанр, стиль, BPM и инструменты этого трека".into(),
+                                    att,
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new("Генерировать в этом стиле")
+                            .class("btn-small btn-primary")
+                            .on_click(move || {
+                                let att = st.ai_attachment.get_untracked();
+                                crate::ai::generate::submit_user_prompt(
+                                    st,
+                                    "Генери мне песни в том же стиле".into(),
+                                    att,
+                                );
+                            }),
+                    )
+                    .child(icon_button_sm(icons::CLOSE, "Открепить", move || {
+                        st.ai_attachment.set(None);
+                    })),
+            ),
+        )]
+    });
+
+    let quick_chips = DecoratedBox::new().class("quick-chips").child(
+        Flex::row()
+            .wrap()
+            .gap(6.0)
+            .row_gap(6.0)
+            .child(quick_prompt(st, "Русский синтвейв", "Играй музыку в стиле ночной русский синтвейв"))
+            .child(quick_prompt(st, "Инди-рок", "Играй современный русский инди-рок с живой гитарой"))
+            .child(quick_prompt(st, "Фонк / дрифт", "Сгенери энергичный фонк 130 BPM"))
+            .child(quick_prompt(st, "Lo-Fi без слов", "Играй спокойный lo-fi инструментал без слов для работы"))
+            .child(quick_prompt(st, "Поп-хит", "Сочини и включи современный русский танцевальный поп-хит")),
+    );
+
+    let input_box = Reactive::new(move || -> Vec<W> {
+        let busy = st.ai_job.get().is_busy();
+        let text = st.ai_input.get_untracked();
+        vec![Box::new(
+            DecoratedBox::new().class("ai-composer").child(
+                Row::new()
+                    .gap(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(icon_button_sm(
+                        icons::ATTACH,
+                        "Прикрепить аудиофайл для анализа или генерации в том же стиле",
+                        move || pick_attachment(st),
+                    ))
+                    .child(
+                        DecoratedBox::new().class("grow").child(
+                            TextField::with_text(text)
+                                .placeholder("Напишите стиль, команду «скачай ...» или перетащите аудиофайл сюда...")
+                                .on_change(move |s| st.ai_input.set(s.to_string()))
+                                .on_submit(move |s| {
+                                    let att = st.ai_attachment.get_untracked();
+                                    crate::ai::generate::submit_user_prompt(st, s.to_string(), att);
+                                }),
+                        ),
+                    )
+                    .child(
+                        Button::new(if busy { "Занят" } else { "Отправить" })
+                            .icon(icons::SEND)
+                            .class("btn-primary")
+                            .disabled(busy)
+                            .on_click(move || {
+                                let prompt = st.ai_input.get_untracked();
+                                let att = st.ai_attachment.get_untracked();
+                                crate::ai::generate::submit_user_prompt(st, prompt, att);
+                            }),
+                    ),
+            ),
+        )]
+    });
+
+    let drop_banner = Reactive::new(move || -> Vec<W> {
+        if !st.ai_drop_hover.get() {
+            return vec![];
+        }
+        vec![Box::new(
+            DecoratedBox::new().class("attach-bar").child(
+                Row::new()
+                    .gap(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(Icon::new(icons::ATTACH).class("accent-icon"))
+                    .child(Text::new("Отпустите аудиофайл, чтобы прикрепить его как референс").class("attach-text")),
+            ),
+        )]
+    });
+
+    let inner = DecoratedBox::new().class("ai-shell").child(
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(status_header)
+            .child(drop_banner)
+            .child(DecoratedBox::new().class("grow chat-scroll-wrap").child(messages_view))
+            .child(progress_card)
+            .child(attachment_bar)
+            .child(quick_chips)
+            .child(input_box),
+    );
+
+    Box::new(
+        DropArea::new()
+            .accept_types(vec![DRAG_TRACK.into(), DragData::TYPE_FILE.into()])
+            .on_drag_enter(move || st.ai_drop_hover.set(true))
+            .on_drag_leave(move || st.ai_drop_hover.set(false))
+            .on_drop(move |data| {
+                st.ai_drop_hover.set(false);
+                let path = PathBuf::from(data.payload.trim());
+                if path.as_os_str().is_empty() {
+                    return;
+                }
+                if data.drag_type == DragData::TYPE_FILE && !crate::library::is_audio(&path) {
+                    st.notify("Прикрепить можно только аудиофайл");
+                    return;
+                }
+                st.ai_attachment.set(Some(path));
+                st.notify("Аудиофайл прикреплён — напишите команду или нажмите кнопку");
+            })
+            .child(inner),
+    )
+}
+
+fn quick_prompt(st: St, label: &str, prompt: &'static str) -> W {
+    Box::new(
+        GestureDetector::new()
+            .on_click(move || {
+                let att = st.ai_attachment.get_untracked();
+                crate::ai::generate::submit_user_prompt(st, prompt.to_string(), att);
+            })
+            .child(
+                DecoratedBox::new()
+                    .class("chip")
+                    .child(Text::new(label).class("chip-text")),
+            ),
+    )
+}
+
+fn message_card(st: St, m: ChatMessage) -> W {
+    let is_user = m.role == ChatRole::User;
+    let mut col = Column::new()
+        .gap(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+
+    if let Some(ref att) = m.attachment {
+        if is_user {
+            let name = att
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            col = col.child(
+                DecoratedBox::new().class("chat-attach-pill").child(
+                    Row::new()
+                        .gap(6.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .child(Icon::new(icons::ATTACH).class("chat-attach-icon"))
+                        .child(Text::new(name).max_lines(1).class("chat-attach-text")),
+                ),
+            );
+        }
+    }
+
+    col = col.child(Text::new(m.text).class(if is_user {
+        "chat-text user"
+    } else {
+        "chat-text"
+    }));
+
+    if let Some(rec) = m.recognized {
+        col = col.child(recognized_card(st, rec, m.attachment.clone()));
+    }
+
+    if let Some(path) = m.track_path {
+        let title = m.track_title.unwrap_or_else(|| "Сгенерированный трек".into());
+        col = col.child(generated_track_card(st, path, title, m.track_genre, m.lyrics_preview));
+    }
+
+    Box::new(
+        DecoratedBox::new()
+            .class(if is_user { "chat-bubble user" } else { "chat-bubble assistant" })
+            .child(col),
+    )
+}
+
+fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W {
+    let mut badges = Flex::row().wrap().gap(6.0).row_gap(6.0);
+    if !rec.genre.is_empty() {
+        badges = badges.child(meta_pill("Жанр", &rec.genre));
+    }
+    if !rec.subgenre.is_empty() {
+        badges = badges.child(meta_pill("Стиль", &rec.subgenre));
+    }
+    if let Some(bpm) = rec.bpm {
+        badges = badges.child(meta_pill("BPM", &bpm.to_string()));
+    }
+    if !rec.key.is_empty() {
+        badges = badges.child(meta_pill("Тональность", &rec.key));
+    }
+    if !rec.mood.is_empty() {
+        badges = badges.child(meta_pill("Настроение", &rec.mood));
+    }
+    if !rec.vocals.is_empty() {
+        badges = badges.child(meta_pill("Вокал", &rec.vocals));
+    }
+
+    let rec_gen = rec.clone();
+    let mut col = Column::new()
+        .gap(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(badges);
+
+    if !rec.instruments.is_empty() {
+        col = col.child(
+            Text::new(format!("Инструменты: {}", rec.instruments.join(", "))).class("row-sub"),
+        );
+    }
+    if !rec.summary.is_empty() {
+        col = col.child(Text::new(rec.summary.clone()).class("note"));
+    }
+
+    col = col.child(
+        Row::new().gap(8.0).child(
+            Button::new("Генерировать песни в этом стиле")
+                .icon(icons::AUTO_AWESOME)
+                .class("btn-small btn-primary")
+                .on_click(move || {
+                    crate::ai::generate::generate_from_recognized(st, rec_gen.clone(), ref_path.clone());
+                }),
+        ),
+    );
+
+    Box::new(DecoratedBox::new().class("sub-card").child(col))
+}
+
+fn meta_pill(k: &str, v: &str) -> W {
+    Box::new(
+        DecoratedBox::new()
+            .class("meta-pill")
+            .child(Text::new(format!("{k}: {v}")).class("meta-pill-text")),
+    )
+}
+
+fn generated_track_card(
+    st: St,
+    path: PathBuf,
+    title: String,
+    genre: Option<String>,
+    lyrics: Option<String>,
+) -> W {
+    let p_play = path.clone();
+    let p_pl = path.clone();
+    let mut col = Column::new()
+        .gap(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .child(
+            Row::new()
+                .gap(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(
+                    DecoratedBox::new().class("row-icon-box active").child(
+                        center(Icon::new(icons::MUSIC_NOTE).class("row-icon active")),
+                    ),
+                )
+                .child(
+                    DecoratedBox::new().class("grow").child(
+                        Column::new()
+                            .gap(2.0)
+                            .child(Text::new(title).max_lines(1).class("card-title"))
+                            .child(
+                                Text::new(genre.unwrap_or_else(|| "AI Music".into()))
+                                    .max_lines(1)
+                                    .class("row-sub"),
+                            ),
+                    ),
+                )
+                .child(
+                    Button::new("Играть")
+                        .icon(icons::PLAY)
+                        .class("btn-small btn-primary")
+                        .on_click(move || crate::player::play_path(st, p_play.clone())),
+                )
+                .child(icon_button_sm(icons::PLAYLIST_ADD, "В плейлист", move || {
+                    st.playlist_picker_track.set(Some(p_pl.clone()));
+                })),
+        );
+
+    if let Some(lyr) = lyrics {
+        let preview: String = lyr.lines().take(6).collect::<Vec<_>>().join("\n");
+        if !preview.trim().is_empty() {
+            col = col.child(
+                DecoratedBox::new()
+                    .class("lyrics-snippet")
+                    .child(Text::new(preview).class("lyrics-snippet-text")),
+            );
+        }
+    }
+
+    Box::new(DecoratedBox::new().class("sub-card").child(col))
+}
+
+fn pick_attachment(st: St) {
+    std::thread::spawn(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Выберите аудиофайл для ИИ-диджея")
+            .add_filter("Аудио", crate::library::EXTENSIONS)
+            .pick_file();
+        if let Some(file) = picked {
+            syngui::async_runtime::run_on_main_thread(move || {
+                st.ai_attachment.set(Some(file));
+            });
+        }
+    });
+}

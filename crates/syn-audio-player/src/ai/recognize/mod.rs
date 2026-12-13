@@ -1,0 +1,249 @@
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use synaptixd::{Client, Media, MediaKind, Message};
+
+use crate::ai::RecognizedStyle;
+use crate::state::CancelSlot;
+
+const FALLBACK_RECOGNITION_MODEL: &str = "qwen3-omni-30b-a3b-captioner";
+
+fn write_wav_mono(out: &Path, pcm: &[f32], rate: u32) -> Result<(), String> {
+    let n = pcm.len() as u32;
+    let mut w = Vec::with_capacity(44 + pcm.len() * 2);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + n * 2).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(n * 2).to_le_bytes());
+    for x in pcm {
+        let s = (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        w.extend_from_slice(&s.to_le_bytes());
+    }
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(out, w).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+fn prepare_clip(src: &Path) -> Result<PathBuf, String> {
+    let s = src.to_string_lossy();
+    let dur = syngui::video::probe_audio(&s)
+        .map(|m| m.duration_sec)
+        .unwrap_or(0.0);
+    let start = if dur > 50.0 { dur * 0.22 } else { 0.0 };
+    let len = if dur > 30.0 || dur <= 0.0 { Some(30.0) } else { None };
+    let pcm = syngui::video::decode_audio(&s, start, len, 16_000, 1)
+        .map_err(|e| format!("Не удалось декодировать аудио: {e}"))?;
+    if pcm.is_empty() {
+        return Err("В файле нет звуковой дорожки".into());
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let out = crate::settings::cache_dir()
+        .join("recognize")
+        .join(format!("clip-{ts}.wav"));
+    write_wav_mono(&out, &pcm, 16_000)?;
+    Ok(out)
+}
+
+fn pick_recognition_model(client: &mut Client, preferred: &str) -> Result<String, String> {
+    let list = client.list().map_err(|e| e.to_string())?;
+    if list.iter().any(|m| m.id == preferred) {
+        return Ok(preferred.to_string());
+    }
+    if list.iter().any(|m| m.id == FALLBACK_RECOGNITION_MODEL) {
+        return Ok(FALLBACK_RECOGNITION_MODEL.to_string());
+    }
+    if let Some(m) = list.iter().find(|m| {
+        let id = m.id.to_ascii_lowercase();
+        id.contains("audio") || id.contains("omni")
+    }) {
+        return Ok(m.id.clone());
+    }
+    Err(format!(
+        "Модель распознавания «{preferred}» не найдена в synaptixd"
+    ))
+}
+
+pub fn analyze_audio(
+    audio_path: &Path,
+    preferred_model: &str,
+    cancel: &CancelSlot,
+) -> Result<RecognizedStyle, String> {
+    if cancel.is_cancelled() {
+        return Err("Отменено".into());
+    }
+    let clip = prepare_clip(audio_path)?;
+    let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
+    cancel.set_canceller(client.canceller());
+    let model = pick_recognition_model(&mut client, preferred_model)?;
+
+    let question = concat!(
+        "Проанализируй этот музыкальный фрагмент и верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков со следующими полями:\n",
+        "{\n",
+        "  \"genre\": \"основной жанр на русском\",\n",
+        "  \"subgenre\": \"поджанр или стиль\",\n",
+        "  \"bpm\": 120,\n",
+        "  \"key\": \"тональность (например Am)\",\n",
+        "  \"mood\": \"настроение и атмосфера на русском\",\n",
+        "  \"vocals\": \"тип вокала (мужской/женский/инструментал, манера)\",\n",
+        "  \"instruments\": [\"инструмент 1\", \"инструмент 2\"],\n",
+        "  \"language\": \"язык вокала или instrumental\",\n",
+        "  \"style_tags\": \"dense English music production tags for ACE Step generator: genre, subgenre, BPM, vocal style, drums, bass, lead instruments, atmosphere\",\n",
+        "  \"summary\": \"краткое описание звучания трека в 2 предложениях на русском\"\n",
+        "}"
+    );
+
+    let mut msg = Message::user(format!("[file 1: audio]\n{}\n{question}", synaptixd::MEDIA_MARK));
+    msg.media.push(Media {
+        kind: MediaKind::Audio,
+        path: clip.display().to_string(),
+    });
+
+    let res = client.generate(&model, vec![msg], 1024, Some(0.2), |_| {});
+    let _ = std::fs::remove_file(&clip);
+    cancel.set_canceller(None);
+
+    let generated = res.map_err(|e| format!("Распознавание ({model}): {e}"))?;
+    Ok(parse_recognized(&generated.text))
+}
+
+fn parse_recognized(raw: &str) -> RecognizedStyle {
+    let cleaned = raw.trim();
+    if let Some(json_slice) = extract_json_object(cleaned) {
+        if let Ok(mut parsed) = serde_json::from_str::<RecognizedStyle>(json_slice) {
+            if parsed.summary.trim().is_empty() {
+                parsed.summary = build_summary(&parsed);
+            }
+            if parsed.style_tags.trim().is_empty() {
+                parsed.style_tags = build_fallback_tags(&parsed);
+            }
+            return parsed;
+        }
+    }
+    let summary = cleaned.chars().take(600).collect::<String>();
+    RecognizedStyle {
+        genre: infer_genre_hint(cleaned),
+        subgenre: String::new(),
+        bpm: infer_bpm(cleaned),
+        key: String::new(),
+        mood: String::new(),
+        vocals: String::new(),
+        instruments: Vec::new(),
+        language: String::new(),
+        style_tags: summary.clone(),
+        summary,
+    }
+}
+
+fn extract_json_object(s: &str) -> Option<&str> {
+    let start = s.find('{')?;
+    let end = s.rfind('}')?;
+    (end > start).then_some(&s[start..=end])
+}
+
+fn infer_bpm(s: &str) -> Option<u32> {
+    let low = s.to_ascii_lowercase();
+    let idx = low.find("bpm")?;
+    let prefix = &low[..idx];
+    let digits: String = prefix
+        .chars()
+        .rev()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    digits.parse::<u32>().ok().filter(|&v| (50..=220).contains(&v))
+}
+
+fn infer_genre_hint(s: &str) -> String {
+    let low = s.to_lowercase();
+    for (needle, label) in [
+        ("synthwave", "Синтвейв"),
+        ("синтвейв", "Синтвейв"),
+        ("phonk", "Фонк"),
+        ("фонк", "Фонк"),
+        ("hip-hop", "Хип-хоп"),
+        ("хип-хоп", "Хип-хоп"),
+        ("rap", "Рэп"),
+        ("рэп", "Рэп"),
+        ("rock", "Рок"),
+        ("рок", "Рок"),
+        ("metal", "Метал"),
+        ("метал", "Метал"),
+        ("house", "Хаус"),
+        ("хаус", "Хаус"),
+        ("techno", "Техно"),
+        ("техно", "Техно"),
+        ("dnb", "Драм-н-бэйс"),
+        ("drum and bass", "Драм-н-бэйс"),
+        ("indie", "Инди"),
+        ("инди", "Инди"),
+        ("jazz", "Джаз"),
+        ("джаз", "Джаз"),
+        ("classical", "Классика"),
+        ("классик", "Классика"),
+        ("pop", "Поп"),
+        ("поп", "Поп"),
+        ("electronic", "Электроника"),
+        ("электрон", "Электроника"),
+    ] {
+        if low.contains(needle) {
+            return label.into();
+        }
+    }
+    "Музыкальный трек".into()
+}
+
+fn build_summary(r: &RecognizedStyle) -> String {
+    let mut parts = Vec::new();
+    if !r.genre.is_empty() {
+        parts.push(r.genre.clone());
+    }
+    if !r.subgenre.is_empty() {
+        parts.push(r.subgenre.clone());
+    }
+    if let Some(bpm) = r.bpm {
+        parts.push(format!("{bpm} BPM"));
+    }
+    if !r.mood.is_empty() {
+        parts.push(r.mood.clone());
+    }
+    if !r.vocals.is_empty() {
+        parts.push(r.vocals.clone());
+    }
+    parts.join(" · ")
+}
+
+fn build_fallback_tags(r: &RecognizedStyle) -> String {
+    let mut parts = Vec::new();
+    if !r.genre.is_empty() {
+        parts.push(r.genre.clone());
+    }
+    if !r.subgenre.is_empty() {
+        parts.push(r.subgenre.clone());
+    }
+    if let Some(bpm) = r.bpm {
+        parts.push(format!("{bpm} BPM"));
+    }
+    if !r.mood.is_empty() {
+        parts.push(r.mood.clone());
+    }
+    if !r.vocals.is_empty() {
+        parts.push(r.vocals.clone());
+    }
+    parts.extend(r.instruments.iter().cloned());
+    parts.join(", ")
+}

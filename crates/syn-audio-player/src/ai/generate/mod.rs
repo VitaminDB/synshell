@@ -1,0 +1,712 @@
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use synaptixd::{Client, Params};
+use syngui::async_runtime::run_on_main_thread;
+
+use crate::ai::{dj, recognize, AiJobState, ChatMessage, RecognizedStyle, RadioSession, SongPlan};
+use crate::library::{self, Track, TrackMeta};
+use crate::settings::Settings;
+use crate::state::{CancelSlot, St};
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    if trimmed.is_empty() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("ai-track-{ts}")
+    } else {
+        trimmed.chars().take(96).collect()
+    }
+}
+
+fn unique_wav_path(dir: &Path, title: &str) -> PathBuf {
+    let base = sanitize_filename(title);
+    let first = dir.join(format!("{base}.wav"));
+    if !first.exists() {
+        return first;
+    }
+    for idx in 2..=999 {
+        let candidate = dir.join(format!("{base} ({idx}).wav"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    dir.join(format!("{base}-{ts}.wav"))
+}
+
+fn synthesize_plan(
+    plan: &SongPlan,
+    reference_path: Option<&Path>,
+    settings: &Settings,
+    cancel: &CancelSlot,
+    background: bool,
+    st: St,
+) -> Result<(PathBuf, Track), String> {
+    if cancel.is_cancelled() {
+        return Err("Отменено".into());
+    }
+    let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
+    cancel.set_canceller(client.canceller());
+
+    let duration = plan.duration_sec.unwrap_or(settings.default_duration_sec).clamp(25, 360);
+    let params = Params::new().with("steps", settings.generation_steps as i64);
+    let title_for_ui = plan.title.clone();
+
+    let res = client.music_with(
+        &settings.music_model,
+        &plan.style_prompt,
+        &plan.lyrics,
+        Some(duration),
+        None,
+        &params,
+        |step, total| {
+            let stage = if background {
+                format!("Следующий трек «{title_for_ui}»: шаг {step}/{total}")
+            } else {
+                format!("Генерация «{title_for_ui}»: шаг {step}/{total}")
+            };
+            run_on_main_thread(move || {
+                st.ai_job.set(AiJobState::Working {
+                    stage,
+                    step,
+                    total,
+                    background,
+                });
+            });
+        },
+    );
+    cancel.set_canceller(None);
+
+    let (reply, wav) = res.map_err(|e| format!("Генерация ({}): {e}", settings.music_model))?;
+    if cancel.is_cancelled() {
+        return Err("Отменено".into());
+    }
+
+    std::fs::create_dir_all(&settings.output_dir)
+        .map_err(|e| format!("{}: {e}", settings.output_dir.display()))?;
+    let out_path = unique_wav_path(&settings.output_dir, &plan.title);
+    std::fs::write(&out_path, &wav)
+        .map_err(|e| format!("{}: {e}", out_path.display()))?;
+
+    let meta = TrackMeta {
+        title: plan.title.clone(),
+        artist: if plan.artist.trim().is_empty() {
+            "Synaptix AI".into()
+        } else {
+            plan.artist.clone()
+        },
+        genre: plan.genre.clone(),
+        style: plan.style_prompt.clone(),
+        mood: plan.mood.clone(),
+        bpm: plan.bpm,
+        tags: plan
+            .style_prompt
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .take(12)
+            .collect(),
+        lyrics: plan.lyrics.clone(),
+        prompt: plan.style_prompt.clone(),
+        model: settings.music_model.clone(),
+        seed: Some(reply.seed),
+        ai_generated: true,
+        source_reference: reference_path.map(|p| p.display().to_string()),
+    };
+
+    if settings.save_metadata {
+        let _ = library::save_sidecar_meta(&out_path, &meta, reply.score.as_deref());
+    }
+
+    let mut track = Track::from_path(out_path.clone());
+    track.title = meta.title.clone();
+    track.artist = Some(meta.artist.clone());
+    track.duration = reply.seconds as f64;
+    track.probed = true;
+    track.ai_generated = true;
+    track.meta = Some(meta);
+
+    Ok((out_path, track))
+}
+
+fn push_msg(st: St, msg: ChatMessage) {
+    run_on_main_thread(move || {
+        st.ai_messages.update(|v| v.push(msg));
+    });
+}
+
+fn set_stage(st: St, stage: impl Into<String>, background: bool) {
+    let s = stage.into();
+    run_on_main_thread(move || {
+        st.ai_job.set(AiJobState::Working {
+            stage: s,
+            step: 0,
+            total: 0,
+            background,
+        });
+    });
+}
+
+fn insert_track_in_library(st: St, track: Track) {
+    let path = track.path.clone();
+    run_on_main_thread(move || {
+        st.tracks.update(|v| {
+            if let Some(existing) = v.iter_mut().find(|t| t.path == path) {
+                *existing = track;
+            } else {
+                v.insert(0, track);
+            }
+        });
+    });
+}
+
+pub fn submit_user_prompt(st: St, text: String, attachment: Option<PathBuf>) {
+    if st.ai_job.get_untracked().is_busy() {
+        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+        return;
+    }
+    let clean = text.trim().to_string();
+    if clean.is_empty() && attachment.is_none() {
+        return;
+    }
+
+    st.ai_messages.update(|v| {
+        v.push(ChatMessage::user(
+            if clean.is_empty() {
+                "Определи жанр и стиль этого трека".into()
+            } else {
+                clean.clone()
+            },
+            attachment.clone(),
+        ));
+    });
+    st.ai_input.set(String::new());
+    st.ai_attachment.set(None);
+
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let settings = st.settings.get_untracked();
+    st.ai_job.set(AiJobState::Working {
+        stage: "Анализ запроса...".into(),
+        step: 0,
+        total: 0,
+        background: false,
+    });
+
+    std::thread::Builder::new()
+        .name("sap-ai-dj".into())
+        .spawn(move || {
+            let result = run_dj_flow(st, clean, attachment, settings, cancel.clone());
+            run_on_main_thread(move || {
+                if let Err(e) = result {
+                    if !cancel.is_cancelled() {
+                        st.ai_messages
+                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
+                    }
+                }
+                if !st.radio.get_untracked().pregenerating {
+                    st.ai_job.set(AiJobState::Idle);
+                }
+            });
+        })
+        .ok();
+}
+
+pub fn quick_recognize_track(st: St, path: PathBuf) {
+    st.open_page(crate::state::Page::AiStudio);
+    submit_user_prompt(st, "Узнай жанр, BPM, инструменты и стиль этого трека".into(), Some(path));
+}
+
+pub fn quick_similar_track(st: St, path: PathBuf) {
+    st.open_page(crate::state::Page::AiStudio);
+    submit_user_prompt(st, "Генери мне песни в том же стиле".into(), Some(path));
+}
+
+pub fn generate_from_recognized(st: St, rec: RecognizedStyle, reference_path: Option<PathBuf>) {
+    if st.ai_job.get_untracked().is_busy() {
+        st.notify("Дождитесь завершения текущей задачи ИИ или нажмите «Стоп»");
+        return;
+    }
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let settings = st.settings.get_untracked();
+    st.ai_job.set(AiJobState::Working {
+        stage: "Сочиняю песню в этом стиле...".into(),
+        step: 0,
+        total: 0,
+        background: false,
+    });
+    std::thread::Builder::new()
+        .name("sap-ai-rec-gen".into())
+        .spawn(move || {
+            let res = run_generation_session(
+                st,
+                format!("Песни в стиле: {}", rec.summary),
+                reference_path,
+                Some(rec),
+                true,
+                false,
+                None,
+                settings,
+                cancel.clone(),
+            );
+            run_on_main_thread(move || {
+                if let Err(e) = res {
+                    if !cancel.is_cancelled() {
+                        st.ai_messages
+                            .update(|v| v.push(ChatMessage::assistant(format!("Ошибка: {e}"))));
+                    }
+                }
+                if !st.radio.get_untracked().pregenerating {
+                    st.ai_job.set(AiJobState::Idle);
+                }
+            });
+        })
+        .ok();
+}
+
+fn run_dj_flow(
+    st: St,
+    text: String,
+    attachment: Option<PathBuf>,
+    settings: Settings,
+    cancel: CancelSlot,
+) -> Result<(), String> {
+    let intent = dj::parse_intent(&text, attachment.is_some(), &settings, &cancel)?;
+    match intent.action.as_str() {
+        "recognize_audio" => {
+            let Some(path) = attachment else {
+                push_msg(
+                    st,
+                    ChatMessage::assistant("Прикрепите аудиофайл (кнопка скрепки или перетащите файл сюда), чтобы я распознал его жанр и стиль."),
+                );
+                return Ok(());
+            };
+            set_stage(st, format!("Распознаю стиль ({})...", settings.recognition_model), false);
+            let rec = recognize::analyze_audio(&path, &settings.recognition_model, &cancel)?;
+            save_recognized_to_track(st, &path, &rec, settings.save_metadata);
+            push_msg(
+                st,
+                ChatMessage::with_recognition("Анализ аудиозаписи завершён:", path, rec),
+            );
+            Ok(())
+        }
+        "generate_from_reference" => {
+            let rec = if let Some(ref path) = attachment {
+                set_stage(st, format!("Слушаю референс ({})...", settings.recognition_model), false);
+                let r = recognize::analyze_audio(path, &settings.recognition_model, &cancel)?;
+                save_recognized_to_track(st, path, &r, settings.save_metadata);
+                push_msg(
+                    st,
+                    ChatMessage::with_recognition("Референс распознан, пишу трек в этом стиле:", path.clone(), r.clone()),
+                );
+                Some(r)
+            } else {
+                None
+            };
+            let continuous = intent.continuous || settings.auto_generate_next;
+            run_generation_session(
+                st,
+                if intent.style_request.trim().is_empty() {
+                    text
+                } else {
+                    intent.style_request
+                },
+                attachment,
+                rec,
+                continuous,
+                intent.instrumental,
+                intent.duration_sec,
+                settings,
+                cancel,
+            )
+        }
+        "generate_style" => {
+            let continuous = intent.continuous || settings.auto_generate_next;
+            run_generation_session(
+                st,
+                if intent.style_request.trim().is_empty() {
+                    text
+                } else {
+                    intent.style_request
+                },
+                None,
+                None,
+                continuous,
+                intent.instrumental,
+                intent.duration_sec,
+                settings,
+                cancel,
+            )
+        }
+        "download_track" => {
+            let query = if intent.query.trim().is_empty() {
+                text
+            } else {
+                intent.query
+            };
+            run_download_command(st, &query)
+        }
+        "play_local" => {
+            let query = if intent.query.trim().is_empty() {
+                text
+            } else {
+                intent.query
+            };
+            run_play_local_command(st, &query)
+        }
+        _ => {
+            let reply = if intent.reply.trim().is_empty() {
+                "Напишите стиль музыки для генерации, прикрепите трек для анализа или укажите название трека для скачивания.".into()
+            } else {
+                intent.reply
+            };
+            push_msg(st, ChatMessage::assistant(reply));
+            Ok(())
+        }
+    }
+}
+
+fn save_recognized_to_track(st: St, path: &Path, rec: &RecognizedStyle, save_disk: bool) {
+    let p = path.to_path_buf();
+    let rec_clone = rec.clone();
+    run_on_main_thread(move || {
+        st.tracks.update(|tracks| {
+            if let Some(t) = tracks.iter_mut().find(|t| t.path == p) {
+                let mut meta = t.meta.clone().unwrap_or_default();
+                if meta.title.is_empty() {
+                    meta.title = t.title.clone();
+                }
+                if !rec_clone.genre.is_empty() {
+                    meta.genre = rec_clone.genre.clone();
+                }
+                if !rec_clone.mood.is_empty() {
+                    meta.mood = rec_clone.mood.clone();
+                }
+                if !rec_clone.style_tags.is_empty() {
+                    meta.style = rec_clone.style_tags.clone();
+                }
+                if rec_clone.bpm.is_some() {
+                    meta.bpm = rec_clone.bpm;
+                }
+                if save_disk {
+                    let _ = library::save_sidecar_meta(&p, &meta, None);
+                }
+                t.meta = Some(meta);
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_generation_session(
+    st: St,
+    style_request: String,
+    reference_path: Option<PathBuf>,
+    recognized: Option<RecognizedStyle>,
+    continuous: bool,
+    instrumental: bool,
+    duration_override: Option<u32>,
+    settings: Settings,
+    cancel: CancelSlot,
+) -> Result<(), String> {
+    let duration = duration_override.unwrap_or(settings.default_duration_sec).clamp(25, 360);
+    set_stage(st, format!("{} сочиняет песню...", settings.llm_model), false);
+    let plan = dj::compose_song_plan(
+        &style_request,
+        recognized.as_ref(),
+        &[],
+        instrumental,
+        duration,
+        &settings,
+        &cancel,
+    )?;
+
+    set_stage(st, format!("{} генерирует «{}»...", settings.music_model, plan.title), false);
+    let (out_path, track) = synthesize_plan(
+        &plan,
+        reference_path.as_deref(),
+        &settings,
+        &cancel,
+        false,
+        st,
+    )?;
+
+    insert_track_in_library(st, track.clone());
+
+    let lyrics_preview = if plan.lyrics.trim().is_empty() || plan.lyrics.trim() == "[Instrumental]" {
+        None
+    } else {
+        Some(plan.lyrics.clone())
+    };
+    let max_tracks = settings.max_auto_tracks.max(1);
+    let should_continue = continuous && settings.auto_generate_next && max_tracks > 1;
+    let info_line = if should_continue {
+        format!(
+            "Трек 1/{max_tracks} готов и запущен! Пока он играет, готовлю следующий трек в этом стиле."
+        )
+    } else {
+        format!("Трек готов и сохранён в {}. Включаю!", settings.output_dir.display())
+    };
+
+    push_msg(
+        st,
+        ChatMessage::with_track(
+            info_line,
+            out_path.clone(),
+            plan.title.clone(),
+            (!plan.genre.is_empty()).then(|| plan.genre.clone()),
+            lyrics_preview,
+        ),
+    );
+
+    let title_for_radio = plan.title.clone();
+    let style_for_radio = style_request.clone();
+    let ref_for_radio = reference_path.clone();
+    let rec_for_radio = recognized.clone();
+    let play_p = out_path.clone();
+
+    run_on_main_thread(move || {
+        st.radio.set(RadioSession {
+            active: should_continue,
+            style_request: style_for_radio,
+            reference_path: ref_for_radio,
+            recognized: rec_for_radio,
+            generated_count: 1,
+            max_count: max_tracks,
+            previous_titles: vec![title_for_radio],
+            ready_queue: Vec::new(),
+            pregenerating: false,
+            instrumental,
+            duration_override,
+        });
+        crate::player::play_path(st, play_p);
+        if should_continue {
+            maybe_pregenerate_next(st);
+        } else {
+            st.ai_job.set(AiJobState::Idle);
+        }
+    });
+
+    Ok(())
+}
+
+pub fn maybe_pregenerate_next(st: St) {
+    let radio = st.radio.get_untracked();
+    let settings = st.settings.get_untracked();
+    if !radio.active || !settings.auto_generate_next {
+        return;
+    }
+    if radio.pregenerating || !radio.ready_queue.is_empty() {
+        return;
+    }
+    if radio.generated_count >= radio.max_count {
+        st.radio.update(|r| r.active = false);
+        return;
+    }
+
+    st.radio.update(|r| r.pregenerating = true);
+    let cancel = st.ai_cancel.get_untracked();
+    cancel.reset();
+    let next_num = radio.generated_count + 1;
+    let max_n = radio.max_count;
+    st.ai_job.set(AiJobState::Working {
+        stage: format!("Подготовка трека {next_num}/{max_n} ({})...", settings.llm_model),
+        step: 0,
+        total: 0,
+        background: true,
+    });
+
+    std::thread::Builder::new()
+        .name("sap-ai-radio".into())
+        .spawn(move || {
+            let duration = radio
+                .duration_override
+                .unwrap_or(settings.default_duration_sec)
+                .clamp(25, 360);
+            let plan_res = dj::compose_song_plan(
+                &radio.style_request,
+                radio.recognized.as_ref(),
+                &radio.previous_titles,
+                radio.instrumental,
+                duration,
+                &settings,
+                &cancel,
+            );
+            let plan = match plan_res {
+                Ok(p) => p,
+                Err(e) => {
+                    run_on_main_thread(move || {
+                        st.radio.update(|r| {
+                            r.pregenerating = false;
+                            r.active = false;
+                        });
+                        st.ai_job.set(AiJobState::Idle);
+                        if !cancel.is_cancelled() {
+                            st.ai_messages.update(|v| {
+                                v.push(ChatMessage::assistant(format!(
+                                    "Автогенерация остановлена: {e}"
+                                )));
+                            });
+                        }
+                    });
+                    return;
+                }
+            };
+
+            set_stage(
+                st,
+                format!("Фон {next_num}/{max_n}: «{}»...", plan.title),
+                true,
+            );
+
+            match synthesize_plan(
+                &plan,
+                radio.reference_path.as_deref(),
+                &settings,
+                &cancel,
+                true,
+                st,
+            ) {
+                Ok((out_path, track)) => {
+                    insert_track_in_library(st, track);
+                    let lyrics_preview =
+                        if plan.lyrics.trim().is_empty() || plan.lyrics.trim() == "[Instrumental]" {
+                            None
+                        } else {
+                            Some(plan.lyrics.clone())
+                        };
+                    let title = plan.title.clone();
+                    let genre = (!plan.genre.is_empty()).then(|| plan.genre.clone());
+                    let path_for_msg = out_path.clone();
+                    run_on_main_thread(move || {
+                        st.radio.update(|r| {
+                            r.pregenerating = false;
+                            r.generated_count += 1;
+                            r.previous_titles.push(title.clone());
+                            r.ready_queue.push(out_path);
+                            if r.generated_count >= r.max_count {
+                                r.active = false;
+                            }
+                        });
+                        st.ai_job.set(AiJobState::Idle);
+                        st.ai_messages.update(|v| {
+                            v.push(ChatMessage::with_track(
+                                format!("Трек {next_num}/{max_n} готов в очереди — включится автоматически после текущего."),
+                                path_for_msg,
+                                title,
+                                genre,
+                                lyrics_preview,
+                            ));
+                        });
+                    });
+                }
+                Err(e) => {
+                    run_on_main_thread(move || {
+                        st.radio.update(|r| {
+                            r.pregenerating = false;
+                            r.active = false;
+                        });
+                        st.ai_job.set(AiJobState::Idle);
+                        if !cancel.is_cancelled() {
+                            st.ai_messages.update(|v| {
+                                v.push(ChatMessage::assistant(format!(
+                                    "Фоновая генерация остановлена: {e}"
+                                )));
+                            });
+                        }
+                    });
+                }
+            }
+        })
+        .ok();
+}
+
+fn run_download_command(st: St, query: &str) -> Result<(), String> {
+    let plugins = crate::plugins::music::plugins();
+    let Some(plugin) = plugins.first() else {
+        return Err("Музыкальный Rhai-плагин не найден".into());
+    };
+    set_stage(st, format!("Ищу «{query}» через плагин «{}»...", plugin.name), false);
+    let results = crate::plugins::music::search(plugin, query, 1)?;
+    let Some(first) = results.first() else {
+        push_msg(st, ChatMessage::assistant(format!("По запросу «{query}» ничего не найдено.")));
+        return Ok(());
+    };
+    set_stage(st, format!("Скачиваю «{}»...", first.label()), false);
+    let saved = crate::plugins::music::download(plugin, first)?;
+    let mut track = Track::from_path(saved.clone());
+    if !first.title.is_empty() {
+        track.title = first.title.clone();
+    }
+    if !first.artist.is_empty() {
+        track.artist = Some(first.artist.clone());
+    }
+    track.duration = first.duration;
+    track.downloaded = true;
+    insert_track_in_library(st, track);
+    let label = first.label();
+    let play_p = saved.clone();
+    push_msg(
+        st,
+        ChatMessage::with_track(
+            format!("Трек скачан в {} и добавлен в библиотеку.", crate::plugins::music::download_dir().display()),
+            saved,
+            label,
+            Some("Скачано через Rhai".into()),
+            None,
+        ),
+    );
+    run_on_main_thread(move || {
+        crate::player::play_path(st, play_p);
+    });
+    Ok(())
+}
+
+fn run_play_local_command(st: St, query: &str) -> Result<(), String> {
+    let q = query.to_lowercase();
+    let tracks = st.tracks.get_untracked();
+    let found = tracks.into_iter().find(|t| {
+        t.title.to_lowercase().contains(&q)
+            || t.artist.as_deref().unwrap_or("").to_lowercase().contains(&q)
+            || t.meta
+                .as_ref()
+                .is_some_and(|m| m.genre.to_lowercase().contains(&q) || m.style.to_lowercase().contains(&q))
+    });
+    if let Some(t) = found {
+        let p = t.path.clone();
+        let label = t.display_label();
+        push_msg(
+            st,
+            ChatMessage::with_track("Включаю из вашей библиотеки:", p.clone(), label, None, None),
+        );
+        run_on_main_thread(move || {
+            crate::player::play_path(st, p);
+        });
+    } else {
+        push_msg(
+            st,
+            ChatMessage::assistant(format!(
+                "В библиотеке не нашлось трека по запросу «{query}». Могу скачать его онлайн или сгенерировать в похожем стиле!"
+            )),
+        );
+    }
+    Ok(())
+}
