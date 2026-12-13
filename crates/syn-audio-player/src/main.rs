@@ -2,6 +2,7 @@ mod ai;
 mod chrome;
 mod instance;
 mod library;
+mod logs;
 mod player;
 mod playlists;
 mod plugins;
@@ -46,12 +47,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn main() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "syn_audio_player=info".into());
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
+    logs::init();
     synshell_common::i18n::init(&synshell_common::catalogs!("../i18n"));
     synaptixd::set_label(Some("Музыка · ИИ-плеер"));
 

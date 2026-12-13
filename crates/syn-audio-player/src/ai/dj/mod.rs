@@ -193,8 +193,21 @@ pub fn parse_intent(
     cancel.set_canceller(None);
 
     match res {
-        Ok((val, _)) => serde_json::from_value::<DjIntent>(val)
-            .map_err(|e| format!("Не удалось разобрать команду ИИ: {e}")),
+        Ok((val, gen)) => {
+            tracing::info!(
+                "dj.parse_intent model={} tokens={} finish={} thinking_len={} text={}",
+                settings.llm_model,
+                gen.tokens,
+                gen.finish_reason,
+                gen.thinking.len(),
+                gen.text.trim()
+            );
+            if !gen.thinking.trim().is_empty() {
+                tracing::info!("dj.parse_intent thinking:\n{}", gen.thinking.trim());
+            }
+            serde_json::from_value::<DjIntent>(val)
+                .map_err(|e| format!("Не удалось разобрать команду ИИ: {e}"))
+        }
         Err(e) => {
             tracing::warn!("LLM intent fallback: {e}");
             Ok(heuristic_intent(trimmed, has_attachment, currently_playing.is_some()))
@@ -384,6 +397,11 @@ pub fn compose_song_plan(
         let gen = match client.generate_with(&settings.llm_model, messages, &params, |_| {}) {
             Ok(g) => g,
             Err(e) => {
+                tracing::warn!(
+                    "dj.compose_song_plan attempt={} model={} error={e}",
+                    attempt_idx + 1,
+                    settings.llm_model
+                );
                 last_err = format!("LLM ({}): {e}", settings.llm_model);
                 if cancel.is_cancelled() {
                     cancel.set_canceller(None);
@@ -392,6 +410,31 @@ pub fn compose_song_plan(
                 continue;
             }
         };
+
+        tracing::info!(
+            "dj.compose_song_plan attempt={} model={} prompt_tokens={} tokens={} finish={} thinking_open={} thinking_forced={} thinking_len={} text_len={}",
+            attempt_idx + 1,
+            settings.llm_model,
+            gen.prompt_tokens,
+            gen.tokens,
+            gen.finish_reason,
+            gen.thinking_open,
+            gen.thinking_forced,
+            gen.thinking.len(),
+            gen.text.len()
+        );
+        if !gen.thinking.trim().is_empty() {
+            tracing::info!(
+                "dj.compose_song_plan attempt={} thinking:\n{}",
+                attempt_idx + 1,
+                gen.thinking.trim()
+            );
+        }
+        tracing::info!(
+            "dj.compose_song_plan attempt={} raw_text:\n{}",
+            attempt_idx + 1,
+            gen.text.trim()
+        );
 
         let raw = gen.text.trim();
         match parse_song_plan_strict(raw) {

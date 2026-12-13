@@ -94,6 +94,14 @@ fn synthesize_plan(
     let duration = resolve_music_seconds(plan, duration_override, settings);
     let params = Params::new();
     let title_for_ui = plan.title.clone();
+    tracing::info!(
+        "music.synthesize model={} title={} req_seconds={:?} lyrics_len={} style_len={}",
+        settings.music_model,
+        plan.title,
+        duration,
+        plan.lyrics.len(),
+        plan.style_prompt.len()
+    );
 
     let res = client.music_with(
         &settings.music_model,
@@ -121,6 +129,15 @@ fn synthesize_plan(
     cancel.set_canceller(None);
 
     let (reply, wav) = res.map_err(|e| format!("Генерация ({}): {e}", settings.music_model))?;
+    tracing::info!(
+        "music.done model={} title={} seconds={:.2} seed={} label={} wav_bytes={}",
+        settings.music_model,
+        plan.title,
+        reply.seconds,
+        reply.seed,
+        reply.label,
+        wav.len()
+    );
     if cancel.is_cancelled() {
         return Err("Отменено".into());
     }

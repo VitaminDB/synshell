@@ -126,6 +126,20 @@ pub fn analyze_audio(
     cancel.set_canceller(None);
 
     let generated = res.map_err(|e| format!("Распознавание ({model}): {e}"))?;
+    tracing::info!(
+        "recognize model={} file={} prompt_tokens={} tokens={} finish={} thinking_len={} text_len={}",
+        model,
+        audio_path.display(),
+        generated.prompt_tokens,
+        generated.tokens,
+        generated.finish_reason,
+        generated.thinking.len(),
+        generated.text.len()
+    );
+    if !generated.thinking.trim().is_empty() {
+        tracing::info!("recognize thinking:\n{}", generated.thinking.trim());
+    }
+    tracing::info!("recognize raw_text:\n{}", generated.text.trim());
     Ok(parse_recognized(&generated.text))
 }
 

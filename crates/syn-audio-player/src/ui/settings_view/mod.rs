@@ -353,13 +353,41 @@ fn storage_section(st: St, s: &Settings) -> W {
         ),
     );
 
+    let log_card = card(
+        "Диагностика и логи плеера",
+        "В файл записываются ходы ИИ, размышления (thinking), сырые ответы LLM, распознавание треков и параметры генерации музыки.",
+        DecoratedBox::new().class("dir-row").child(
+            Row::new()
+                .gap(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(
+                    DecoratedBox::new().class("grow-clip").child(
+                        Column::new()
+                            .gap(2.0)
+                            .child(Text::new("Файл лога плеера").class("set-label"))
+                            .child(
+                                Text::new(crate::logs::log_path().display().to_string())
+                                    .max_lines(1)
+                                    .class("mono-path"),
+                            ),
+                    ),
+                )
+                .child(
+                    Button::new("Открыть лог")
+                        .class("btn-small")
+                        .on_click(crate::logs::open_log_file),
+                ),
+        ),
+    );
+
     Box::new(
         Column::new()
             .gap(14.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .child(app_card)
             .child(folders_card)
-            .child(meta_card),
+            .child(meta_card)
+            .child(log_card),
     )
 }
 
