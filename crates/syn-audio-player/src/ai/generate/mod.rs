@@ -56,17 +56,6 @@ fn model_has_native_auto_duration(model_id: &str) -> bool {
     id.contains("ace-music") || id.contains("ace_music") || id.contains("acestep") || id.contains("ace-step")
 }
 
-fn is_instrumental_lyrics(lyrics: &str) -> bool {
-    let trimmed = lyrics.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    trimmed
-        .lines()
-        .map(str::trim)
-        .all(|l| l.is_empty() || (l.starts_with('[') && l.ends_with(']')))
-}
-
 fn resolve_music_seconds(
     plan: &SongPlan,
     duration_override: Option<u32>,
@@ -76,8 +65,7 @@ fn resolve_music_seconds(
         return Some(d.clamp(25, 360));
     }
     if settings.auto_duration {
-        let instrumental = is_instrumental_lyrics(&plan.lyrics);
-        if !instrumental && model_has_native_auto_duration(&settings.music_model) {
+        if model_has_native_auto_duration(&settings.music_model) {
             return Some(0);
         }
         return plan

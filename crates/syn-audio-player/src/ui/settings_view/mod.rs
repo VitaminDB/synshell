@@ -259,7 +259,7 @@ fn generation_section(st: St, s: &Settings) -> W {
         ))
         .child(toggle_row(
             "Автотайминг трека",
-            "Для песен с текстом ACE Flash сам подбирает естественную длительность под слова и BPM; для инструменталов и других моделей длительность прогнозирует LLM",
+            "ACE Flash и ACE-Step сами подбирают естественную длительность под текст и стиль; для моделей без родного автотайминга длительность прогнозирует LLM",
             s.auto_duration,
             move |v| apply_settings(st, |cfg| cfg.auto_duration = v),
         ));
