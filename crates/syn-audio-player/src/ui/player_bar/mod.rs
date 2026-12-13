@@ -37,25 +37,31 @@ pub fn view(st: St) -> W {
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .child(cover_box(key, cover, "bar-cover", "bar-cover-icon", None))
                     .child(
-                        Column::new()
-                            .gap(2.0)
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .child(
-                                Row::new()
-                                    .gap(6.0)
-                                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                                    .child(Text::new(title).max_lines(1).class("bar-title"))
-                                    .child(if is_ai {
-                                        Box::new(
-                                            DecoratedBox::new()
-                                                .class("pill-ai")
-                                                .child(Text::new("AI").class("pill-ai-text")),
-                                        ) as W
-                                    } else {
-                                        Box::new(DecoratedBox::new()) as W
-                                    }),
-                            )
-                            .child(Text::new(sub).max_lines(1).class("row-sub")),
+                        DecoratedBox::new().class("grow-clip").child(
+                            Column::new()
+                                .gap(2.0)
+                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                .child(
+                                    Row::new()
+                                        .gap(6.0)
+                                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                                        .child(
+                                            DecoratedBox::new().class("grow-clip").child(
+                                                Text::new(title).max_lines(1).class("bar-title"),
+                                            ),
+                                        )
+                                        .child(if is_ai {
+                                            Box::new(
+                                                DecoratedBox::new()
+                                                    .class("pill-ai")
+                                                    .child(Text::new("AI").class("pill-ai-text")),
+                                            ) as W
+                                        } else {
+                                            Box::new(DecoratedBox::new()) as W
+                                        }),
+                                )
+                                .child(Text::new(sub).max_lines(1).class("row-sub")),
+                        ),
                     ),
             );
 

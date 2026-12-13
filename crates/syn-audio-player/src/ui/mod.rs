@@ -166,7 +166,11 @@ fn top_chrome_bar(st: St) -> W {
                                 .gap(6.0)
                                 .cross_axis_alignment(CrossAxisAlignment::Center)
                                 .child(Icon::new(icons::AUTO_AWESOME).class("job-pill-icon"))
-                                .child(Text::new(stage).max_lines(1).class("job-pill-text")),
+                                .child(
+                                    DecoratedBox::new().class("grow-clip").child(
+                                        Text::new(stage).max_lines(1).class("job-pill-text"),
+                                    ),
+                                ),
                         ),
                     ),
             )],

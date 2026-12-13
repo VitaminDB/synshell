@@ -103,9 +103,11 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
     border-radius: 99px;
     background-color: var(--accent-soft);
     border: 1px solid var(--accent);
+    max-width: 340px;
+    overflow: hidden;
 }
 .job-pill-icon { font-size: 16px; color: var(--accent); }
-.job-pill-text { font-size: 12px; font-weight: 600; color: var(--accent); max-width: 260px; }
+.job-pill-text { font-size: 12px; font-weight: 600; color: var(--accent); }
 
 .ib {
     width: 38px;
@@ -307,6 +309,7 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
     border: 1px solid var(--border);
     background-color: var(--surface);
     max-width: 720px;
+    overflow: hidden;
 }
 .chat-bubble.user {
     padding: 11px 16px;
@@ -314,6 +317,7 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
     background-color: var(--accent);
     border-color: var(--accent);
     max-width: 620px;
+    overflow: hidden;
 }
 .chat-text { font-size: 14px; color: var(--fg); }
 .chat-text.user { color: var(--accent-fg); font-weight: 500; }
@@ -322,6 +326,7 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
     border-radius: 8px;
     background-color: var(--bg);
     border: 1px solid var(--border);
+    overflow: hidden;
 }
 .chat-attach-pill.user {
     background-color: rgba(255, 255, 255, 0.16);
@@ -505,7 +510,7 @@ SystemWindowControls { color: var(--fg); background-color: var(--hover); }
     border-color: var(--border);
     background-color: var(--surface);
 }
-.bar-left { width: 270px; }
+.bar-left { width: 270px; overflow: hidden; }
 .bar-right { width: 270px; }
 .bar-cover { width: 46px; height: 46px; border-radius: 10px; overflow: hidden; }
 .bar-cover-icon { font-size: 24px; color: var(--muted); }

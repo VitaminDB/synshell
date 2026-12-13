@@ -334,7 +334,11 @@ fn message_card(st: St, m: ChatMessage) -> W {
                         .gap(6.0)
                         .cross_axis_alignment(CrossAxisAlignment::Center)
                         .child(Icon::new(icons::ATTACH).class("chat-attach-icon user"))
-                        .child(Text::new(name).max_lines(1).class("chat-attach-text user")),
+                        .child(
+                            DecoratedBox::new().class("grow-clip").child(
+                                Text::new(name).max_lines(2).class("chat-attach-text user"),
+                            ),
+                        ),
                 ),
             );
         }
