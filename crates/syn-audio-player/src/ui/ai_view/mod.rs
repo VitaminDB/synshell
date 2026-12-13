@@ -419,10 +419,13 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
         || !rec.vocal_technique.is_empty();
     if has_voice {
         let mut v_pills = Flex::row().wrap().gap(6.0).row_gap(6.0);
-        if !rec.vocal_gender.is_empty() {
-            v_pills = v_pills.child(meta_pill("Пол", &rec.vocal_gender));
-        } else if !rec.vocals.is_empty() {
+        if !rec.vocals.is_empty() {
             v_pills = v_pills.child(meta_pill("Вокал", &rec.vocals));
+        }
+        if !rec.vocal_gender.is_empty()
+            && rec.vocal_gender.to_lowercase() != rec.vocals.to_lowercase()
+        {
+            v_pills = v_pills.child(meta_pill("Состав", &rec.vocal_gender));
         }
         if !rec.vocal_timbre.is_empty() {
             v_pills = v_pills.child(meta_pill("Тембр", &rec.vocal_timbre));

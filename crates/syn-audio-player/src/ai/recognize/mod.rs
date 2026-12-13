@@ -33,14 +33,15 @@ fn write_wav_mono(out: &Path, pcm: &[f32], rate: u32) -> Result<(), String> {
     std::fs::write(out, w).map_err(|e| format!("{}: {e}", out.display()))
 }
 
-fn prepare_clip(src: &Path) -> Result<PathBuf, String> {
+fn prepare_audio_input(src: &Path) -> Result<(PathBuf, bool), String> {
     let s = src.to_string_lossy();
     let dur = syngui::video::probe_audio(&s)
         .map(|m| m.duration_sec)
         .unwrap_or(0.0);
-    let start = if dur > 50.0 { dur * 0.22 } else { 0.0 };
-    let len = if dur > 30.0 || dur <= 0.0 { Some(30.0) } else { None };
-    let pcm = syngui::video::decode_audio(&s, start, len, 16_000, 1)
+    if dur <= 600.0 {
+        return Ok((src.to_path_buf(), false));
+    }
+    let pcm = syngui::video::decode_audio(&s, 0.0, Some(360.0), 16_000, 1)
         .map_err(|e| format!("Не удалось декодировать аудио: {e}"))?;
     if pcm.is_empty() {
         return Err("В файле нет звуковой дорожки".into());
@@ -53,7 +54,7 @@ fn prepare_clip(src: &Path) -> Result<PathBuf, String> {
         .join("recognize")
         .join(format!("clip-{ts}.wav"));
     write_wav_mono(&out, &pcm, 16_000)?;
-    Ok(out)
+    Ok((out, true))
 }
 
 fn pick_recognition_model(client: &mut Client, preferred: &str) -> Result<String, String> {
@@ -84,13 +85,13 @@ pub fn analyze_audio(
     if cancel.is_cancelled() {
         return Err("Отменено".into());
     }
-    let clip = prepare_clip(audio_path)?;
+    let (input_path, cleanup_temp) = prepare_audio_input(audio_path)?;
     let mut client = Client::connect().map_err(|e| format!("synaptixd: {e}"))?;
     cancel.set_canceller(client.canceller());
     let model = pick_recognition_model(&mut client, preferred_model)?;
 
     let question = concat!(
-        "Проанализируй этот музыкальный фрагмент максимально подробно (включая детальное описание голоса и вокала) и верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
+        "Прослушай ВЕСЬ этот музыкальный трек целиком от начала до конца и проанализируй его максимально подробно. Особое внимание обрати на ВСЕ голоса на протяжении всей песни: один вокалист или несколько разных вокалистов (дуэт, фит, смена голосов в куплетах/припевах), есть ли хор, хоровые вставки, групповые выкрики/чант, бэк-вокал или многоголосие. Верни ТОЛЬКО валидный JSON без пояснений и markdown-блоков:\n",
         "{\n",
         "  \"genre\": \"основной жанр на русском\",\n",
         "  \"subgenre\": \"поджанр или направление\",\n",
@@ -98,15 +99,15 @@ pub fn analyze_audio(
         "  \"key\": \"тональность (например Am)\",\n",
         "  \"mood\": \"настроение и атмосфера на русском\",\n",
         "  \"energy\": \"уровень энергии (спокойный / средний / высокий / взрывной)\",\n",
-        "  \"vocals\": \"кратко: пол и тип вокала или Инструментал без вокала\",\n",
-        "  \"vocal_gender\": \"мужской / женский / дуэт / хор / инструментал\",\n",
-        "  \"vocal_timbre\": \"тембр голоса (например: тёплый баритон с лёгкой хрипотцой, звонкое сопрано, глубокий низкий, воздушный фальцет)\",\n",
-        "  \"vocal_technique\": \"манера и техника (чистый вокал, рэп-читка, скрим, шёпот, автотюн, дабл-трек, реверб, бэк-вокал)\",\n",
-        "  \"voice_description\": \"подробное описание голоса в 2-3 предложениях на русском: тембр, высота, эмоциональная окраска, подача, эффекты и обработка голоса (если инструментал — напиши, что вокала нет)\",\n",
+        "  \"vocals\": \"кратко: состав вокала по всему треку (например: несколько мужских вокалистов + хор в припеве, мужской и женский дуэт + бэк-вокал, сольный женский вокал, или Инструментал без вокала)\",\n",
+        "  \"vocal_gender\": \"соло мужской / соло женский / несколько вокалистов / дуэт (М+Ж) / мужской + хор / смешанный хор / инструментал\",\n",
+        "  \"vocal_timbre\": \"тембр каждого заметного голоса и хора (например: хриплый баритон + высокий тенор + плотный хоровой припев)\",\n",
+        "  \"vocal_technique\": \"манера и техника всех вокальных партий (чистый вокал, рэп-читка, хоровое пение, групповые выкрики, бэк-вокал, дабл-трек, автотюн, перекличка голосов, реверб)\",\n",
+        "  \"voice_description\": \"подробное описание ВСЕХ голосов и вокальной аранжировки в 2-4 предложениях на русском: сколько вокалистов, как они сменяют друг друга, где вступает хор/бэк-вокал/групповые подпевки, тембр, подача и обработка (если инструментал — напиши, что вокала нет)\",\n",
         "  \"production\": \"описание звучания и сведения (плотность микса, бас, ударные, эффекты, акустика/электроника)\",\n",
         "  \"instruments\": [\"инструмент 1\", \"инструмент 2\"],\n",
         "  \"language\": \"язык вокала или instrumental\",\n",
-        "  \"style_tags\": \"dense English music production tags for ACE Step generator including vocal timbre, gender, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere\",\n",
+        "  \"style_tags\": \"dense English music production tags for ACE Step generator including exact vocal lineup (solo vs multiple vocalists, duet, choir, gang vocals, backing harmonies), vocal timbres, delivery, genre, subgenre, BPM, drums, bass, lead instruments, mix atmosphere\",\n",
         "  \"summary\": \"общее резюме трека в 2 предложениях на русском\"\n",
         "}"
     );
@@ -114,12 +115,14 @@ pub fn analyze_audio(
     let mut msg = Message::user(format!("[file 1: audio]\n{}\n{question}", synaptixd::MEDIA_MARK));
     msg.media.push(Media {
         kind: MediaKind::Audio,
-        path: clip.display().to_string(),
+        path: input_path.display().to_string(),
     });
 
     let params = Params::new().with("thinking", thinking);
     let res = client.generate_with(&model, vec![msg], &params, |_| {});
-    let _ = std::fs::remove_file(&clip);
+    if cleanup_temp {
+        let _ = std::fs::remove_file(&input_path);
+    }
     cancel.set_canceller(None);
 
     let generated = res.map_err(|e| format!("Распознавание ({model}): {e}"))?;
