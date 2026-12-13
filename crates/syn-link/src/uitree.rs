@@ -259,6 +259,12 @@ fn wine_tree(pid: i32, x: &X11Ctx) -> Result<Tree> {
         bail!("{}", v.get("error").and_then(Value::as_str).unwrap_or("?"));
     }
     let sc = if x.scale > 0.0 { x.scale } else { 1.0 };
+    let (ox, oy) = v
+        .get("window")
+        .and_then(|w| w.get("screen"))
+        .and_then(Value::as_array)
+        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)))
+        .unwrap_or((x.geo[0] as f64, x.geo[1] as f64));
     let mut nodes = Vec::new();
     for n in v.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default() {
         let s: Vec<f64> = n.get("screen").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
@@ -266,8 +272,7 @@ fn wine_tree(pid: i32, x: &X11Ctx) -> Result<Tree> {
             continue;
         }
         let mut node: Node = serde_json::from_value(n.clone()).unwrap_or_default();
-        // Экран Wine = экран X: в логические пиксели окна.
-        node.bounds = [(s[0] - x.geo[0] as f64) / sc, (s[1] - x.geo[1] as f64) / sc, s[2] / sc, s[3] / sc];
+        node.bounds = [(s[0] - ox) / sc, (s[1] - oy) / sc, s[2] / sc, s[3] / sc];
         if node.label.is_none() {
             node.label = n.get("class").and_then(Value::as_str).filter(|c| !c.is_empty()).map(|c| format!("[{c}]"));
         }

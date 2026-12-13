@@ -157,8 +157,9 @@ mod win {
         s
     }
 
-    fn menu_items(owner: HWND, menu: HMENU, depth: u32, out: &mut Vec<Node>) {
+    fn menu_items(owner: HWND, menu: HMENU, depth: u32, cr: RECT, out: &mut Vec<Node>) {
         let count = unsafe { GetMenuItemCount(menu) };
+        let mut cursor_x = cr.left;
         for i in 0..count.max(0) {
             let mut info: MENUITEMINFOW = unsafe { std::mem::zeroed() };
             info.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
@@ -174,8 +175,21 @@ mod win {
                 Some((a, b)) => (a.to_string(), b.to_string()),
                 None => (raw.clone(), String::new()),
             };
+            let clean_label = label.replace('&', "");
             let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             unsafe { GetMenuItemRect(owner, menu, i as u32, &mut rect) };
+            if (rect.right <= rect.left || rect.bottom <= rect.top) && !owner.is_null() {
+                let mut mbi: MENUBARINFO = unsafe { std::mem::zeroed() };
+                mbi.cbSize = std::mem::size_of::<MENUBARINFO>() as u32;
+                if unsafe { GetMenuBarInfo(owner, OBJID_MENU, i + 1, &mut mbi) } != 0 {
+                    rect = mbi.rcBar;
+                }
+            }
+            if (rect.right <= rect.left || rect.bottom <= rect.top) && !owner.is_null() && cr.right > cr.left {
+                let est_w = (clean_label.chars().count() as i32 * 8 + 16).clamp(36, 140);
+                rect = RECT { left: cursor_x, top: cr.top - 20, right: cursor_x + est_w, bottom: cr.top };
+                cursor_x += est_w;
+            }
             let mut state = Vec::new();
             if info.fState & MFS_DISABLED != 0 {
                 state.push("disabled");
@@ -189,7 +203,7 @@ mod win {
             if !info.hSubMenu.is_null() {
                 state.push("submenu");
             }
-            out.push(Node { role: "menuitem".into(), label: label.replace('&', ""), shortcut, class: String::new(), rect, depth, state });
+            out.push(Node { role: "menuitem".into(), label: clean_label, shortcut, class: String::new(), rect, depth, state });
         }
     }
 
@@ -284,7 +298,7 @@ mod win {
         }
         let menu = unsafe { GetMenu(main) };
         if !menu.is_null() {
-            menu_items(main, menu, 1, &mut nodes);
+            menu_items(main, menu, 1, cr, &mut nodes);
         }
         let mut kids: Vec<HWND> = Vec::new();
         unsafe { EnumChildWindows(main, Some(child), &mut kids as *mut Vec<HWND> as LPARAM) };
@@ -322,7 +336,7 @@ mod win {
             let hm = unsafe { SendMessageW(p, MN_GETHMENU, 0, 0) } as HMENU;
             if !hm.is_null() {
                 nodes.push(Node { role: "menu".into(), label: String::new(), shortcut: String::new(), class: "#32768".into(), rect: rect_of(p), depth: 0, state: Vec::new() });
-                menu_items(std::ptr::null_mut(), hm, 1, &mut nodes);
+                menu_items(std::ptr::null_mut(), hm, 1, cr, &mut nodes);
             }
         }
         let mut s = format!(
