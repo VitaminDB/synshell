@@ -884,7 +884,7 @@ fn is_mutating_call(name: &str, args: &str) -> bool {
                 || args.contains("\"write_file\"")
         }
         "run_rhai" => {
-            ["write_text(", "write_file(", "save_text(", "append_text(", "write_bytes(", "edit_file(", "patch_file(", "edit_lines(", "mkdir(", "rm(", "rmdir(", "copy_file(", "move_file(", "spawn(", "kill_pid(", "call_script(", "toolchain_exec("]
+            ["write_text(", "write_file(", "save_text(", "append_text(", "write_bytes(", "edit_file(", "patch_file(", "edit_lines(", "mkdir(", "rm(", "rmdir(", "copy_file(", "move_file(", "exec_bg(", "kill_pid(", "call_script(", "toolchain_exec("]
                 .iter()
                 .any(|k| args.contains(k))
         }
