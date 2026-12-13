@@ -252,6 +252,12 @@ fn generation_section(st: St, s: &Settings) -> W {
         .gap(12.0)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .child(toggle_row(
+            "Режим размышления (Thinking)",
+            "Включает цепочку рассуждений у LLM и модели распознавания; max_tokens, temperature и остальные параметры берутся по умолчанию из профиля модели в synaptixd",
+            s.llm_thinking,
+            move |v| apply_settings(st, |cfg| cfg.llm_thinking = v),
+        ))
+        .child(toggle_row(
             "Автотайминг трека",
             "ACE Flash и ACE-Step сами подбирают естественную длительность под текст и BPM; для моделей без родного автотайминга длительность прогнозирует LLM",
             s.auto_duration,
@@ -284,33 +290,9 @@ fn generation_section(st: St, s: &Settings) -> W {
         );
     }
 
-    synth_col = synth_col.child(
-        Row::new()
-            .gap(12.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .child(
-                DecoratedBox::new().class("grow").child(
-                    Column::new()
-                        .gap(2.0)
-                        .child(Text::new("Шаги генерации").class("set-label"))
-                        .child(Text::new("12–15 шагов оптимальны для ACE Music V1 Flash").class("row-sub")),
-                ),
-            )
-            .child(
-                SpinBox::new()
-                    .value(s.generation_steps as f64)
-                    .range(4.0, 50.0)
-                    .step(1.0)
-                    .width(120.0)
-                    .on_change(move |v| {
-                        apply_settings(st, |cfg| cfg.generation_steps = v.round().clamp(4.0, 50.0) as u32);
-                    }),
-            ),
-    );
-
     let synth_card = card(
-        "Параметры генерации музыки",
-        "Автоматическая или фиксированная длительность и число шагов диффузии.",
+        "Параметры ИИ и генерации музыки",
+        "Управление режимом размышления и длительностью; остальные параметры сэмплинга и шагов используются по умолчанию из synaptixd.",
         synth_col,
     );
 

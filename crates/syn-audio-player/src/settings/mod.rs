@@ -39,7 +39,7 @@ pub struct Settings {
     pub max_auto_tracks: u32,
     pub auto_duration: bool,
     pub default_duration_sec: u32,
-    pub generation_steps: u32,
+    pub llm_thinking: bool,
     pub single_instance: bool,
     pub fullscreen: bool,
     pub skills: Vec<Skill>,
@@ -60,7 +60,7 @@ impl Default for Settings {
             max_auto_tracks: 5,
             auto_duration: true,
             default_duration_sec: 180,
-            generation_steps: 15,
+            llm_thinking: true,
             single_instance: true,
             fullscreen: false,
             skills: default_skills(),
@@ -278,9 +278,6 @@ fn load_from_disk() -> Settings {
     }
     if s.default_duration_sec < 20 {
         s.default_duration_sec = 30;
-    }
-    if s.generation_steps < 4 {
-        s.generation_steps = 8;
     }
     if s.presets.is_empty() {
         s.presets = default_presets();

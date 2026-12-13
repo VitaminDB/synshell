@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use synaptixd::{Client, Media, MediaKind, Message};
+use synaptixd::{Client, Media, MediaKind, Message, Params};
 
 use crate::ai::RecognizedStyle;
 use crate::state::CancelSlot;
@@ -78,6 +78,7 @@ fn pick_recognition_model(client: &mut Client, preferred: &str) -> Result<String
 pub fn analyze_audio(
     audio_path: &Path,
     preferred_model: &str,
+    thinking: bool,
     cancel: &CancelSlot,
 ) -> Result<RecognizedStyle, String> {
     if cancel.is_cancelled() {
@@ -116,7 +117,8 @@ pub fn analyze_audio(
         path: clip.display().to_string(),
     });
 
-    let res = client.generate(&model, vec![msg], 2400, Some(0.2), |_| {});
+    let params = Params::new().with("thinking", thinking);
+    let res = client.generate_with(&model, vec![msg], &params, |_| {});
     let _ = std::fs::remove_file(&clip);
     cancel.set_canceller(None);
 

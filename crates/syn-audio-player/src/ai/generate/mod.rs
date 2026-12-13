@@ -92,7 +92,7 @@ fn synthesize_plan(
     cancel.set_canceller(client.canceller());
 
     let duration = resolve_music_seconds(plan, duration_override, settings);
-    let params = Params::new().with("steps", settings.generation_steps as i64);
+    let params = Params::new();
     let title_for_ui = plan.title.clone();
 
     let res = client.music_with(
@@ -436,7 +436,7 @@ fn run_dj_flow(
                 format!("{} слушает «{ref_name}»...", settings.recognition_model),
                 false,
             );
-            let rec = recognize::analyze_audio(&path, &settings.recognition_model, &cancel)?;
+            let rec = recognize::analyze_audio(&path, &settings.recognition_model, settings.llm_thinking, &cancel)?;
             save_recognized_to_track(st, &path, &rec, settings.save_metadata);
             push_msg(
                 st,
@@ -459,7 +459,7 @@ fn run_dj_flow(
                     format!("{} слушает «{ref_name}»...", settings.recognition_model),
                     false,
                 );
-                let r = recognize::analyze_audio(path, &settings.recognition_model, &cancel)?;
+                let r = recognize::analyze_audio(path, &settings.recognition_model, settings.llm_thinking, &cancel)?;
                 save_recognized_to_track(st, path, &r, settings.save_metadata);
                 push_msg(
                     st,

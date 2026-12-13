@@ -187,10 +187,7 @@ pub fn parse_intent(
     );
 
     let messages = vec![Message::system(system), Message::user(trimmed)];
-    let params = Params::new()
-        .with("max_tokens", 512i64)
-        .with("temperature", 0.15f64)
-        .with("thinking", false);
+    let params = Params::new().with("thinking", settings.llm_thinking);
 
     let res = client.generate_json(&settings.llm_model, messages, &schema, &params, |_| {});
     cancel.set_canceller(None);
@@ -357,19 +354,15 @@ pub fn compose_song_plan(
     }
 
     let schema_str = schema.to_string();
-    let attempts: &[(f64, f64, Option<&str>)] = &[
-        (0.72, 1.08, None),
-        (
-            0.55,
-            1.15,
-            Some("\nПиши компактно: текст песни строго 24–36 строк без повторения одних и тех же строк."),
-        ),
+    let attempts: &[Option<&str>] = &[
+        None,
+        Some("\nПиши компактно: текст песни строго 24–36 строк без повторения одних и тех же строк."),
     ];
 
     let mut last_err = String::new();
     let mut best_recovered: Option<SongPlan> = None;
 
-    for (attempt_idx, (temp, rep_pen, extra_hint)) in attempts.iter().enumerate() {
+    for (attempt_idx, extra_hint) in attempts.iter().enumerate() {
         if cancel.is_cancelled() {
             cancel.set_canceller(None);
             return Err("Отменено".into());
@@ -380,11 +373,7 @@ pub fn compose_song_plan(
         }
         let messages = vec![Message::system(system.clone()), Message::user(user_prompt)];
         let params = Params::new()
-            .with("max_tokens", 2600i64)
-            .with("temperature", *temp)
-            .with("repeat_penalty", *rep_pen)
-            .with("repeat_last_n", 128i64)
-            .with("thinking", false)
+            .with("thinking", settings.llm_thinking)
             .with("json_schema", schema_str.clone());
 
         let gen = match client.generate_with(&settings.llm_model, messages, &params, |_| {}) {
