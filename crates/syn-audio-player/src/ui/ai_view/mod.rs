@@ -375,12 +375,19 @@ fn message_card(st: St, m: ChatMessage) -> W {
     }));
 
     if let Some(rec) = m.recognized {
-        col = col.child(recognized_card(st, rec, m.attachment.clone()));
+        col = col.child(recognized_card(st, m.id, rec, m.attachment.clone()));
     }
 
     if let Some(path) = m.track_path {
         let title = m.track_title.unwrap_or_else(|| "Сгенерированный трек".into());
-        col = col.child(generated_track_card(st, path, title, m.track_genre, m.lyrics_preview));
+        col = col.child(generated_track_card(
+            st,
+            m.id,
+            path,
+            title,
+            m.track_genre,
+            m.lyrics_preview,
+        ));
     }
 
     if is_user {
@@ -407,7 +414,7 @@ fn message_card(st: St, m: ChatMessage) -> W {
     }
 }
 
-fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W {
+fn recognized_card(st: St, msg_id: u64, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W {
     let mut badges = Flex::row().wrap().gap(6.0).row_gap(6.0);
     if !rec.genre.is_empty() {
         badges = badges.child(meta_pill("Жанр", &rec.genre));
@@ -490,26 +497,14 @@ fn recognized_card(st: St, rec: RecognizedStyle, ref_path: Option<PathBuf>) -> W
     }
 
     if !rec.extracted_lyrics.trim().is_empty() {
-        let preview: String = rec
-            .extracted_lyrics
-            .lines()
-            .take(8)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let clipped: String = if preview.chars().count() > 420 {
-            format!("{}…", preview.chars().take(420).collect::<String>())
-        } else {
-            preview
-        };
-        col = col.child(
-            DecoratedBox::new().class("lyrics-snippet").child(
-                Column::new()
-                    .gap(4.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .child(Text::new("ИЗВЛЕЧЁННЫЙ ТЕКСТ (ASR)").class("section-title"))
-                    .child(Text::new(clipped).class("lyrics-snippet-text")),
-            ),
-        );
+        col = col.child(collapsible_lyrics_box(
+            st,
+            msg_id,
+            Some("ИЗВЛЕЧЁННЫЙ ТЕКСТ (ASR)"),
+            rec.extracted_lyrics.trim().to_string(),
+            4,
+            260,
+        ));
     }
 
     col = col.child(
@@ -546,6 +541,7 @@ fn meta_pill(k: &str, v: &str) -> W {
 
 fn generated_track_card(
     st: St,
+    msg_id: u64,
     path: PathBuf,
     title: String,
     genre: Option<String>,
@@ -589,17 +585,113 @@ fn generated_track_card(
         );
 
     if let Some(lyr) = lyrics {
-        let preview: String = lyr.lines().take(6).collect::<Vec<_>>().join("\n");
-        if !preview.trim().is_empty() {
-            col = col.child(
-                DecoratedBox::new()
-                    .class("lyrics-snippet")
-                    .child(Text::new(preview).class("lyrics-snippet-text")),
-            );
+        let trimmed = lyr.trim().to_string();
+        if !trimmed.is_empty() {
+            col = col.child(collapsible_lyrics_box(st, msg_id, None, trimmed, 6, 320));
         }
     }
 
     Box::new(DecoratedBox::new().class("sub-card").child(col))
+}
+
+fn collapsible_lyrics_box(
+    st: St,
+    msg_id: u64,
+    heading: Option<&'static str>,
+    full: String,
+    max_lines: usize,
+    max_chars: usize,
+) -> W {
+    let (preview, truncated) = clip_lyrics_preview(&full, max_lines, max_chars);
+    let words = full.split_whitespace().count();
+    Box::new(Reactive::new(move || -> Vec<W> {
+        let expanded = st.ai_expanded_lyrics.get().contains(&msg_id);
+        let body = if expanded || !truncated {
+            full.clone()
+        } else {
+            preview.clone()
+        };
+        let mut inner = Column::new()
+            .gap(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if let Some(h) = heading {
+            inner = inner.child(Text::new(h).class("section-title"));
+        }
+        inner = inner.child(Text::new(body).class("lyrics-snippet-text"));
+        if truncated {
+            let label = if expanded {
+                "Свернуть текст".to_string()
+            } else {
+                format!("Показать весь текст ({words} сл.)")
+            };
+            inner = inner.child(
+                Row::new().child(
+                    Button::new(label).class("btn-small").on_click(move || {
+                        st.ai_expanded_lyrics.update(|list| {
+                            if let Some(pos) = list.iter().position(|&id| id == msg_id) {
+                                list.remove(pos);
+                            } else {
+                                list.push(msg_id);
+                            }
+                        });
+                    }),
+                ),
+            );
+        }
+        vec![Box::new(
+            DecoratedBox::new().class("lyrics-snippet").child(inner),
+        )]
+    }))
+}
+
+fn clip_lyrics_preview(full: &str, max_lines: usize, max_chars: usize) -> (String, bool) {
+    let total_lines = full.lines().count();
+    let lines_joined: String = full.lines().take(max_lines).collect::<Vec<_>>().join("\n");
+    let clipped_by_lines = total_lines > max_lines;
+    let char_count = lines_joined.chars().count();
+    if char_count <= max_chars && !clipped_by_lines {
+        return (full.to_string(), false);
+    }
+    let candidate = if char_count > max_chars {
+        let mut cut_byte = lines_joined.len();
+        for (idx, (b, _)) in lines_joined.char_indices().enumerate() {
+            if idx == max_chars {
+                cut_byte = b;
+                break;
+            }
+        }
+        let slice = &lines_joined[..cut_byte];
+        if let Some(ws) = slice.rfind(|c: char| c.is_whitespace()) {
+            if ws > cut_byte / 2 {
+                &slice[..ws]
+            } else {
+                slice
+            }
+        } else {
+            slice
+        }
+    } else {
+        lines_joined.as_str()
+    };
+    let clean = candidate.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';');
+    (format!("{clean}…"), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clips_lyrics_at_word_boundary() {
+        let text = "Давай ловить момент, пока он не растаял. Давай до пола газ, пока нас не догнали.";
+        let (preview, truncated) = clip_lyrics_preview(text, 4, 52);
+        assert!(truncated);
+        assert!(preview.ends_with('…'));
+        assert!(!preview.contains("пол…"));
+        let (same, not_trunc) = clip_lyrics_preview("Короткий текст", 4, 200);
+        assert!(!not_trunc);
+        assert_eq!(same, "Короткий текст");
+    }
 }
 
 fn pick_attachment(st: St) {
