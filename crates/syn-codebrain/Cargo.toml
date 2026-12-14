@@ -1,0 +1,29 @@
+[package]
+name = "syn-codebrain"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "syn-codebrain"
+path = "src/main.rs"
+
+[dependencies]
+synaptixd = { workspace = true }
+synaptix-rag = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+regex = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+libc = { workspace = true }
+rusqlite = "0.39"
+notify = "8"
+blake3 = "1.8"
+ignore = "0.4"
+rayon = "1.12"
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

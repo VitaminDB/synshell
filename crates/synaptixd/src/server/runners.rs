@@ -833,12 +833,22 @@ pub fn load(kind: ModelKind, arch: &str, path: &Path, components: &std::collecti
             Ok((Loaded::Asr(std::sync::Mutex::new(t)), Some(precision_tag(q, dtype))))
         }
         ModelKind::Rerank => {
-            use synaptix::facade::rerank::{load_reranker, RerankerConfig};
-            let dtype = if dev == DeviceKind::Cpu { synaptix::facade::rerank::DType::F32 } else { synaptix::facade::rerank::DType::F16 };
-            let mut cfg = RerankerConfig::new(path.to_path_buf()).with_device(devices::device(dev)).with_dtype(dtype).with_max_tokens(512);
+            use synaptix::facade::rerank::{load_reranker, DType as RDType, RerankerConfig};
+            let is_qwen3 = arch.contains("qwen3");
+            let (dtype, label_dt, max_tok) = if dev == DeviceKind::Cpu {
+                (RDType::F32, DType::F32, if is_qwen3 { 4096 } else { 512 })
+            } else if is_qwen3 {
+                (RDType::BF16, DType::BF16, 4096)
+            } else {
+                (RDType::F16, DType::F16, 512)
+            };
+            let mut cfg = RerankerConfig::new(path.to_path_buf())
+                .with_device(devices::device(dev))
+                .with_dtype(dtype)
+                .with_max_tokens(max_tok);
             cfg.batch_size = 8;
             let r = load_reranker(cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok((Loaded::Rerank(r), Some(dtype_label(if dev == DeviceKind::Cpu { DType::F32 } else { DType::F16 }))))
+            Ok((Loaded::Rerank(r), Some(dtype_label(label_dt))))
         }
         ModelKind::Diarize => {
             use synaptix::facade::diarization::{DiarizationConfig, Diarizer};
@@ -984,9 +994,22 @@ pub fn load(kind: ModelKind, arch: &str, path: &Path, components: &std::collecti
         }
         ModelKind::Embed => {
             use synaptix::facade::embedding::{load_embedder, DType as EDType, EmbedderConfig};
-            let dtype = if dev == DeviceKind::Cpu { EDType::F32 } else { EDType::F16 };
-            let e = load_embedder(EmbedderConfig::new(path.to_path_buf()).with_device(devices::device(dev)).with_dtype(dtype)).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok((Loaded::Embed(e), Some(dtype_label(match dtype { EDType::F32 => DType::F32, _ => DType::F16 }))))
+            let is_qwen3 = arch.contains("qwen3");
+            let (dtype, label_dt) = if dev == DeviceKind::Cpu {
+                (EDType::F32, DType::F32)
+            } else if is_qwen3 {
+                (EDType::BF16, DType::BF16)
+            } else {
+                (EDType::F16, DType::F16)
+            };
+            let mut cfg = EmbedderConfig::new(path.to_path_buf())
+                .with_device(devices::device(dev))
+                .with_dtype(dtype);
+            if is_qwen3 {
+                cfg = cfg.with_max_tokens(4096);
+            }
+            let e = load_embedder(cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok((Loaded::Embed(e), Some(dtype_label(label_dt))))
         }
         other => anyhow::bail!("модели {other:?} ({arch}) служба пока не исполняет"),
     }

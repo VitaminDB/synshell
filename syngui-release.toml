@@ -205,6 +205,12 @@ files = [
   { from = "docs/MODELS.md", to = "usr/share/doc/synaptix/" },
 ]
 
+[packages.syn-codebrain]
+description = "Семантический и структурный движок индексации, навигации и аудита больших кодовых баз (AST + LSP + Hybrid RAG + MCP)"
+description_en = "Semantic and structural code intelligence engine for large codebases (AST + LSP + Hybrid RAG + MCP)"
+depends = ["gcc-libs", "sqlite", "synaptix"]
+bins = ["syn-codebrain"]
+
 [packages.synaptix-model-leokani-tts-7m]
 description = "Модель synaptix: Leokani-tts 7M — мгновенный синтез английской речи (голоса Dala и Pono), на процессоре и NPU телефона. Лицензия модели CC BY-NC 4.0 — только некоммерческое использование"
 description_en = "synaptix model: Leokani-tts 7M — instant English speech synthesis (Dala and Pono voices), on CPU and phone NPU. Model license CC BY-NC 4.0 — non-commercial use only"

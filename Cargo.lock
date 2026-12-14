@@ -8123,6 +8123,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "syn-codebrain"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "ignore",
+ "libc",
+ "notify",
+ "proc-macro2",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "synaptix-rag",
+ "synaptixd",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "syn-compass"
 version = "0.2.0"
 dependencies = [
@@ -9760,6 +9783,19 @@ dependencies = [
  "synaptix-kernels-cpu",
  "synaptix-kernels-cuda",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "synaptix-rag"
+version = "0.1.1"
+dependencies = [
+ "htmd",
+ "ignore",
+ "pdf-extract",
+ "pulldown-cmark",
+ "synaptix-core",
+ "thiserror 2.0.21",
+ "tokenizers",
 ]
 
 [[package]]
