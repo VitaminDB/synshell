@@ -577,6 +577,96 @@ impl Store {
             embed_model,
         })
     }
+
+    pub fn all_fn_items(
+        &self,
+        crate_filter: Option<&str>,
+        min_lines: usize,
+    ) -> Result<Vec<StoredItem>> {
+        let min_span = min_lines.saturating_sub(1) as i64;
+        if let Some(cr) = crate_filter {
+            let mut st = self.conn.prepare(
+                "SELECT i.id, i.crate_name, i.file_path, i.module_path, i.name, i.qualified_name,
+                        i.kind, i.visibility, i.parent_type, i.impl_trait, i.start_line, i.end_line,
+                        i.signature, i.body, i.body_hash, i.norm_hash, i.norm_tokens,
+                        s.summary_ru, s.summary_en, s.domain_tags
+                 FROM items i
+                 LEFT JOIN shadow_cards s ON s.body_hash = i.body_hash
+                 WHERE i.kind IN ('fn', 'method')
+                   AND (i.end_line - i.start_line) >= ?1
+                   AND i.crate_name = ?2
+                 ORDER BY (i.end_line - i.start_line) DESC",
+            )?;
+            let rows = st.query_map(params![min_span, cr], row_to_stored_item)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        } else {
+            let mut st = self.conn.prepare(
+                "SELECT i.id, i.crate_name, i.file_path, i.module_path, i.name, i.qualified_name,
+                        i.kind, i.visibility, i.parent_type, i.impl_trait, i.start_line, i.end_line,
+                        i.signature, i.body, i.body_hash, i.norm_hash, i.norm_tokens,
+                        s.summary_ru, s.summary_en, s.domain_tags
+                 FROM items i
+                 LEFT JOIN shadow_cards s ON s.body_hash = i.body_hash
+                 WHERE i.kind IN ('fn', 'method')
+                   AND (i.end_line - i.start_line) >= ?1
+                 ORDER BY (i.end_line - i.start_line) DESC",
+            )?;
+            let rows = st.query_map(params![min_span], row_to_stored_item)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        }
+    }
+
+    pub fn match_edges_for_arch_enums(&self, keywords: &[&str]) -> Result<Vec<(String, StoredItem)>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT e.target,
+                    i.id, i.crate_name, i.file_path, i.module_path, i.name, i.qualified_name,
+                    i.kind, i.visibility, i.parent_type, i.impl_trait, i.start_line, i.end_line,
+                    i.signature, i.body, i.body_hash, i.norm_hash, i.norm_tokens,
+                    s.summary_ru, s.summary_en, s.domain_tags
+             FROM edges e
+             JOIN items i ON i.id = e.from_id
+             LEFT JOIN shadow_cards s ON s.body_hash = i.body_hash
+             WHERE e.kind = 'matches'
+             ORDER BY e.target, i.crate_name, i.file_path, i.start_line",
+        )?;
+        let rows = st.query_map([], |r| {
+            let target: String = r.get(0)?;
+            let kind_s: String = r.get(7)?;
+            let vis_s: String = r.get(8)?;
+            let item = StoredItem {
+                id: r.get(1)?,
+                crate_name: r.get(2)?,
+                file_path: r.get(3)?,
+                module_path: r.get(4)?,
+                name: r.get(5)?,
+                qualified_name: r.get(6)?,
+                kind: ItemKind::from_str(&kind_s),
+                visibility: Visibility::from_str(&vis_s),
+                parent_type: r.get(9)?,
+                impl_trait: r.get(10)?,
+                start_line: r.get::<_, i64>(11)? as usize,
+                end_line: r.get::<_, i64>(12)? as usize,
+                signature: r.get(13)?,
+                body: r.get(14)?,
+                body_hash: r.get(15)?,
+                norm_hash: r.get(16)?,
+                norm_tokens: r.get(17)?,
+                shadow_ru: r.get(18)?,
+                shadow_en: r.get(19)?,
+                domain_tags: r.get(20)?,
+            };
+            Ok((target, item))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (target, item) = row?;
+            let tl = target.to_ascii_lowercase();
+            if keywords.iter().any(|k| tl.contains(k)) {
+                out.push((target, item));
+            }
+        }
+        Ok(out)
+    }
 }
 
 pub fn format_item_for_embedding(item: &StoredItem) -> String {

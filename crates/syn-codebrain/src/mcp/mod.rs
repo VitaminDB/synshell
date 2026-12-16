@@ -7,10 +7,12 @@ use serde_json::{json, Value};
 
 use crate::ai::AiBridge;
 use crate::audit::audit_diff;
+use crate::audit::repo::audit_repo;
 use crate::config::{GlobalConfig, RepoPolicy};
 use crate::index::enrich::enrich_shadow_cards;
 use crate::index::sync_repo;
 use crate::lsp::RustAnalyzerBridge;
+use crate::query::dup::clusters::{find_duplicate_clusters, ClusterOptions};
 use crate::query::dup::find_duplicates;
 use crate::query::graph::{crate_api, graph_query, repo_map};
 use crate::query::pack::build_context_pack;
@@ -18,10 +20,10 @@ use crate::query::{hybrid_search, SearchFilter};
 use crate::store::vectors::VectorIndex;
 use crate::store::Store;
 
-const INSTRUCTIONS: &str = "syn-codebrain: семантический и структурный движок для больших кодовых баз (AST + rust-analyzer LSP + Hybrid BM25/Qwen3-Embedding + Qwen3-Reranker + анти-дубликатор). \
-В начале задачи вызывай `context_pack` или `repo_map`/`crate_api`, чтобы понять архитектуру без чтения десятков файлов. \
-Перед созданием новой функции или хелпера вызывай `find_duplicates`, чтобы не дублировать существующий код. \
-Перед завершением правок или коммитом вызывай `check_diff` для проверки дублей и архитектурных правил.";
+const INSTRUCTIONS: &str = "syn-codebrain: семантический и структурный движок для больших кодовых баз (AST + rust-analyzer LSP + Hybrid BM25/Qwen3-Embedding + Qwen3-Reranker + анти-дубликатор + repo-wide аудит). \
+В начале задачи и для любого анализа кода используй `context_pack`, `repo_map`, `crate_api`, `code_search`, `graph_query` вместо rg/grep и вместо research-сабагентов. \
+Для полного аудита правил и архитектуры вызывай `audit_repo`, для поиска всех кластеров AST/семантических дублей — `duplicate_clusters`. \
+Перед созданием новой функции вызывай `find_duplicates`. Перед коммитом — `check_diff`.";
 
 struct RepoState {
     root: PathBuf,
@@ -221,6 +223,44 @@ impl Server {
                 )?;
                 Ok(serde_json::to_value(rep)?)
             }
+            "audit_repo" => {
+                let crate_name = args["crate"].as_str();
+                let include_tests = args["include_tests"].as_bool().unwrap_or(false);
+                let max_per_rule = args["max_per_rule"].as_u64().unwrap_or(50) as usize;
+                let key = self.ensure_repo(&repo, false)?;
+                let state = self.repos.get(&key).unwrap();
+                let rep = audit_repo(
+                    &state.root,
+                    &state.store,
+                    &state.policy,
+                    crate_name,
+                    include_tests,
+                    max_per_rule,
+                )?;
+                Ok(serde_json::to_value(rep)?)
+            }
+            "duplicate_clusters" => {
+                let crate_name = args["crate"].as_str();
+                let cross_crate_only = args["cross_crate_only"].as_bool().unwrap_or(false);
+                let min_lines = args["min_lines"].as_u64().unwrap_or(10) as usize;
+                let ast_threshold = args["ast_threshold"].as_f64().unwrap_or(0.70) as f32;
+                let semantic_threshold = args["semantic_threshold"].as_f64().unwrap_or(0.88) as f32;
+                let top_k = args["top_k"].as_u64().unwrap_or(30) as usize;
+                let include_tests = args["include_tests"].as_bool().unwrap_or(false);
+                let key = self.ensure_repo(&repo, false)?;
+                let state = self.repos.get(&key).unwrap();
+                let opts = ClusterOptions {
+                    crate_name,
+                    cross_crate_only,
+                    min_lines,
+                    ast_threshold,
+                    semantic_threshold,
+                    top_k,
+                    include_tests,
+                };
+                let rep = find_duplicate_clusters(&state.store, state.vectors.as_ref(), &opts)?;
+                Ok(serde_json::to_value(rep)?)
+            }
             "index_status" => {
                 let enrich_n = args["enrich"].as_u64().unwrap_or(0) as usize;
                 let force_embed = args["sync_embed"].as_bool().unwrap_or(false);
@@ -392,6 +432,30 @@ fn tool_defs() -> Value {
                 "repo": repo,
                 "staged": { "type": "boolean", "description": "Проверять только staged-изменения (по умолчанию весь diff)" },
                 "llm_judge": { "type": "boolean", "description": "Подключить LLM-судью для вердикта по дублям" }
+            }), &[])
+        },
+        {
+            "name": "audit_repo",
+            "description": "Полный аудит всего репозитория или одного крейта по .codebrain.toml и архитектурным сигналам (файлы > лимита, раздутые mod.rs, плоские модули, комментарии, кастомные env-переменные, сторонние крейты, микрокрейты, god-крейты, match по компиляторным/форматным enum).",
+            "inputSchema": schema(json!({
+                "repo": repo,
+                "crate": { "type": "string", "description": "Ограничить конкретным крейтом" },
+                "include_tests": { "type": "boolean", "description": "Включить tests/ и examples/ (по умолчанию false)" },
+                "max_per_rule": { "type": "integer", "description": "Лимит нарушений на правило (по умолчанию 50, 0 = без лимита)" }
+            }), &[])
+        },
+        {
+            "name": "duplicate_clusters",
+            "description": "Глобальный поиск кластеров AST, структурных и семантических (Qwen3-Embedding) дублей функций по всему репозиторию или крейту + сводка дублей по парам крейтов.",
+            "inputSchema": schema(json!({
+                "repo": repo,
+                "crate": { "type": "string", "description": "Ограничить конкретным крейтом (ищет дубли внутри и с остальными крейтами)" },
+                "cross_crate_only": { "type": "boolean", "description": "Только межкрейтовые дубли (по умолчанию false)" },
+                "min_lines": { "type": "integer", "description": "Минимальный размер функции в строках (по умолчанию 10)" },
+                "ast_threshold": { "type": "number", "description": "Порог Jaccard AST-сходства (по умолчанию 0.70)" },
+                "semantic_threshold": { "type": "number", "description": "Порог косинусного сходства эмбеддингов (по умолчанию 0.88)" },
+                "top_k": { "type": "integer", "description": "Количество топ-кластеров (по умолчанию 30)" },
+                "include_tests": { "type": "boolean", "description": "Включить тесты и примеры (по умолчанию false)" }
             }), &[])
         },
         {

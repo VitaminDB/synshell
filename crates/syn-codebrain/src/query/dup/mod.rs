@@ -1,3 +1,5 @@
+pub mod clusters;
+
 use std::collections::HashMap;
 
 use anyhow::Result;

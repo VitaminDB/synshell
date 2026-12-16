@@ -248,7 +248,7 @@ pub fn sync_single_file(
     Ok(true)
 }
 
-fn walk_code_files(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
+pub fn walk_code_files(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let exclude: HashSet<&str> = policy.exclude_dirs.iter().map(String::as_str).collect();
     let walker = WalkBuilder::new(repo_root)

@@ -294,7 +294,7 @@ pub fn jaccard_shingles(a: &str, b: &str, k: usize) -> f32 {
     }
 }
 
-fn token_shingles(norm: &str, k: usize) -> BTreeSet<u64> {
+pub fn token_shingles(norm: &str, k: usize) -> BTreeSet<u64> {
     let toks: Vec<&str> = norm.split_whitespace().collect();
     let mut set = BTreeSet::new();
     if toks.len() < k {

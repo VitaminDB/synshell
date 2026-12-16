@@ -110,6 +110,47 @@ pub fn crate_dep_map(crates: &[CrateInfo]) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>> {
+    let crates = discover_crates(repo_root);
+    let known: BTreeSet<String> = crates.iter().map(|c| c.name.clone()).collect();
+    let mut by_ext: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in &crates {
+        let mpath = if c.rel_root.is_empty() {
+            repo_root.join("Cargo.toml")
+        } else {
+            repo_root.join(&c.rel_root).join("Cargo.toml")
+        };
+        let Ok(text) = std::fs::read_to_string(&mpath) else { continue };
+        let Ok(doc) = toml::from_str::<toml::Value>(&text) else { continue };
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let Some(tbl) = doc.get(section).and_then(|d| d.as_table()) else {
+                continue;
+            };
+            for (dep_key, dep_val) in tbl {
+                let is_path = dep_val
+                    .as_table()
+                    .is_some_and(|t| t.contains_key("path") || t.get("workspace").and_then(|v| v.as_bool()) == Some(true));
+                if is_path {
+                    continue;
+                }
+                let pkg = dep_val
+                    .as_table()
+                    .and_then(|t| t.get("package"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(dep_key);
+                if known.contains(pkg) {
+                    continue;
+                }
+                by_ext.entry(pkg.to_string()).or_default().insert(c.name.clone());
+            }
+        }
+    }
+    by_ext
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect()
+}
+
 fn expand_member(repo_root: &Path, pattern: &str, out: &mut Vec<PathBuf>) {
     if !pattern.contains('*') {
         let p = repo_root.join(pattern).join("Cargo.toml");

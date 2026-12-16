@@ -31,6 +31,12 @@ impl VectorIndex {
         self.ids.is_empty()
     }
 
+    pub fn get(&self, id: &str) -> Option<&[f32]> {
+        let &slot = self.id_to_slot.get(id)?;
+        let start = slot * self.dim;
+        self.data.get(start..start + self.dim)
+    }
+
     pub fn upsert(&mut self, id: String, vec: &[f32]) {
         if vec.is_empty() {
             return;
@@ -109,9 +115,31 @@ pub fn blob_to_vec(b: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut sum = 0.0_f32;
-    for (x, y) in a.iter().zip(b.iter()) {
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut s4 = 0.0_f32;
+    let mut s5 = 0.0_f32;
+    let mut s6 = 0.0_f32;
+    let mut s7 = 0.0_f32;
+    let chunks_a = a.chunks_exact(8);
+    let chunks_b = b.chunks_exact(8);
+    let rem_a = chunks_a.remainder();
+    let rem_b = chunks_b.remainder();
+    for (ca, cb) in chunks_a.zip(chunks_b) {
+        s0 += ca[0] * cb[0];
+        s1 += ca[1] * cb[1];
+        s2 += ca[2] * cb[2];
+        s3 += ca[3] * cb[3];
+        s4 += ca[4] * cb[4];
+        s5 += ca[5] * cb[5];
+        s6 += ca[6] * cb[6];
+        s7 += ca[7] * cb[7];
+    }
+    let mut sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    for (x, y) in rem_a.iter().zip(rem_b.iter()) {
         sum += x * y;
     }
     sum

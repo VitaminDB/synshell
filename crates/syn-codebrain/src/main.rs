@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Result};
 use syn_codebrain::ai::AiBridge;
 use syn_codebrain::audit::audit_diff;
+use syn_codebrain::audit::repo::audit_repo;
 use syn_codebrain::config::{GlobalConfig, RepoPolicy};
 use syn_codebrain::index::enrich::enrich_shadow_cards;
 use syn_codebrain::index::sync_repo;
 use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::lsp::RustAnalyzerBridge;
 use syn_codebrain::mcp;
+use syn_codebrain::query::dup::clusters::{find_duplicate_clusters, ClusterOptions};
 use syn_codebrain::query::dup::find_duplicates;
 use syn_codebrain::query::graph::{crate_api, graph_query, repo_map};
 use syn_codebrain::query::pack::build_context_pack;
@@ -46,6 +48,8 @@ fn main() -> Result<()> {
         "search" => cmd_search(rest, &cfg),
         "dup" => cmd_dup(rest, &cfg),
         "check-diff" => cmd_check_diff(rest, &cfg),
+        "audit-repo" => cmd_audit_repo(rest, &cfg),
+        "dup-clusters" => cmd_dup_clusters(rest, &cfg),
         "api" => cmd_api(rest, &cfg),
         "map" => cmd_map(rest, &cfg),
         "graph" => cmd_graph(rest, &cfg),
@@ -264,6 +268,63 @@ fn cmd_status(args: &[String], cfg: &GlobalConfig) -> Result<()> {
     Ok(())
 }
 
+fn cmd_audit_repo(args: &[String], cfg: &GlobalConfig) -> Result<()> {
+    let repo = req_path(args, 0)?;
+    let crate_name = flag_val(args, "--crate");
+    let include_tests = args.iter().any(|a| a == "--include-tests");
+    let max_per_rule: usize = flag_val(args, "--max-per-rule")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(50);
+    let mut store = Store::open(&cfg.db_path(&repo))?;
+    let mut none_vec = None;
+    let mut none_ai = None;
+    let _ = sync_repo(&repo, &mut store, &mut none_vec, &mut none_ai, false);
+    let policy = RepoPolicy::load(&repo);
+    let rep = audit_repo(&repo, &store, &policy, crate_name, include_tests, max_per_rule)?;
+    println!("{}", serde_json::to_string_pretty(&rep)?);
+    Ok(())
+}
+
+fn cmd_dup_clusters(args: &[String], cfg: &GlobalConfig) -> Result<()> {
+    let repo = req_path(args, 0)?;
+    let crate_name = flag_val(args, "--crate");
+    let cross_crate_only = args.iter().any(|a| a == "--cross-crate");
+    let include_tests = args.iter().any(|a| a == "--include-tests");
+    let min_lines: usize = flag_val(args, "--min-lines")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let ast_threshold: f32 = flag_val(args, "--ast")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.70);
+    let semantic_threshold: f32 = flag_val(args, "--semantic")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.88);
+    let top_k: usize = flag_val(args, "--top")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let mut store = Store::open(&cfg.db_path(&repo))?;
+    let model = store
+        .get_meta("embed_model")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| cfg.embed_model.clone());
+    let mut vectors = store.load_vector_index(&model).ok();
+    let mut none_ai = None;
+    let _ = sync_repo(&repo, &mut store, &mut vectors, &mut none_ai, false);
+    let opts = ClusterOptions {
+        crate_name,
+        cross_crate_only,
+        min_lines,
+        ast_threshold,
+        semantic_threshold,
+        top_k,
+        include_tests,
+    };
+    let rep = find_duplicate_clusters(&store, vectors.as_ref(), &opts)?;
+    println!("{}", serde_json::to_string_pretty(&rep)?);
+    Ok(())
+}
+
 fn req_path(args: &[String], idx: usize) -> Result<PathBuf> {
     let raw = args
         .get(idx)
@@ -288,6 +349,8 @@ fn print_usage() {
            syn-codebrain search <repo> <query> [--crate C] [--kind K] [--pub] [--top N] [--no-rerank]\n\
            syn-codebrain dup <repo> <file|snippet> [--top N] [--judge]\n\
            syn-codebrain check-diff <repo> [--staged] [--judge]\n\
+           syn-codebrain audit-repo <repo> [--crate C] [--include-tests] [--max-per-rule N]\n\
+           syn-codebrain dup-clusters <repo> [--crate C] [--cross-crate] [--min-lines N] [--top N]\n\
            syn-codebrain api <repo> <crate> [--all]\n\
            syn-codebrain map <repo>\n\
            syn-codebrain graph <repo> <symbol> [--mode callers|callees|impls|refs|matches|impact] [--lsp]\n\
