@@ -11,10 +11,7 @@ pub struct GlobalConfig {
     pub llm_model: String,
     pub data_dir: Option<PathBuf>,
     pub default_repos: Vec<PathBuf>,
-    pub dup_similarity_threshold: f32,
-    pub dup_rerank_threshold: f32,
     pub enable_llm_judge: bool,
-    pub enable_lsp: bool,
 }
 
 impl Default for GlobalConfig {
@@ -25,18 +22,16 @@ impl Default for GlobalConfig {
             llm_model: "qwen4-35b-a3b".into(),
             data_dir: None,
             default_repos: Vec::new(),
-            dup_similarity_threshold: 0.80,
-            dup_rerank_threshold: 0.65,
             enable_llm_judge: true,
-            enable_lsp: true,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RepoPolicy {
     pub max_file_lines: usize,
+    pub max_fn_lines: usize,
     pub enforce_folder_modules: bool,
     pub forbid_comments: bool,
     pub forbid_env_vars: bool,
@@ -45,7 +40,14 @@ pub struct RepoPolicy {
     pub forbidden_patterns: Vec<ForbiddenPattern>,
     pub exclude_dirs: Vec<String>,
     pub dup_min_lines: usize,
-    pub dup_similarity_threshold: Option<f32>,
+    pub dup_ast_threshold: f32,
+    pub dup_vector_threshold: f32,
+    pub dup_size_ratio: f32,
+    pub type_dup_threshold: f32,
+    pub arch_enum_keywords: Vec<String>,
+    pub allowed_crates_file: Option<String>,
+    #[serde(skip)]
+    pub load_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,20 +66,22 @@ impl Default for RepoPolicy {
     fn default() -> Self {
         Self {
             max_file_lines: 1500,
+            max_fn_lines: 0,
             enforce_folder_modules: true,
             forbid_comments: true,
             forbid_env_vars: true,
             core_crates: Vec::new(),
             allowed_deps: HashMap::new(),
             forbidden_patterns: Vec::new(),
-            exclude_dirs: vec![
-                "target".into(),
-                "node_modules".into(),
-                ".git".into(),
-                "test_re".into(),
-            ],
+            exclude_dirs: vec!["target".into(), "node_modules".into(), ".git".into(), "test_re".into()],
             dup_min_lines: 8,
-            dup_similarity_threshold: None,
+            dup_ast_threshold: 0.60,
+            dup_vector_threshold: 0.93,
+            dup_size_ratio: 2.5,
+            type_dup_threshold: 0.70,
+            arch_enum_keywords: Vec::new(),
+            allowed_crates_file: None,
+            load_error: None,
         }
     }
 }
@@ -112,10 +116,20 @@ impl GlobalConfig {
 impl RepoPolicy {
     pub fn load(repo_root: &Path) -> Self {
         let path = repo_root.join(".codebrain.toml");
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        match toml::from_str::<Self>(&text) {
+            Ok(p) => p,
+            Err(e) => Self {
+                load_error: Some(format!(".codebrain.toml не разобран, действуют умолчания: {e}")),
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn allowed_crates_path(&self, repo_root: &Path) -> Option<PathBuf> {
+        self.allowed_crates_file.as_ref().map(|f| repo_root.join(f))
     }
 }
 

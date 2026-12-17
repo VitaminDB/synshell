@@ -113,6 +113,16 @@ pub fn crate_dep_map(crates: &[CrateInfo]) -> BTreeMap<String, Vec<String>> {
 pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>> {
     let crates = discover_crates(repo_root);
     let known: BTreeSet<String> = crates.iter().map(|c| c.name.clone()).collect();
+    let ws_root: toml::Value = std::fs::read_to_string(repo_root.join("Cargo.toml"))
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or(toml::Value::Table(Default::default()));
+    let empty = toml::map::Map::new();
+    let ws_deps = ws_root
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.as_table())
+        .unwrap_or(&empty);
     let mut by_ext: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in &crates {
         let mpath = if c.rel_root.is_empty() {
@@ -127,9 +137,9 @@ pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>>
                 continue;
             };
             for (dep_key, dep_val) in tbl {
-                let is_path = dep_val
-                    .as_table()
-                    .is_some_and(|t| t.contains_key("path") || t.get("workspace").and_then(|v| v.as_bool()) == Some(true));
+                let inherited = dep_val.as_table().and_then(|t| t.get("workspace")).and_then(|v| v.as_bool()) == Some(true);
+                let resolved = if inherited { ws_deps.get(dep_key).unwrap_or(dep_val) } else { dep_val };
+                let is_path = resolved.as_table().is_some_and(|t| t.contains_key("path"));
                 if is_path {
                     continue;
                 }

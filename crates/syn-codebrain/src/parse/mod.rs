@@ -1,11 +1,16 @@
 pub mod cargo;
 pub mod generic;
+pub mod norm;
 pub mod rust;
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+pub use norm::{jaccard_sets, jaccard_shingles, normalize_code_tokens, token_shingles};
+
+pub const PARSE_VERSION: &str = "3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +67,7 @@ impl ItemKind {
 pub enum Visibility {
     Pub,
     PubCrate,
+    PubSuper,
     Private,
 }
 
@@ -70,6 +76,7 @@ impl Visibility {
         match self {
             Self::Pub => "pub",
             Self::PubCrate => "pub(crate)",
+            Self::PubSuper => "pub(super)",
             Self::Private => "private",
         }
     }
@@ -78,6 +85,7 @@ impl Visibility {
         match s {
             "pub" => Self::Pub,
             "pub(crate)" => Self::PubCrate,
+            "pub(super)" => Self::PubSuper,
             _ => Self::Private,
         }
     }
@@ -128,7 +136,75 @@ pub struct CodeItem {
     pub body_hash: String,
     pub norm_hash: String,
     pub norm_tokens: String,
+    pub is_test: bool,
     pub edges: Vec<CodeEdge>,
+}
+
+pub struct ItemSpec<'a> {
+    pub rel_path: &'a str,
+    pub crate_name: &'a str,
+    pub module_path: &'a str,
+    pub name: &'a str,
+    pub kind: ItemKind,
+    pub visibility: Visibility,
+    pub parent_type: Option<String>,
+    pub impl_trait: Option<String>,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub signature: String,
+    pub body: String,
+    pub is_test: bool,
+    pub edges: Vec<CodeEdge>,
+}
+
+impl ItemSpec<'_> {
+    pub fn finish(self) -> CodeItem {
+        let qualified_name = match &self.parent_type {
+            Some(pt) if self.kind == ItemKind::Method => {
+                format!("{}::{pt}::{}", self.module_path, self.name)
+            }
+            _ => format!("{}::{}", self.module_path, self.name),
+        };
+        let body_hash = blake3::hash(self.body.as_bytes()).to_hex().to_string();
+        let (norm_hash, norm_tokens) = normalize_code_tokens(&self.body);
+        CodeItem {
+            id: format!("{}:{}:{qualified_name}", self.rel_path, self.kind.as_str()),
+            crate_name: self.crate_name.to_string(),
+            file_path: self.rel_path.to_string(),
+            module_path: self.module_path.to_string(),
+            name: self.name.to_string(),
+            qualified_name,
+            kind: self.kind,
+            visibility: self.visibility,
+            parent_type: self.parent_type,
+            impl_trait: self.impl_trait,
+            start_line: self.start_line,
+            end_line: self.end_line,
+            signature: self.signature,
+            body: self.body,
+            body_hash,
+            norm_hash,
+            norm_tokens,
+            is_test: self.is_test || is_test_path(self.rel_path),
+            edges: self.edges,
+        }
+    }
+}
+
+pub fn is_test_path(rel: &str) -> bool {
+    let p = format!("/{rel}");
+    ["/tests/", "/examples/", "/benches/", "/tests_"].iter().any(|t| p.contains(t)) || p.ends_with("/tests.rs")
+}
+
+fn assign_unique_ids(items: &mut [CodeItem]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for it in items.iter_mut() {
+        let n = seen.entry(it.id.clone()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            it.id = format!("{}#{}", it.id, n);
+        }
+    }
 }
 
 pub struct ParsedFile {
@@ -149,7 +225,7 @@ pub fn parse_source(
         .unwrap_or("")
         .to_ascii_lowercase();
     let line_count = src.lines().count();
-    match ext.as_str() {
+    let mut pf = match ext.as_str() {
         "rs" => ParsedFile {
             items: rust::parse_rust(rel_path, crate_name, module_path, src),
             line_count,
@@ -172,7 +248,9 @@ pub fn parse_source(
             line_count,
             language: "other",
         },
-    }
+    };
+    assign_unique_ids(&mut pf.items);
+    pf
 }
 
 pub fn is_supported_code_file(path: &Path) -> bool {
@@ -209,111 +287,6 @@ pub fn split_identifier_tokens(text: &str) -> String {
         out.push(cur.to_ascii_lowercase());
     }
     out.join(" ")
-}
-
-pub fn normalize_code_tokens(code: &str) -> (String, String) {
-    let keywords: BTreeSet<&'static str> = [
-        "fn", "pub", "let", "mut", "if", "else", "match", "for", "while", "loop", "in", "return",
-        "break", "continue", "struct", "enum", "trait", "impl", "where", "type", "const", "static",
-        "async", "await", "move", "ref", "as", "unsafe", "use", "mod", "crate", "self", "Self",
-        "super", "true", "false", "Some", "None", "Ok", "Err", "Vec", "Option", "Result", "String",
-        "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32", "f64",
-        "bool", "str", "char",
-    ]
-    .into_iter()
-    .collect();
-
-    let mut tokens = Vec::new();
-    let mut bytes = code.as_bytes().iter().copied().peekable();
-    while let Some(b) = bytes.next() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'"' {
-            tokens.push("STR".to_string());
-            while let Some(c) = bytes.next() {
-                if c == b'\\' {
-                    let _ = bytes.next();
-                } else if c == b'"' {
-                    break;
-                }
-            }
-            continue;
-        }
-        if b.is_ascii_digit() {
-            tokens.push("NUM".to_string());
-            while bytes
-                .peek()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.')
-            {
-                let _ = bytes.next();
-            }
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let mut ident = String::new();
-            ident.push(b as char);
-            while bytes
-                .peek()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            {
-                ident.push(bytes.next().unwrap() as char);
-            }
-            if keywords.contains(ident.as_str()) {
-                tokens.push(ident);
-            } else {
-                tokens.push("ID".to_string());
-            }
-            continue;
-        }
-        if matches!(
-            b,
-            b'{' | b'}' | b'(' | b')' | b'[' | b']' | b';' | b',' | b':' | b'.' | b'?' | b'!'
-                | b'=' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^'
-        ) {
-            tokens.push((b as char).to_string());
-        }
-    }
-    let joined = tokens.join(" ");
-    let hash = blake3::hash(joined.as_bytes()).to_hex().to_string();
-    (hash, joined)
-}
-
-pub fn jaccard_shingles(a: &str, b: &str, k: usize) -> f32 {
-    let sa = token_shingles(a, k);
-    let sb = token_shingles(b, k);
-    if sa.is_empty() || sb.is_empty() {
-        return 0.0;
-    }
-    let inter = sa.intersection(&sb).count();
-    let union = sa.len() + sb.len() - inter;
-    if union == 0 {
-        0.0
-    } else {
-        inter as f32 / union as f32
-    }
-}
-
-pub fn token_shingles(norm: &str, k: usize) -> BTreeSet<u64> {
-    let toks: Vec<&str> = norm.split_whitespace().collect();
-    let mut set = BTreeSet::new();
-    if toks.len() < k {
-        if !toks.is_empty() {
-            let h = blake3::hash(norm.as_bytes());
-            set.insert(u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap()));
-        }
-        return set;
-    }
-    for win in toks.windows(k) {
-        let mut hasher = blake3::Hasher::new();
-        for t in win {
-            hasher.update(t.as_bytes());
-            hasher.update(b" ");
-        }
-        let h = hasher.finalize();
-        set.insert(u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap()));
-    }
-    set
 }
 
 pub fn slice_lines(src: &str, start_line: usize, end_line: usize) -> String {

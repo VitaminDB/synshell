@@ -8132,6 +8132,7 @@ dependencies = [
  "libc",
  "notify",
  "proc-macro2",
+ "quote",
  "rayon",
  "regex",
  "rusqlite",

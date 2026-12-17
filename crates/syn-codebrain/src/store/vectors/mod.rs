@@ -80,6 +80,10 @@ impl VectorIndex {
     }
 
     pub fn search(&self, query: &[f32], top_k: usize) -> Vec<(String, f32)> {
+        self.search_where(query, top_k, |_| true)
+    }
+
+    pub fn search_where(&self, query: &[f32], top_k: usize, keep: impl Fn(&str) -> bool + Sync) -> Vec<(String, f32)> {
         if self.ids.is_empty() || self.dim == 0 || query.len() != self.dim {
             return Vec::new();
         }
@@ -90,14 +94,22 @@ impl VectorIndex {
             .data
             .par_chunks_exact(dim)
             .enumerate()
+            .filter(|(idx, _)| keep(&self.ids[*idx]))
             .map(|(idx, v)| (idx, dot(v, &q)))
             .collect();
         scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
-        scores
-            .into_iter()
-            .take(top_k)
-            .map(|(i, s)| (self.ids[i].clone(), s))
-            .collect()
+        scores.into_iter().take(top_k).map(|(i, s)| (self.ids[i].clone(), s)).collect()
+    }
+
+    pub fn similarity(&self, a: &str, b: &str) -> Option<f32> {
+        Some(dot(self.get(a)?, self.get(b)?))
+    }
+
+    pub fn merge(&mut self, other: &VectorIndex) {
+        for (slot, id) in other.ids.iter().enumerate() {
+            let start = slot * other.dim;
+            self.upsert(id.clone(), &other.data[start..start + other.dim]);
+        }
     }
 }
 

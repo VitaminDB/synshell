@@ -1,15 +1,11 @@
-use std::collections::BTreeSet;
+mod edges;
 
+use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
-use syn::visit::{self, Visit};
-use syn::{
-    ExprCall, ExprMatch, ExprMethodCall, ImplItem, Item, Pat, Path, TraitItem, Type, TypePath,
-    Visibility as SynVis,
-};
+use syn::{Attribute, ImplItem, Item, TraitItem, Visibility as SynVis};
 
-use crate::parse::{
-    normalize_code_tokens, slice_lines, CodeEdge, CodeItem, EdgeKind, ItemKind, Visibility,
-};
+use crate::parse::{slice_lines, CodeEdge, CodeItem, EdgeKind, ItemKind, ItemSpec, Visibility};
+use edges::{dedup_edges, edges_of, path_last, type_name};
 
 pub fn parse_rust(rel_path: &str, crate_name: &str, module_path: &str, src: &str) -> Vec<CodeItem> {
     let Ok(file) = syn::parse_file(src) else {
@@ -21,7 +17,7 @@ pub fn parse_rust(rel_path: &str, crate_name: &str, module_path: &str, src: &str
         src,
         items: Vec::new(),
     };
-    ctx.walk_items(&file.items, module_path);
+    ctx.walk_items(&file.items, module_path, false);
     ctx.items
 }
 
@@ -32,248 +28,94 @@ struct ExtractCtx<'a> {
     items: Vec<CodeItem>,
 }
 
+struct Decl<'s> {
+    name: String,
+    kind: ItemKind,
+    vis: Visibility,
+    parent_type: Option<String>,
+    impl_trait: Option<String>,
+    span: proc_macro2::Span,
+    signature: String,
+    body: Option<String>,
+    is_test: bool,
+    edges: Vec<CodeEdge>,
+    mod_path: &'s str,
+}
+
 impl<'a> ExtractCtx<'a> {
-    fn walk_items(&mut self, items: &[Item], mod_path: &str) {
+    fn walk_items(&mut self, items: &[Item], mod_path: &str, in_test: bool) {
         for item in items {
             match item {
                 Item::Fn(f) => {
-                    let name = f.sig.ident.to_string();
-                    let span = f.span();
-                    let sig_span = f.sig.span();
-                    let mut edges = collect_edges_fn(f);
-                    dedup_edges(&mut edges);
-                    self.push_item(
+                    let start = decl_start(&f.vis, f.sig.span());
+                    self.push(Decl {
+                        name: f.sig.ident.to_string(),
+                        kind: ItemKind::Fn,
+                        vis: map_vis(&f.vis),
+                        parent_type: None,
+                        impl_trait: None,
+                        span: f.span(),
+                        signature: self.header(start, f.sig.span().end(), true),
+                        body: None,
+                        is_test: in_test || has_test_attr(&f.attrs),
+                        edges: edges_of(|v| syn::visit::Visit::visit_item_fn(v, f)),
                         mod_path,
-                        &name,
-                        ItemKind::Fn,
-                        map_vis(&f.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        slice_signature(self.src, span.start().line, sig_span.end().line),
-                        edges,
-                    );
+                    });
                 }
-                Item::Struct(s) => {
-                    let name = s.ident.to_string();
-                    let span = s.span();
-                    let mut edges = Vec::new();
-                    collect_type_edges_struct(s, &mut edges);
-                    dedup_edges(&mut edges);
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::Struct,
-                        map_vis(&s.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        first_header_line(self.src, span.start().line, span.end().line),
-                        edges,
-                    );
-                }
-                Item::Enum(e) => {
-                    let name = e.ident.to_string();
-                    let span = e.span();
-                    let mut edges = Vec::new();
-                    collect_type_edges_enum(e, &mut edges);
-                    dedup_edges(&mut edges);
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::Enum,
-                        map_vis(&e.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        first_header_line(self.src, span.start().line, span.end().line),
-                        edges,
-                    );
-                }
-                Item::Trait(t) => {
-                    let name = t.ident.to_string();
-                    let span = t.span();
-                    let vis = map_vis(&t.vis);
-                    let mut sig_lines = vec![first_header_line(
-                        self.src,
-                        span.start().line,
-                        span.end().line,
-                    )];
-                    for ti in &t.items {
-                        if let TraitItem::Fn(tf) = ti {
-                            let ms = tf.sig.span();
-                            sig_lines.push(format!(
-                                "  {}",
-                                slice_signature(self.src, ms.start().line, ms.end().line)
-                            ));
-                            if tf.default.is_some() {
-                                let mname = tf.sig.ident.to_string();
-                                let full_span = tf.span();
-                                let mut edges = collect_edges_trait_fn(tf);
-                                dedup_edges(&mut edges);
-                                self.push_item(
-                                    mod_path,
-                                    &mname,
-                                    ItemKind::Method,
-                                    vis,
-                                    Some(name.clone()),
-                                    Some(name.clone()),
-                                    full_span.start().line,
-                                    full_span.end().line,
-                                    slice_signature(self.src, ms.start().line, ms.end().line),
-                                    edges,
-                                );
-                            }
-                        }
-                    }
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::Trait,
-                        vis,
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        sig_lines.join("\n"),
-                        Vec::new(),
-                    );
-                }
-                Item::Type(t) => {
-                    let name = t.ident.to_string();
-                    let span = t.span();
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::TypeAlias,
-                        map_vis(&t.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        slice_lines(self.src, span.start().line, span.end().line),
-                        Vec::new(),
-                    );
-                }
-                Item::Const(c) => {
-                    let name = c.ident.to_string();
-                    let span = c.span();
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::Const,
-                        map_vis(&c.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        first_header_line(self.src, span.start().line, span.end().line),
-                        Vec::new(),
-                    );
-                }
-                Item::Static(s) => {
-                    let name = s.ident.to_string();
-                    let span = s.span();
-                    self.push_item(
-                        mod_path,
-                        &name,
-                        ItemKind::Static,
-                        map_vis(&s.vis),
-                        None,
-                        None,
-                        span.start().line,
-                        span.end().line,
-                        first_header_line(self.src, span.start().line, span.end().line),
-                        Vec::new(),
-                    );
-                }
+                Item::Struct(s) => self.push(Decl {
+                    name: s.ident.to_string(),
+                    kind: ItemKind::Struct,
+                    vis: map_vis(&s.vis),
+                    parent_type: None,
+                    impl_trait: None,
+                    span: s.span(),
+                    signature: self.header(decl_start(&s.vis, s.struct_token.span), s.span().end(), true),
+                    body: None,
+                    is_test: in_test,
+                    edges: edges_of(|v| syn::visit::Visit::visit_item_struct(v, s)),
+                    mod_path,
+                }),
+                Item::Enum(e) => self.push(Decl {
+                    name: e.ident.to_string(),
+                    kind: ItemKind::Enum,
+                    vis: map_vis(&e.vis),
+                    parent_type: None,
+                    impl_trait: None,
+                    span: e.span(),
+                    signature: self.header(decl_start(&e.vis, e.enum_token.span), e.span().end(), true),
+                    body: None,
+                    is_test: in_test,
+                    edges: edges_of(|v| syn::visit::Visit::visit_item_enum(v, e)),
+                    mod_path,
+                }),
+                Item::Trait(t) => self.walk_trait(t, mod_path, in_test),
+                Item::Type(t) => self.push_simple(&t.ident, ItemKind::TypeAlias, &t.vis, t.type_token.span, t.span(), in_test, mod_path),
+                Item::Const(c) => self.push_simple(&c.ident, ItemKind::Const, &c.vis, c.const_token.span, c.span(), in_test, mod_path),
+                Item::Static(s) => self.push_simple(&s.ident, ItemKind::Static, &s.vis, s.static_token.span, s.span(), in_test, mod_path),
                 Item::Macro(m) => {
                     if let Some(ident) = &m.ident {
                         let name = ident.to_string();
-                        let span = m.span();
-                        self.push_item(
+                        self.push(Decl {
+                            name: name.clone(),
+                            kind: ItemKind::Macro,
+                            vis: Visibility::Pub,
+                            parent_type: None,
+                            impl_trait: None,
+                            span: m.span(),
+                            signature: format!("macro_rules! {name}"),
+                            body: None,
+                            is_test: in_test,
+                            edges: Vec::new(),
                             mod_path,
-                            &name,
-                            ItemKind::Macro,
-                            Visibility::Pub,
-                            None,
-                            None,
-                            span.start().line,
-                            span.end().line,
-                            format!("macro_rules! {name}"),
-                            Vec::new(),
-                        );
+                        });
                     }
                 }
-                Item::Impl(imp) => {
-                    let self_ty = type_name(&imp.self_ty);
-                    let trait_name = imp.trait_.as_ref().map(|(_, p, _)| path_last(p));
-                    if let Some(tr) = &trait_name {
-                        let span = imp.span();
-                        let impl_name = format!("{self_ty}::{tr}");
-                        let edges = vec![
-                            CodeEdge {
-                                kind: EdgeKind::Impls,
-                                target: tr.clone(),
-                            },
-                            CodeEdge {
-                                kind: EdgeKind::UsesType,
-                                target: self_ty.clone(),
-                            },
-                        ];
-                        self.push_item(
-                            mod_path,
-                            &impl_name,
-                            ItemKind::Impl,
-                            Visibility::Pub,
-                            Some(self_ty.clone()),
-                            Some(tr.clone()),
-                            span.start().line,
-                            span.end().line,
-                            format!("impl {tr} for {self_ty}"),
-                            edges,
-                        );
-                    }
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(mf) = ii {
-                            let mname = mf.sig.ident.to_string();
-                            let span = mf.span();
-                            let sig_span = mf.sig.span();
-                            let vis = if trait_name.is_some() {
-                                Visibility::Pub
-                            } else {
-                                map_vis(&mf.vis)
-                            };
-                            let mut edges = collect_edges_impl_fn(mf);
-                            if let Some(tr) = &trait_name {
-                                edges.push(CodeEdge {
-                                    kind: EdgeKind::Impls,
-                                    target: tr.clone(),
-                                });
-                            }
-                            dedup_edges(&mut edges);
-                            self.push_item(
-                                mod_path,
-                                &mname,
-                                ItemKind::Method,
-                                vis,
-                                Some(self_ty.clone()),
-                                trait_name.clone(),
-                                span.start().line,
-                                span.end().line,
-                                slice_signature(self.src, span.start().line, sig_span.end().line),
-                                edges,
-                            );
-                        }
-                    }
-                }
+                Item::Impl(imp) => self.walk_impl(imp, mod_path, in_test),
                 Item::Mod(m) => {
                     if let Some((_, sub_items)) = &m.content {
                         let sub_mod = format!("{mod_path}::{}", m.ident);
-                        self.walk_items(sub_items, &sub_mod);
+                        let test = in_test || has_cfg_test(&m.attrs) || m.ident == "tests";
+                        self.walk_items(sub_items, &sub_mod, test);
                     }
                 }
                 _ => {}
@@ -282,270 +124,200 @@ impl<'a> ExtractCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_item(
+    fn push_simple(
         &mut self,
-        mod_path: &str,
-        name: &str,
+        ident: &syn::Ident,
         kind: ItemKind,
-        visibility: Visibility,
-        parent_type: Option<String>,
-        impl_trait: Option<String>,
-        start_line: usize,
-        end_line: usize,
-        signature: String,
-        edges: Vec<CodeEdge>,
+        vis: &SynVis,
+        kw: proc_macro2::Span,
+        span: proc_macro2::Span,
+        in_test: bool,
+        mod_path: &str,
     ) {
-        let qualified_name = match &parent_type {
-            Some(pt) if kind == ItemKind::Method => format!("{mod_path}::{pt}::{name}"),
-            _ => format!("{mod_path}::{name}"),
-        };
-        let body = slice_lines(self.src, start_line, end_line);
-        let body_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-        let (norm_hash, norm_tokens) = normalize_code_tokens(&body);
-        let id = format!(
-            "{}:{}:{}:{}",
-            self.rel_path,
-            kind.as_str(),
-            qualified_name,
-            start_line
-        );
-        self.items.push(CodeItem {
-            id,
-            crate_name: self.crate_name.to_string(),
-            file_path: self.rel_path.to_string(),
-            module_path: mod_path.to_string(),
-            name: name.to_string(),
-            qualified_name,
+        self.push(Decl {
+            name: ident.to_string(),
             kind,
-            visibility,
-            parent_type,
-            impl_trait,
-            start_line,
-            end_line,
-            signature,
-            body,
-            body_hash,
-            norm_hash,
-            norm_tokens,
-            edges,
+            vis: map_vis(vis),
+            parent_type: None,
+            impl_trait: None,
+            span,
+            signature: self.header(decl_start(vis, kw), span.end(), false),
+            body: None,
+            is_test: in_test,
+            edges: Vec::new(),
+            mod_path,
         });
     }
-}
 
-struct BodyVisitor {
-    edges: Vec<CodeEdge>,
-}
-
-impl<'ast> Visit<'ast> for BodyVisitor {
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if let syn::Expr::Path(ep) = &*node.func {
-            let target = path_compact(&ep.path);
-            if !target.is_empty() {
-                self.edges.push(CodeEdge {
-                    kind: EdgeKind::Calls,
-                    target,
+    fn walk_trait(&mut self, t: &syn::ItemTrait, mod_path: &str, in_test: bool) {
+        let name = t.ident.to_string();
+        let vis = map_vis(&t.vis);
+        let mut sig_lines = vec![self.header(decl_start(&t.vis, t.trait_token.span), t.span().end(), true)];
+        for ti in &t.items {
+            let TraitItem::Fn(tf) = ti else { continue };
+            let ms = tf.sig.span();
+            let msig = self.header(ms.start(), ms.end(), true);
+            sig_lines.push(format!("  {msig}"));
+            if tf.default.is_some() {
+                self.push(Decl {
+                    name: tf.sig.ident.to_string(),
+                    kind: ItemKind::Method,
+                    vis,
+                    parent_type: Some(name.clone()),
+                    impl_trait: Some(name.clone()),
+                    span: tf.span(),
+                    signature: msig,
+                    body: None,
+                    is_test: in_test,
+                    edges: edges_of(|v| syn::visit::Visit::visit_trait_item_fn(v, tf)),
+                    mod_path,
                 });
             }
         }
-        visit::visit_expr_call(self, node);
-    }
-
-    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        self.edges.push(CodeEdge {
-            kind: EdgeKind::Calls,
-            target: node.method.to_string(),
+        self.push(Decl {
+            name,
+            kind: ItemKind::Trait,
+            vis,
+            parent_type: None,
+            impl_trait: None,
+            span: t.span(),
+            signature: sig_lines.join("\n"),
+            body: None,
+            is_test: in_test,
+            edges: Vec::new(),
+            mod_path,
         });
-        visit::visit_expr_method_call(self, node);
     }
 
-    fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
-        for arm in &node.arms {
-            collect_pat_enum(&arm.pat, &mut self.edges);
-        }
-        visit::visit_expr_match(self, node);
-    }
-
-    fn visit_type_path(&mut self, node: &'ast TypePath) {
-        let name = path_last(&node.path);
-        if is_interesting_type(&name) {
-            self.edges.push(CodeEdge {
-                kind: EdgeKind::UsesType,
-                target: name,
+    fn walk_impl(&mut self, imp: &syn::ItemImpl, mod_path: &str, in_test: bool) {
+        let self_ty = type_name(&imp.self_ty);
+        let trait_name = imp.trait_.as_ref().map(|(_, p, _)| path_last(p));
+        let mut method_sigs = Vec::new();
+        for ii in &imp.items {
+            let ImplItem::Fn(mf) = ii else { continue };
+            let sig_span = mf.sig.span();
+            let signature = self.header(decl_start(&mf.vis, sig_span), sig_span.end(), true);
+            method_sigs.push(format!("  {signature}"));
+            let mut edges = edges_of(|v| syn::visit::Visit::visit_impl_item_fn(v, mf));
+            if let Some(tr) = &trait_name {
+                edges.push(CodeEdge { kind: EdgeKind::Impls, target: tr.clone() });
+                dedup_edges(&mut edges);
+            }
+            self.push(Decl {
+                name: mf.sig.ident.to_string(),
+                kind: ItemKind::Method,
+                vis: if trait_name.is_some() { Visibility::Pub } else { map_vis(&mf.vis) },
+                parent_type: Some(self_ty.clone()),
+                impl_trait: trait_name.clone(),
+                span: mf.span(),
+                signature,
+                body: None,
+                is_test: in_test || has_test_attr(&mf.attrs),
+                edges,
+                mod_path,
             });
         }
-        visit::visit_type_path(self, node);
+        let Some(tr) = trait_name else { return };
+        let header = format!("impl {tr} for {self_ty}");
+        let body = std::iter::once(header.clone()).chain(method_sigs).collect::<Vec<_>>().join("\n");
+        self.push(Decl {
+            name: format!("{self_ty}::{tr}"),
+            kind: ItemKind::Impl,
+            vis: Visibility::Pub,
+            parent_type: Some(self_ty.clone()),
+            impl_trait: Some(tr.clone()),
+            span: imp.span(),
+            signature: header,
+            body: Some(body),
+            is_test: in_test,
+            edges: vec![
+                CodeEdge { kind: EdgeKind::Impls, target: tr },
+                CodeEdge { kind: EdgeKind::UsesType, target: self_ty },
+            ],
+            mod_path,
+        });
+    }
+
+    fn push(&mut self, d: Decl<'_>) {
+        let start_line = d.span.start().line;
+        let end_line = d.span.end().line;
+        let body = d.body.unwrap_or_else(|| slice_lines(self.src, start_line, end_line));
+        self.items.push(
+            ItemSpec {
+                rel_path: self.rel_path,
+                crate_name: self.crate_name,
+                module_path: d.mod_path,
+                name: &d.name,
+                kind: d.kind,
+                visibility: d.vis,
+                parent_type: d.parent_type,
+                impl_trait: d.impl_trait,
+                start_line,
+                end_line,
+                signature: d.signature,
+                body,
+                is_test: d.is_test,
+                edges: d.edges,
+            }
+            .finish(),
+        );
+    }
+
+    fn header(&self, start: LineColumn, end: LineColumn, cut_brace: bool) -> String {
+        let raw = slice_span(self.src, start, end);
+        let cut = if cut_brace { raw.split('{').next().unwrap_or(&raw) } else { raw.as_str() };
+        let flat = cut.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if flat.len() > 280 {
+            format!("{}...", &flat[..flat.floor_char_boundary(280)])
+        } else {
+            flat
+        }
     }
 }
 
-fn collect_pat_enum(pat: &Pat, edges: &mut Vec<CodeEdge>) {
-    match pat {
-        Pat::TupleStruct(ts) => {
-            if let Some(en) = enum_from_path(&ts.path) {
-                edges.push(CodeEdge {
-                    kind: EdgeKind::Matches,
-                    target: en,
-                });
-            }
-        }
-        Pat::Struct(st) => {
-            if let Some(en) = enum_from_path(&st.path) {
-                edges.push(CodeEdge {
-                    kind: EdgeKind::Matches,
-                    target: en,
-                });
-            }
-        }
-        Pat::Path(pp) => {
-            if let Some(en) = enum_from_path(&pp.path) {
-                edges.push(CodeEdge {
-                    kind: EdgeKind::Matches,
-                    target: en,
-                });
-            }
-        }
-        Pat::Or(or_pat) => {
-            for c in &or_pat.cases {
-                collect_pat_enum(c, edges);
-            }
-        }
-        _ => {}
+fn decl_start(vis: &SynVis, fallback: proc_macro2::Span) -> LineColumn {
+    match vis {
+        SynVis::Inherited => fallback.start(),
+        v => v.span().start(),
     }
 }
 
-fn enum_from_path(p: &Path) -> Option<String> {
-    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
-    if segs.len() >= 2 {
-        let ty = &segs[segs.len() - 2];
-        if ty.chars().next().is_some_and(|c| c.is_uppercase()) && ty != "Self" {
-            return Some(ty.clone());
+fn slice_span(src: &str, start: LineColumn, end: LineColumn) -> String {
+    let mut out = String::new();
+    for (idx, line) in src.lines().enumerate() {
+        let ln = idx + 1;
+        if ln < start.line || ln > end.line {
+            continue;
+        }
+        let from = if ln == start.line { start.column } else { 0 };
+        let to = if ln == end.line { end.column } else { usize::MAX };
+        out.extend(line.chars().skip(from).take(to.saturating_sub(from)));
+        if ln != end.line {
+            out.push('\n');
         }
     }
-    None
+    out
 }
 
-fn collect_edges_fn(f: &syn::ItemFn) -> Vec<CodeEdge> {
-    let mut v = BodyVisitor { edges: Vec::new() };
-    v.visit_item_fn(f);
-    v.edges
+fn has_test_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        let p = a.path();
+        p.is_ident("test") || p.is_ident("bench") || p.segments.last().is_some_and(|s| s.ident == "test")
+    })
 }
 
-fn collect_edges_impl_fn(f: &syn::ImplItemFn) -> Vec<CodeEdge> {
-    let mut v = BodyVisitor { edges: Vec::new() };
-    v.visit_impl_item_fn(f);
-    v.edges
-}
-
-fn collect_edges_trait_fn(f: &syn::TraitItemFn) -> Vec<CodeEdge> {
-    let mut v = BodyVisitor { edges: Vec::new() };
-    v.visit_trait_item_fn(f);
-    v.edges
-}
-
-fn collect_type_edges_struct(s: &syn::ItemStruct, edges: &mut Vec<CodeEdge>) {
-    let mut v = BodyVisitor { edges: Vec::new() };
-    v.visit_item_struct(s);
-    edges.extend(v.edges);
-}
-
-fn collect_type_edges_enum(e: &syn::ItemEnum, edges: &mut Vec<CodeEdge>) {
-    let mut v = BodyVisitor { edges: Vec::new() };
-    v.visit_item_enum(e);
-    edges.extend(v.edges);
-}
-
-fn dedup_edges(edges: &mut Vec<CodeEdge>) {
-    let mut seen = BTreeSet::new();
-    edges.retain(|e| seen.insert((e.kind.as_str(), e.target.clone())));
+fn has_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("cfg")
+            && a.meta.require_list().is_ok_and(|l| l.tokens.to_string().split(|c: char| !c.is_alphanumeric()).any(|t| t == "test"))
+    })
 }
 
 fn map_vis(v: &SynVis) -> Visibility {
     match v {
         SynVis::Public(_) => Visibility::Pub,
-        SynVis::Restricted(_) => Visibility::PubCrate,
+        SynVis::Restricted(r) if r.path.is_ident("crate") => Visibility::PubCrate,
+        SynVis::Restricted(_) => Visibility::PubSuper,
         SynVis::Inherited => Visibility::Private,
     }
-}
-
-fn path_last(p: &Path) -> String {
-    p.segments
-        .last()
-        .map(|s| s.ident.to_string())
-        .unwrap_or_default()
-}
-
-fn path_compact(p: &Path) -> String {
-    let segs: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
-    if segs.len() <= 2 {
-        segs.join("::")
-    } else {
-        segs[segs.len() - 2..].join("::")
-    }
-}
-
-fn type_name(ty: &Type) -> String {
-    match ty {
-        Type::Path(tp) => path_last(&tp.path),
-        Type::Reference(r) => type_name(&r.elem),
-        Type::Slice(s) => format!("[{}]", type_name(&s.elem)),
-        _ => "Unknown".into(),
-    }
-}
-
-fn is_interesting_type(name: &str) -> bool {
-    if name.len() < 2 {
-        return false;
-    }
-    if !name.chars().next().is_some_and(|c| c.is_uppercase()) {
-        return false;
-    }
-    !matches!(
-        name,
-        "Self"
-            | "Option"
-            | "Result"
-            | "Vec"
-            | "String"
-            | "Box"
-            | "Arc"
-            | "Rc"
-            | "HashMap"
-            | "HashSet"
-            | "BTreeMap"
-            | "BTreeSet"
-            | "Some"
-            | "None"
-            | "Ok"
-            | "Err"
-            | "Path"
-            | "PathBuf"
-            | "Cow"
-            | "Mutex"
-            | "RwLock"
-            | "Cell"
-            | "RefCell"
-            | "Pin"
-    )
-}
-
-fn slice_signature(src: &str, start_line: usize, sig_end_line: usize) -> String {
-    let raw = slice_lines(src, start_line, sig_end_line);
-    let trimmed = raw
-        .split('{')
-        .next()
-        .unwrap_or(&raw)
-        .trim()
-        .lines()
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if trimmed.len() > 280 {
-        format!("{}...", &trimmed[..trimmed.floor_char_boundary(280)])
-    } else {
-        trimmed
-    }
-}
-
-fn first_header_line(src: &str, start_line: usize, end_line: usize) -> String {
-    let end = end_line.min(start_line + 3);
-    slice_signature(src, start_line, end)
 }
