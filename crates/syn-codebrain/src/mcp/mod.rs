@@ -80,7 +80,8 @@ impl Server {
         }
         let out = scip_path(&self.cfg, root);
         let r = root.clone();
-        self.scip_jobs.insert(root.clone(), std::thread::spawn(move || build_scip_file(&r, &out)));
+        let target = self.cfg.scip_target_dir(root);
+        self.scip_jobs.insert(root.clone(), std::thread::spawn(move || build_scip_file(&r, &out, &target).map(|_| ())));
         "started"
     }
 

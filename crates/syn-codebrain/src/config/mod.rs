@@ -12,6 +12,7 @@ pub struct GlobalConfig {
     pub data_dir: Option<PathBuf>,
     pub default_repos: Vec<PathBuf>,
     pub enable_llm_judge: bool,
+    pub scip_idle_secs: u64,
 }
 
 impl Default for GlobalConfig {
@@ -23,6 +24,7 @@ impl Default for GlobalConfig {
             data_dir: None,
             default_repos: Vec::new(),
             enable_llm_judge: true,
+            scip_idle_secs: 600,
         }
     }
 }
@@ -118,6 +120,10 @@ impl GlobalConfig {
 
     pub fn scip_path(&self, repo_root: &Path) -> PathBuf {
         self.data_dir().join(format!("{}.scip", self.repo_stem(repo_root)))
+    }
+
+    pub fn scip_target_dir(&self, repo_root: &Path) -> PathBuf {
+        home_dir().join(".cache/syn-codebrain/scip-target").join(self.repo_stem(repo_root))
     }
 }
 

@@ -24,7 +24,13 @@ fn main() -> Result<()> {
     match cmd {
         "mcp" => mcp::run(rest),
         "daemon" => {
-            let repos: Vec<PathBuf> = if rest.is_empty() { cfg.default_repos.clone() } else { rest.iter().map(PathBuf::from).collect() };
+            let (_, opts) = split_args(rest, None).unwrap_or_default();
+            let mut cfg = cfg;
+            if let Some(secs) = opts.get("scip_idle").and_then(Value::as_u64) {
+                cfg.scip_idle_secs = secs;
+            }
+            let named: Vec<PathBuf> = rest.iter().take_while(|a| !a.starts_with("--")).map(PathBuf::from).collect();
+            let repos = if named.is_empty() { cfg.default_repos.clone() } else { named };
             if repos.is_empty() {
                 eprintln!("укажите репозиторий аргументом или в default_repos файла ~/.config/syn-codebrain/config.toml");
                 std::process::exit(2);
@@ -54,7 +60,10 @@ fn cmd_index(args: &[String], cfg: &GlobalConfig) -> Result<()> {
     let warnings = ss.sync(&mut ai, embed);
     let mut out = json!({ "sync": ss.last_sync, "warnings": warnings });
     if opts.get("scip").is_some() {
-        out["scip"] = json!(build_and_import(cfg, &root, &mut ss.store)?);
+        out["scip"] = match build_and_import(cfg, &root, &mut ss.store)? {
+            Some(rep) => json!(rep),
+            None => json!("уже строится другим процессом"),
+        };
     }
     if let (Some(n), Some(bridge)) = (opts.get("enrich").and_then(Value::as_u64), ai.as_mut()) {
         out["enriched"] = json!(enrich_shadow_cards(&mut ss.store, &mut ss.vectors, bridge, n as usize)?);
@@ -133,7 +142,7 @@ fn print_usage() {
         .collect();
     eprintln!(
         "syn-codebrain — семантический и структурный движок кодовой базы\n\
-         Служебные:\n  syn-codebrain mcp\n  syn-codebrain daemon <repo...>\n  syn-codebrain index [repo] [--no-embed] [--scip] [--enrich N]\n\
+         Служебные:\n  syn-codebrain mcp\n  syn-codebrain daemon [repo...] [--scip-idle СЕКУНД]\n  syn-codebrain index [repo] [--no-embed] [--scip] [--enrich N]\n\
          Инструменты (те же, что в MCP; ключи — поля их схемы):\n{}",
         tools.join("\n")
     );
