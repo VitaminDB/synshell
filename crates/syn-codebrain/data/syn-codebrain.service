@@ -1,0 +1,13 @@
+[Unit]
+Description=syn-codebrain: фоновая синхронизация индексов кодовых баз (default_repos из ~/.config/syn-codebrain/config.toml)
+
+[Service]
+ExecStart=/usr/bin/syn-codebrain daemon
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

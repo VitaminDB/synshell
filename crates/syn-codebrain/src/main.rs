@@ -7,6 +7,7 @@ use syn_codebrain::config::GlobalConfig;
 use syn_codebrain::index::enrich::enrich_shadow_cards;
 use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::mcp;
+use syn_codebrain::mcp::handoff::{exec_self, Binary};
 use syn_codebrain::mcp::tools::{needs_embed, run_tool, TOOLS};
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
@@ -25,9 +26,15 @@ fn main() -> Result<()> {
         "daemon" => {
             let repos: Vec<PathBuf> = if rest.is_empty() { cfg.default_repos.clone() } else { rest.iter().map(PathBuf::from).collect() };
             if repos.is_empty() {
-                bail!("укажите хотя бы один репозиторий");
+                eprintln!("укажите репозиторий аргументом или в default_repos файла ~/.config/syn-codebrain/config.toml");
+                std::process::exit(2);
             }
-            run_watch_daemon(&repos, &cfg)
+            let binary = Binary::current();
+            run_watch_daemon(&repos, &cfg, &binary)?;
+            if binary.replaced() {
+                return Err(exec_self(&binary, &args).into());
+            }
+            Ok(())
         }
         "index" => cmd_index(rest, &cfg),
         "-h" | "--help" | "help" => {

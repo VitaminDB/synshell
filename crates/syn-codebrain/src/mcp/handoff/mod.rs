@@ -67,3 +67,10 @@ pub fn take_resume(args: &[String]) -> Option<Resume> {
     let lines = data[..cut].lines().map_while(Result::ok).collect();
     Some(Resume { lines, tail: data[cut..].to_vec() })
 }
+
+pub fn exec_self(binary: &Binary, args: &[String]) -> std::io::Error {
+    match &binary.path {
+        Some(exe) => Command::new(exe).args(args).exec(),
+        None => std::io::Error::other("путь к бинарнику неизвестен"),
+    }
+}

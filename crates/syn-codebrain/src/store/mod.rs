@@ -171,6 +171,19 @@ impl Store {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
+    pub fn index_gen(&self) -> i64 {
+        self.get_meta("index_gen").ok().flatten().and_then(|s| s.parse().ok()).unwrap_or(0)
+    }
+
+    pub fn bump_index_gen(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('index_gen', '1')
+             ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn replace_crates(&mut self, crates: &[CrateInfo]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM crate_deps", [])?;

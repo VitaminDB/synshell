@@ -210,6 +210,9 @@ description = "Семантический и структурный движок
 description_en = "Semantic and structural code intelligence engine for large codebases (AST + LSP + Hybrid RAG + MCP)"
 depends = ["gcc-libs", "sqlite", "synaptix"]
 bins = ["syn-codebrain"]
+files = [
+  { from = "crates/syn-codebrain/data/syn-codebrain.service", to = "usr/lib/systemd/user/" },
+]
 
 [packages.synaptix-model-leokani-tts-7m]
 description = "Модель synaptix: Leokani-tts 7M — мгновенный синтез английской речи (голоса Dala и Pono), на процессоре и NPU телефона. Лицензия модели CC BY-NC 4.0 — только некоммерческое использование"

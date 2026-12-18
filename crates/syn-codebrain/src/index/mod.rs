@@ -28,6 +28,12 @@ pub struct SyncReport {
     pub warnings: Vec<String>,
 }
 
+impl SyncReport {
+    pub fn changed(&self) -> bool {
+        self.files_updated + self.files_deleted + self.items_embedded > 0
+    }
+}
+
 struct ParsedWork {
     rel_path: String,
     crate_name: String,
@@ -120,6 +126,9 @@ pub fn sync_repo(
         store.gc_vectors()?;
         store.optimize()?;
     }
+    if report.changed() {
+        store.bump_index_gen()?;
+    }
     Ok(report)
 }
 
@@ -200,44 +209,13 @@ pub fn embed_pending(store: &mut Store, vectors: &mut Option<VectorIndex>, bridg
     Ok(done)
 }
 
-pub fn sync_single_file(
-    repo_root: &Path,
-    abs_path: &Path,
-    crates: &[CrateInfo],
-    store: &mut Store,
-    vectors: &mut Option<VectorIndex>,
-    ai: &mut Option<AiBridge>,
-) -> Result<bool> {
-    if !is_supported_code_file(abs_path) {
-        return Ok(false);
-    }
-    let Ok(rel) = abs_path.strip_prefix(repo_root).map(|r| r.to_string_lossy().into_owned()) else {
-        return Ok(false);
-    };
-    if !abs_path.is_file() {
-        let old = store.delete_file(&rel)?;
-        if let Some(v) = vectors.as_mut() {
-            old.iter().for_each(|id| v.remove(id));
-        }
-        return Ok(!old.is_empty());
-    }
-    let Some((mtime_ns, size)) = file_stamp(abs_path) else { return Ok(false) };
-    let cand = Candidate { abs: abs_path.to_path_buf(), rel, mtime_ns, size, prev_hash: None };
-    let Some(Ok(work)) = parse_candidate(&cand, crates) else { return Ok(false) };
-    apply_work(store, vectors, &work)?;
-    if let Some(bridge) = ai.as_mut() {
-        embed_pending(store, vectors, bridge)?;
-    }
-    Ok(true)
-}
-
-pub fn walk_code_files(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
+fn walk_kept(repo_root: &Path, policy: &RepoPolicy, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let exclude: HashSet<&str> = policy.exclude_dirs.iter().map(String::as_str).collect();
     let walker = WalkBuilder::new(repo_root).hidden(true).git_ignore(true).git_global(true).git_exclude(true).build();
     let mut out: Vec<PathBuf> = walker
         .flatten()
         .map(|e| e.into_path())
-        .filter(|p| p.is_file() && is_supported_code_file(p))
+        .filter(|p| keep(p))
         .filter(|p| {
             p.strip_prefix(repo_root)
                 .map(|rel| !rel.components().any(|c| c.as_os_str().to_str().is_some_and(|s| exclude.contains(s))))
@@ -246,4 +224,12 @@ pub fn walk_code_files(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
         .collect();
     out.sort();
     out
+}
+
+pub fn walk_code_files(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
+    walk_kept(repo_root, policy, |p| p.is_file() && is_supported_code_file(p))
+}
+
+pub fn walk_dirs(repo_root: &Path, policy: &RepoPolicy) -> Vec<PathBuf> {
+    walk_kept(repo_root, policy, Path::is_dir)
 }

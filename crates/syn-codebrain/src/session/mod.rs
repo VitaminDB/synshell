@@ -15,19 +15,34 @@ pub struct RepoSession {
     pub vectors: Option<VectorIndex>,
     pub policy: RepoPolicy,
     pub last_sync: SyncReport,
+    model: String,
+    seen_gen: i64,
 }
 
 impl RepoSession {
     pub fn open(cfg: &GlobalConfig, root: &Path, ai: &Option<AiBridge>) -> Result<Self> {
         let store = Store::open(&cfg.db_path(root))?;
         let model = embed_model(cfg, &store, ai);
+        let seen_gen = store.index_gen();
         let vectors = store.load_vector_index(&model).ok();
-        Ok(Self { root: root.to_path_buf(), store, vectors, policy: RepoPolicy::load(root), last_sync: SyncReport::default() })
+        Ok(Self { root: root.to_path_buf(), store, vectors, policy: RepoPolicy::load(root), last_sync: SyncReport::default(), model, seen_gen })
     }
 
     pub fn sync(&mut self, ai: &mut Option<AiBridge>, embed: bool) -> Vec<String> {
         self.policy = RepoPolicy::load(&self.root);
-        match sync_repo(&self.root, &mut self.store, &mut self.vectors, ai, embed) {
+        let before = self.store.index_gen();
+        let result = sync_repo(&self.root, &mut self.store, &mut self.vectors, ai, embed);
+        let own = result.as_ref().is_ok_and(SyncReport::changed);
+        let after = self.store.index_gen();
+        if before != self.seen_gen || after != before + i64::from(own) {
+            if let Some(a) = ai.as_ref() {
+                self.model = a.models.embed.clone();
+            }
+            self.vectors = self.store.load_vector_index(&self.model).ok();
+            tracing::info!("{}: индекс изменён другим процессом, векторы перечитаны (поколение {after})", self.root.display());
+        }
+        self.seen_gen = after;
+        match result {
             Ok(rep) => {
                 self.last_sync = rep;
                 self.last_sync.warnings.clone()
