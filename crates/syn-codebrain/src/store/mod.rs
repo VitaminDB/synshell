@@ -1,3 +1,4 @@
+pub mod adopt;
 pub mod embed;
 pub mod items;
 pub mod schema;
@@ -82,6 +83,8 @@ pub struct StoreStats {
     pub scip_symbols: usize,
     pub embed_model: String,
     pub scip_built_at: Option<String>,
+    #[serde(default)]
+    pub scip_stale_files: usize,
 }
 
 macro_rules! item_cols {
@@ -144,6 +147,9 @@ impl Store {
     pub fn open(db_path: &Path) -> Result<Self> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        if let Err(e) = adopt::adopt_legacy(db_path) {
+            tracing::warn!("перенос прежнего индекса не удался: {e:#}");
         }
         let conn = Connection::open(db_path)?;
         conn.busy_timeout(std::time::Duration::from_secs(60))?;
@@ -315,7 +321,8 @@ impl Store {
             shadow_cards: count("SELECT COUNT(*) FROM shadow_cards")?,
             scip_symbols: count("SELECT COUNT(*) FROM scip_symbols")?,
             embed_model,
-            scip_built_at: self.get_meta("scip_built_at")?,
+            scip_built_at: self.get_meta("scip_built_ns")?.and_then(|s| s.parse::<i64>().ok()).map(scip::utc_stamp),
+            scip_stale_files: if self.has_scip() { self.scip_stale_files()?.len() } else { 0 },
         })
     }
 }

@@ -1,7 +1,9 @@
+pub mod handoff;
 pub mod tools;
 
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 
@@ -86,7 +88,7 @@ impl Server {
         match method {
             "initialize" => Ok(json!({
                 "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": { "listChanged": true } },
                 "serverInfo": { "name": "syn-codebrain", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS
             })),
@@ -133,25 +135,52 @@ fn bail_join() -> Result<()> {
     bail!("поток построения SCIP упал")
 }
 
-pub fn run() -> Result<()> {
+fn answer(srv: &mut Server, out: &mut impl Write, line: &str) -> Result<()> {
+    if line.trim().is_empty() {
+        return Ok(());
+    }
+    let Ok(msg) = serde_json::from_str::<Value>(line) else { return Ok(()) };
+    let Some(id) = msg.get("id").cloned() else { return Ok(()) };
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let reply = match srv.dispatch(method, &params) {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": format!("{e:#}") } }),
+    };
+    writeln!(out, "{reply}")?;
+    out.flush()?;
+    Ok(())
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let binary = handoff::Binary::current();
+    let resume = handoff::take_resume(args);
     let mut srv = Server::new();
-    let stdin = std::io::stdin();
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let (pending, tail) = match resume {
+        Some(r) => {
+            writeln!(out, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }))?;
+            out.flush()?;
+            (r.lines, r.tail)
         }
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(id) = msg.get("id").cloned() else { continue };
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let reply = match srv.dispatch(method, &params) {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": format!("{e:#}") } }),
-        };
-        writeln!(out, "{reply}")?;
-        out.flush()?;
+        None => (Vec::new(), Vec::new()),
+    };
+    for line in &pending {
+        answer(&mut srv, &mut out, line)?;
+    }
+    let stdin = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    let mut reader = BufReader::new(std::io::Cursor::new(tail).chain(stdin));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if srv.scip_jobs.is_empty() && binary.replaced() {
+            let err = binary.restart(line.trim_end_matches('\n'), &reader, &srv.cfg.data_dir());
+            tracing::warn!("перезапуск на новый бинарник не удался: {err}");
+        }
+        answer(&mut srv, &mut out, &line)?;
     }
     Ok(())
 }

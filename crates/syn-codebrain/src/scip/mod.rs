@@ -22,7 +22,7 @@ pub struct ScipReport {
 }
 
 pub fn scip_path(cfg: &GlobalConfig, repo_root: &Path) -> PathBuf {
-    cfg.db_path(repo_root).with_extension("scip")
+    cfg.scip_path(repo_root)
 }
 
 pub fn build_scip_file(repo_root: &Path, out: &Path) -> Result<()> {

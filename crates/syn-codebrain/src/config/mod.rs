@@ -102,14 +102,22 @@ impl GlobalConfig {
         home_dir().join(".local/share/syn-codebrain")
     }
 
-    pub fn db_path(&self, repo_root: &Path) -> PathBuf {
+    fn repo_stem(&self, repo_root: &Path) -> String {
         let canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let hash = blake3::hash(canon.to_string_lossy().as_bytes()).to_hex();
         let slug = canon
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "repo".into());
-        self.data_dir().join(format!("{slug}-{}.db", &hash[..12]))
+        format!("{slug}-{}", &hash[..12])
+    }
+
+    pub fn db_path(&self, repo_root: &Path) -> PathBuf {
+        self.data_dir().join(crate::store::adopt::versioned_name(&self.repo_stem(repo_root)))
+    }
+
+    pub fn scip_path(&self, repo_root: &Path) -> PathBuf {
+        self.data_dir().join(format!("{}.scip", self.repo_stem(repo_root)))
     }
 }
 

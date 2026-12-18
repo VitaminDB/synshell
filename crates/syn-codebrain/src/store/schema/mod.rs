@@ -18,6 +18,9 @@ pub fn init_db(conn: &Connection) -> Result<()> {
     let stored: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
         .optional()?;
+    if let Some(newer) = stored.as_deref().and_then(|s| s.parse::<i64>().ok()).filter(|&v| v > SCHEMA_VERSION) {
+        anyhow::bail!("индекс создан более новой версией syn-codebrain (схема {newer}, у этого процесса {SCHEMA_VERSION}): перезапустите сервер");
+    }
     if stored.as_deref() != Some(SCHEMA_VERSION.to_string().as_str()) {
         for t in TABLES {
             conn.execute_batch(&format!("DROP TABLE IF EXISTS {t};"))?;

@@ -21,7 +21,7 @@ fn main() -> Result<()> {
     let rest = &args[1..];
     let cfg = GlobalConfig::load();
     match cmd {
-        "mcp" => mcp::run(),
+        "mcp" => mcp::run(rest),
         "daemon" => {
             let repos: Vec<PathBuf> = if rest.is_empty() { cfg.default_repos.clone() } else { rest.iter().map(PathBuf::from).collect() };
             if repos.is_empty() {
