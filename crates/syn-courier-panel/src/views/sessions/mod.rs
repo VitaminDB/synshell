@@ -372,8 +372,9 @@ fn session_card(st: St, s: &Session, selected: bool, asking_delete: bool) -> W {
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .child(
             GestureDetector::new()
+                .class("grow")
                 .on_click(move || st.open_chat(eng_open.clone(), id_open.clone()))
-                .child(DecoratedBox::new().class("grow").child(info)),
+                .child(info),
         )
         .child(actions);
 

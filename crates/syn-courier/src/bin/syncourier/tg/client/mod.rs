@@ -129,12 +129,16 @@ impl Telegram {
     }
 
     pub async fn set_menu_button(&self, url: &str) -> anyhow::Result<()> {
+        let btn = json!({ "type": "web_app", "text": "Пульт", "web_app": { "url": url } });
+        let _ = self
+            .call::<Value>("setChatMenuButton", json!({ "menu_button": btn }))
+            .await;
         let owner = self.owner().context("бот не привязан")?;
         self.call::<Value>(
             "setChatMenuButton",
             json!({
                 "chat_id": owner,
-                "menu_button": { "type": "web_app", "text": "Пульт", "web_app": { "url": url } }
+                "menu_button": btn
             }),
         )
         .await?;
@@ -234,6 +238,19 @@ impl Telegram {
                 }),
             )
             .await;
+        if st.owner.is_some() {
+            let boot = hub.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let url = crate::panel::URL.lock().unwrap().clone();
+                if let Some(url) = url {
+                    let _ = boot.tg.set_menu_button(&url).await;
+                }
+                if boot.tg.topics_enabled() {
+                    let _ = crate::tg::topics::ensure_control_topic(&boot).await;
+                }
+            });
+        }
         tokio::spawn(async move { me.tg.poll(me.clone(), epoch).await });
     }
 

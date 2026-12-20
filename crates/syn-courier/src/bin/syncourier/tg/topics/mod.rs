@@ -24,6 +24,10 @@ pub async fn ensure_control_topic(hub: &Arc<Hub>) -> Option<i64> {
     match hub.tg.create_topic("🎛 Центр управления", CONTROL_COLOR).await {
         Ok(tid) => {
             hub.agents.store.set_control_thread_id(Some(tid));
+            let (dash, markup) = crate::tg::ui::render_dashboard(hub).await;
+            if let Ok(msg_id) = hub.tg.send_html_markup(Some(tid), &dash, Some(markup)).await {
+                let _ = hub.tg.pin_message(msg_id).await;
+            }
             Some(tid)
         }
         Err(e) => {

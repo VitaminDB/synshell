@@ -70,11 +70,11 @@ Text { color: var(--fg); font-size: 15px; }
 .bar-fill.warn { background-color: #f5a524; }
 .bar-fill.crit { background-color: var(--danger); }
 
-.composer { background: var(--card); padding: 8px 10px 8px 10px; border-top: 1px solid var(--bg); }
+.composer { width: 100%; background: var(--card); padding: 8px 10px 8px 10px; border-top: 1px solid var(--bg); }
 .field { background-color: var(--bg); border-radius: 16px; padding: 9px 12px; color: var(--fg); font-size: 14px; }
 
-.nav-bar { background: var(--card); padding: 6px 8px 8px 8px; border-top: 1px solid var(--bg); }
-.nav-item { padding: 6px 4px; border-radius: 12px; }
+.nav-bar { width: 100%; background: var(--card); padding: 6px 8px 8px 8px; border-top: 1px solid var(--bg); }
+.nav-item { padding: 7px 4px 6px 4px; border-radius: 12px; justify-content: center; align-items: center; }
 .nav-item.on { background-color: var(--bg); }
 .nav-ic { icon-size: 20px; icon-color: var(--muted); }
 .nav-item.on .nav-ic { icon-color: var(--accent); }

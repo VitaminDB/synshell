@@ -30,6 +30,7 @@ pub enum CbAction {
     ForwardTo { from: SessionKey, to: SessionKey },
     Shot,
     CheckTopics,
+    SyncLiveTopics,
 }
 
 pub struct CallbackReg {
@@ -69,6 +70,11 @@ fn btn(hub: &Arc<Hub>, text: impl Into<String>, action: CbAction) -> Value {
     json!({ "text": text.into(), "callback_data": data })
 }
 
+fn panel_web_app_btn() -> Option<Value> {
+    let url = crate::panel::URL.lock().unwrap().clone()?;
+    Some(json!({ "text": "🎛 Открыть Пульт", "web_app": { "url": url } }))
+}
+
 pub fn session_header_card(hub: &Arc<Hub>, s: &SessionInfo) -> (String, Value) {
     let key = SessionKey::new(s.engine, s.id.clone());
     let model = if s.model.is_empty() { "по умолчанию" } else { s.model.as_str() };
@@ -80,18 +86,20 @@ pub fn session_header_card(hub: &Arc<Hub>, s: &SessionInfo) -> (String, Value) {
         escape_html(model),
         escape_html(&s.cwd),
     );
-    let markup = json!({
-        "inline_keyboard": [
-            [
-                btn(hub, "🤖 Модель", CbAction::SessionModels { key: key.clone(), page: 0 }),
-                btn(hub, "🛑 Стоп", CbAction::StopSession(key.clone())),
-            ],
-            [
-                btn(hub, "📊 Usage", CbAction::Usage { force: false }),
-                btn(hub, "🗑 Закрыть", CbAction::DeleteAsk(key)),
-            ]
-        ]
-    });
+    let mut rows = vec![
+        vec![
+            btn(hub, "🤖 Модель", CbAction::SessionModels { key: key.clone(), page: 0 }),
+            btn(hub, "🛑 Стоп", CbAction::StopSession(key.clone())),
+        ],
+        vec![
+            btn(hub, "📊 Usage", CbAction::Usage { force: false }),
+            btn(hub, "🗑 Закрыть", CbAction::DeleteAsk(key)),
+        ],
+    ];
+    if let Some(b) = panel_web_app_btn() {
+        rows.push(vec![b]);
+    }
+    let markup = json!({ "inline_keyboard": rows });
     (text, markup)
 }
 
@@ -149,6 +157,9 @@ pub async fn render_dashboard(hub: &Arc<Hub>) -> (String, Value) {
     }
 
     let mut rows: Vec<Vec<Value>> = Vec::new();
+    if let Some(b) = panel_web_app_btn() {
+        rows.push(vec![b]);
+    }
     for s in sessions.iter().take(6) {
         let key = SessionKey::new(s.engine, s.id.clone());
         let st_icon = match s.state {
@@ -178,7 +189,9 @@ pub async fn render_dashboard(hub: &Arc<Hub>) -> (String, Value) {
         btn(hub, "📸 Снимок", CbAction::Shot),
         btn(hub, "🔄 Обновить", CbAction::Dashboard),
     ];
-    if !topics_on {
+    if topics_on {
+        bottom.push(btn(hub, "🧵 Ветки живых", CbAction::SyncLiveTopics));
+    } else {
         bottom.push(btn(hub, "🧵 Топики?", CbAction::CheckTopics));
     }
     rows.push(bottom);
@@ -328,7 +341,7 @@ fn format_bucket_line(b: &UsageBucket) -> String {
         format!(" · сброс {reset}")
     };
     format!(
-        "<code>{}</code> <b>{:.0}%</b> оcт. ({:.0}% исп.) — {}{reset_part}",
+        "<code>{}</code> <b>{:.0}%</b> ост. ({:.0}% исп.) — {}{reset_part}",
         bar(b.remaining_pct),
         b.remaining_pct,
         b.used_pct,
@@ -732,6 +745,26 @@ pub async fn handle_callback(
                     )
                     .await;
             }
+        }
+        CbAction::SyncLiveTopics => {
+            let cfg = hub.config();
+            let sessions = hub.agents.list_sessions(&cfg).await;
+            let mut ready = 0usize;
+            for s in sessions
+                .iter()
+                .filter(|s| matches!(s.state, SessionState::Busy | SessionState::LiveExternal))
+                .take(6)
+            {
+                if crate::tg::topics::ensure_session_topic(hub, s).await.is_some() {
+                    ready += 1;
+                }
+            }
+            let msg = if ready == 0 {
+                "Сейчас нет запущенных сессий. Откройте любую из списка ниже или создайте новую.".to_string()
+            } else {
+                format!("🧵 Готово веток для живых сессий: {ready}")
+            };
+            let _ = hub.tg.send_html_markup(thread_id, &msg, None).await;
         }
     }
 }

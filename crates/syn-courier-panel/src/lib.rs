@@ -52,6 +52,7 @@ fn nav_bar(st: St) -> W {
             let on = cur == tab;
             boxed(
                 GestureDetector::new()
+                    .class("grow")
                     .on_click(move || {
                         api::haptic_select();
                         st.tab.set(tab);
@@ -69,7 +70,7 @@ fn nav_bar(st: St) -> W {
                     })
                     .child(
                         DecoratedBox::new()
-                            .class(if on { "nav-item on grow" } else { "nav-item grow" })
+                            .class(if on { "nav-item on" } else { "nav-item" })
                             .child(
                                 Column::new()
                                     .gap(2.0)
@@ -84,6 +85,7 @@ fn nav_bar(st: St) -> W {
             DecoratedBox::new().class("nav-bar").child(
                 Row::new()
                     .gap(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
                     .child(item(Tab::Sessions, ic::LIST, "Сессии"))
                     .child(item(Tab::Chat, ic::CHAT, "Чат"))
                     .child(item(Tab::Usage, ic::BAR_CHART, "Usage"))
@@ -101,7 +103,13 @@ fn active_body(st: St) -> W {
             Tab::Usage => views::usage::view(st),
             Tab::System => views::system::view(st),
         };
-        vec![boxed(Column::new().gap(10.0).class("page").child(content))]
+        vec![boxed(
+            Column::new()
+                .gap(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .class("page")
+                .child(content),
+        )]
     }))
 }
 
@@ -109,6 +117,7 @@ fn root(st: St) -> W {
     boxed(
         DecoratedBox::new().class("root").child(
             Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .child(ScrollView::new().vertical().child(active_body(st)).class("grow"))
                 .child(toast(st))
                 .child(views::chat::composer(st))
@@ -188,5 +197,62 @@ mod tests {
         assert_eq!(u.agy[0].remaining_pct, 93.0);
         let m: ModelCatalog = serde_json::from_str(r#"{"local":[],"agy":[],"claude":[]}"#).unwrap();
         assert!(m.for_engine("agy").is_empty());
+    }
+
+    #[test]
+    fn nav_bar_spans_full_width() {
+        let mut h = syngui::testing::TestHarness::new(super::root(super::St::new()));
+        let engine = h.apply_mss(&super::theme_mss());
+        h.frame(Some(&engine), 400.0, 700.0);
+        h.frame(Some(&engine), 400.0, 700.0);
+
+        let bars = h.find_by_class("nav-bar");
+        assert_eq!(bars.len(), 1);
+        let bar_b = h.element_bounds(bars[0]);
+        assert!(
+            (bar_b.size.width - 400.0).abs() < 1.0,
+            "nav-bar width={}",
+            bar_b.size.width
+        );
+        assert!(
+            bar_b.size.height > 30.0 && bar_b.size.height < 90.0,
+            "nav-bar height={}",
+            bar_b.size.height
+        );
+        assert!(
+            bar_b.origin.y > 600.0,
+            "nav-bar y={}",
+            bar_b.origin.y
+        );
+
+        let items = h.find_by_class("nav-item");
+        assert_eq!(items.len(), 4);
+        let bounds: Vec<_> = items.iter().map(|&id| h.element_bounds(id)).collect();
+        let expected_w = (400.0 - 16.0 - 12.0) / 4.0;
+        for (i, b) in bounds.iter().enumerate() {
+            assert!(
+                (b.size.width - expected_w).abs() < 2.0,
+                "item {i} width={} expected={expected_w}",
+                b.size.width
+            );
+            if i > 0 {
+                let prev = bounds[i - 1];
+                assert!(
+                    b.origin.x > prev.origin.x + prev.size.width,
+                    "item {i} overlaps previous: prev={prev:?} cur={b:?}"
+                );
+            }
+        }
+        assert!(
+            (bounds[0].origin.x - 8.0).abs() < 2.0,
+            "first item x={}",
+            bounds[0].origin.x
+        );
+        let last = bounds[3];
+        let right = last.origin.x + last.size.width;
+        assert!(
+            (right - 392.0).abs() < 2.0,
+            "last item right={right}"
+        );
     }
 }
