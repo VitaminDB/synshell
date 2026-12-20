@@ -121,7 +121,8 @@ fn image_model(cx: &mut Cx) -> R {
     let quant = quant_field(cx, q);
     let model = img::open(&path, devices::device(dev), quant.as_deref())?
         .with_resolution(cx.str("resolution").and_then(|r| r.parse().ok()).unwrap_or(0))
-        .with_magic_prompt(!matches!(cx.str("magic_prompt").as_deref(), Some("false" | "off" | "0")));
+        .with_magic_prompt(!matches!(cx.str("magic_prompt").as_deref(), Some("false" | "off" | "0")))
+        .with_snapback(!matches!(cx.str("snapback").as_deref(), Some("false" | "off" | "0")));
     let label = format!("{} ({id}{})", model.name(), quant.map(|q| format!(", {q}")).unwrap_or_default());
     cx.label = label.clone();
     cx.out("model", Val::Handle(Handle::new(label, ImageModel { id, dev, m: model })));
