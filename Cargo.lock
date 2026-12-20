@@ -8980,6 +8980,7 @@ dependencies = [
  "synaptix-llm-lfm3",
  "synaptix-llm-ling32",
  "synaptix-llm-llama",
+ "synaptix-llm-mistral5",
  "synaptix-llm-muse-glimmer",
  "synaptix-llm-qwen3",
  "synaptix-llm-qwen3-next-hybrid",
@@ -9188,6 +9189,7 @@ dependencies = [
  "synaptix-depth-anything",
  "synaptix-image-flux",
  "synaptix-image-flux2",
+ "synaptix-image-ideogram",
  "synaptix-image-qwen",
  "synaptix-image-qwen21",
  "synaptix-image-sdxl",
@@ -9260,6 +9262,24 @@ dependencies = [
  "synaptix-diffusion",
  "synaptix-io",
  "synaptix-kernels-cuda",
+ "synaptix-nn",
+ "synaptix-ops",
+ "synaptix-tokenizer",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "synaptix-image-ideogram"
+version = "0.1.1"
+dependencies = [
+ "half",
+ "serde_json",
+ "synaptix-core",
+ "synaptix-diffusion",
+ "synaptix-image-flux2",
+ "synaptix-io",
+ "synaptix-llm-common",
+ "synaptix-llm-qwen3-next-hybrid",
  "synaptix-nn",
  "synaptix-ops",
  "synaptix-tokenizer",
@@ -9576,6 +9596,27 @@ dependencies = [
  "synaptix-nn",
  "synaptix-ops",
  "synaptix-tokenizer",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "synaptix-llm-mistral5"
+version = "0.1.1"
+dependencies = [
+ "half",
+ "rayon",
+ "serde",
+ "serde_json",
+ "synaptix-bundle",
+ "synaptix-core",
+ "synaptix-infer",
+ "synaptix-io",
+ "synaptix-kernels-cpu",
+ "synaptix-llm-common",
+ "synaptix-nn",
+ "synaptix-ops",
+ "synaptix-tokenizer",
+ "synaptix-vision",
  "thiserror 2.0.21",
 ]
 
@@ -10057,6 +10098,16 @@ dependencies = [
  "synaptix-ops",
  "synaptix-tokenizer",
  "synaptix-vlm-qwen3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "synaptix-vision"
+version = "0.1.1"
+dependencies = [
+ "image",
+ "rand 0.8.8",
+ "synaptix-core",
  "thiserror 2.0.21",
 ]
 
