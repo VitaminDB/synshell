@@ -23,6 +23,7 @@ mod gputools;
 mod guesttools;
 mod qemu;
 mod qmp;
+mod snapshot;
 mod state;
 mod ui;
 mod usb;

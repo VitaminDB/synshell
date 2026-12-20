@@ -1308,12 +1308,7 @@ pub fn load_snapshots(st: St) {
 }
 
 fn list_snapshots(vm: &Vm, on: bool) -> Vec<Snapshot> {
-    if on {
-        return qmp::hmp(vm, "info snapshots").map(|s| qmp::parse_snapshots(&s)).unwrap_or_default();
-    }
-    let Some(d) = vm.disks.first() else { return Vec::new() };
-    let out = std::process::Command::new("qemu-img").args(["snapshot", "-l", "-U"]).arg(vm.disk_path(d)).output();
-    out.map(|o| qmp::parse_snapshots(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    crate::snapshot::list(vm, on)
 }
 
 /// Действие со снимком: `create`, `restore`, `delete`.
@@ -1331,39 +1326,7 @@ pub fn snapshot_op(st: St, op: &'static str, name: String) {
     };
     let id = vm.id.clone();
     background(st, &id, label, move || {
-        if on {
-            let cmd = match op {
-                "create" => "savevm",
-                "restore" => "loadvm",
-                _ => "delvm",
-            };
-            qmp::hmp(&vm, &format!("{cmd} \"{}\"", name.replace('"', "")))?;
-            if op == "restore" {
-                // Гость помнит USB на момент снимка, а QEMU держит устройства — переподключить.
-                crate::devices::replug_usb(&vm);
-                let _ = crate::qga::sync_time(&vm);
-            }
-        } else {
-            let flag = match op {
-                "create" => "-c",
-                "restore" => "-a",
-                _ => "-d",
-            };
-            let mut files: Vec<_> = vm.disks.iter().map(|d| vm.disk_path(d)).filter(|p| p.extension().is_some_and(|e| e == "qcow2")).collect();
-            if vm.vars_path().exists() {
-                files.push(vm.vars_path());
-            }
-            for f in files {
-                let o = std::process::Command::new("qemu-img").args(["snapshot", flag, &name]).arg(&f).output()?;
-                if !o.status.success() {
-                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    // У переменных UEFI снимка может не быть (сделан до них) — не ошибка.
-                    if f != vm.vars_path() {
-                        anyhow::bail!("{err}");
-                    }
-                }
-            }
-        }
+        crate::snapshot::apply(&vm, on, op, &name)?;
         let list = list_snapshots(&vm, on);
         run_on_main_thread(move || {
             st.snapshots.set(list);

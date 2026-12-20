@@ -1187,47 +1187,13 @@ fn print_devices(list: &[devices::Avail]) {
 }
 
 pub fn snapshots(vm: &Vm, on: bool) -> Vec<qmp::Snapshot> {
-    if on {
-        return qmp::hmp(vm, "info snapshots").map(|s| qmp::parse_snapshots(&s)).unwrap_or_default();
-    }
-    let Some(d) = vm.disks.first() else { return Vec::new() };
-    let out = std::process::Command::new("qemu-img").args(["snapshot", "-l", "-U"]).arg(vm.disk_path(d)).output();
-    out.map(|o| qmp::parse_snapshots(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    crate::snapshot::list(vm, on)
 }
 
 pub fn snapshot(vm: &Vm, on: bool, op: &str, name: &str) -> Result<()> {
-    if on {
-        let c = match op {
-            "create" => "savevm",
-            "restore" => "loadvm",
-            "delete" => "delvm",
-            o => bail!("{}", t!("неизвестное действие {o}", o = o)),
-        };
-        qmp::hmp(vm, &format!("{c} \"{}\"", name.replace('"', "")))?;
-        if op == "restore" {
-            let re = devices::replug_usb(vm);
-            if !re.is_empty() {
-                eprintln!("{}", t!("USB переподключено после снимка: {list}", list = re.join(", ")));
-            }
-            let _ = qga::sync_time(vm);
-        }
-        return Ok(());
-    }
-    let flag = match op {
-        "create" => "-c",
-        "restore" => "-a",
-        "delete" => "-d",
-        o => bail!("{}", t!("неизвестное действие {o}", o = o)),
-    };
-    let mut files: Vec<_> = vm.disks.iter().map(|d| vm.disk_path(d)).filter(|p| p.extension().is_some_and(|e| e == "qcow2")).collect();
-    if vm.vars_path().exists() {
-        files.push(vm.vars_path());
-    }
-    for f in files {
-        let o = std::process::Command::new("qemu-img").args(["snapshot", flag, name]).arg(&f).output()?;
-        if !o.status.success() && f != vm.vars_path() {
-            bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
-        }
+    let re = crate::snapshot::apply(vm, on, op, name)?;
+    if !re.is_empty() {
+        eprintln!("{}", t!("USB переподключено после снимка: {list}", list = re.join(", ")));
     }
     Ok(())
 }

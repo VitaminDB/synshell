@@ -975,3 +975,10 @@
 "Гость погасил экран для экономии энергии — машина работает. Щёлкните, чтобы разбудить." = "Gość wyłączył ekran, aby oszczędzać energię — maszyna działa. Kliknij, aby go wybudzić."
 "Разбудить" = "Wybudź"
 "Совместимый VGA" = "Zgodny VGA"
+
+# src/snapshot.rs
+"пустое имя снимка" = "pusta nazwa migawki"
+"снимок запущенной машины требует дисков qcow2, а {f} — raw: выключите машину (снимок raw-диска делается копией)" = "migawka działającej maszyny wymaga dysków qcow2, a {f} jest raw: wyłącz maszynę (dysk raw zapisuje się przez kopię)"
+"у машины нет дисков — снимать нечего" = "maszyna nie ma dysków — nie ma czego zapisać"
+"у диска {f} нет снимка «{n}»" = "dysk {f} nie ma migawki „{n}”"
+"снимок «{n}» уже есть" = "migawka „{n}” już istnieje"
