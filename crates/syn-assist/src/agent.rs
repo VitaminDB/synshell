@@ -307,7 +307,12 @@ impl Agent {
     }
 
     /// Схемы инструментов, которые уходят модели вместе с запросом (пул — одним autotools).
-    pub fn schemas(&self) -> Vec<Value> {
+    /// Загруженные в разговоре инструменты пула объявляются полной схемой в
+    /// конце списка, в порядке загрузки: модели вроде Mistral зовут только
+    /// объявленное и без схемы подменяют вызов чужим инструментом (`bash true`
+    /// вместо `media`). Голова списка при этом не меняется — сброс KV-кэша
+    /// только от места новой схемы и только в момент загрузки.
+    pub fn schemas(&self, chat: &Chat) -> Vec<Value> {
         let mut v: Vec<Value> = self.tools.iter().filter(|t| !t.pooled()).map(|t| crate::tools::schema(t.as_ref())).collect();
         let pool: Vec<&Arc<dyn Tool>> = self.tools.iter().filter(|t| t.pooled()).collect();
         if !pool.is_empty() {
@@ -316,7 +321,25 @@ impl Agent {
         if self.subagent {
             v.push(subagent_schema());
         }
+        v.extend(self.loaded_pool(chat).into_iter().map(|t| crate::tools::schema(t.as_ref())));
         v
+    }
+
+    /// Инструменты пула, загруженные через `autotools` в этом разговоре
+    /// (не свёрнутые сжатием), — в порядке загрузки.
+    fn loaded_pool(&self, chat: &Chat) -> Vec<&Arc<dyn Tool>> {
+        let mut out: Vec<&Arc<dyn Tool>> = Vec::new();
+        for m in chat.messages.iter().filter(|m| !m.compacted && m.tool.as_ref().is_some_and(|t| t.name == AUTOTOOLS && t.ok)) {
+            let mut found: Vec<(usize, &Arc<dyn Tool>)> = self
+                .tools
+                .iter()
+                .filter(|t| t.pooled() && !out.iter().any(|o| o.name() == t.name()))
+                .filter_map(|t| m.text.find(&loaded_mark(t.name())).map(|at| (at, t)))
+                .collect();
+            found.sort_by_key(|(at, _)| *at);
+            out.extend(found.into_iter().map(|(_, t)| t));
+        }
+        out
     }
 
     fn find(&self, name: &str) -> Option<&Arc<dyn Tool>> {
@@ -426,7 +449,6 @@ impl Agent {
     }
 
     pub fn continue_turn(&self, chat: &mut Chat, confirm: &dyn Confirm, cancel: &AtomicBool, on: &mut dyn FnMut(AgentEvent)) -> Result<(), String> {
-        let schemas = self.schemas();
         let mut pending_tools = false;
         // недавние вызовы инструментов (имя+аргументы) — защита от зацикливания:
         // один и тот же вызов снова и снова не выполняется, а разворачивается в
@@ -466,7 +488,8 @@ impl Agent {
             if let Some(n) = nudge.take() {
                 history.push(Message::user(n));
             }
-            let out = match self.generate(chat, history, schemas.clone(), cancel, on) {
+            let schemas = self.schemas(chat);
+            let out = match self.generate(chat, history, schemas, cancel, on) {
                 Ok(out) => {
                     loop_retries = 0;
                     out
@@ -692,8 +715,7 @@ impl Agent {
         let names = self.tool_names();
         let name = crate::tools::args::canonical_name(raw_name, &names);
         let tool = self.find(name).filter(|t| t.pooled())?;
-        let mark = loaded_mark(tool.name());
-        let loaded = chat.messages.iter().any(|m| !m.compacted && m.tool.as_ref().is_some_and(|t| t.name == AUTOTOOLS && t.ok) && m.text.contains(&mark));
+        let loaded = self.loaded_pool(chat).iter().any(|t| t.name() == tool.name());
         (!loaded).then(|| {
             ChatMsg::tool(
                 name,
@@ -1179,6 +1201,23 @@ mod tests {
         let mut chat = Chat::new();
         agent.run_turn(&mut chat, "x", &|_: &str, _: &str| true, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert!(chat.messages.last().unwrap().text.contains("не вышла из размышлений"));
+    }
+
+    /// Загруженный через autotools инструмент пула со следующего шага
+    /// объявляется модели полной схемой (Mistral зовёт только объявленное).
+    #[test]
+    fn loaded_pool_tool_is_declared() {
+        let script = Arc::new(Script::new(vec![calls("autotools", r#"{"id":"echo"}"#), calls("echo", r#"{"text":"hi"}"#), text("Готово")]));
+        let mut agent = Agent::new(script.clone(), vec![Arc::new(crate::tools::Pooled(Arc::new(Echo)))]);
+        agent.auto_approve = true;
+        let mut chat = Chat::new();
+        agent.run_turn(&mut chat, "x", &|_: &str, _: &str| true, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let log = script.1.lock().unwrap();
+        assert_eq!(log[1].0, log[0].0 + 1, "после загрузки объявлен ещё и echo");
+        assert_eq!(chat.messages[4].text, "HI");
+        let names: Vec<String> = agent.schemas(&chat).iter().map(|v| v["function"]["name"].as_str().unwrap_or("").to_string()).collect();
+        assert_eq!(names.last().map(String::as_str), Some("echo"), "схема загруженного — в конце списка");
+        assert!(!Agent::new(script.clone(), vec![Arc::new(crate::tools::Pooled(Arc::new(Echo)))]).schemas(&Chat::new()).iter().any(|v| v["function"]["name"] == "echo"), "до загрузки не объявлен");
     }
 
     #[test]
