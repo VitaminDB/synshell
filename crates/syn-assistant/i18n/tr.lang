@@ -177,3 +177,11 @@
 "{n} д" = "{n} g"
 "{n} нед" = "{n} hf"
 "Нейросети: служба не отвечает" = "YZ: hizmet yanıt vermiyor"
+
+# src/ui/sidebar.rs, src/ui/mod.rs, src/state.rs
+"Закреплённые" = "Sabitlenenler"
+"Открыть" = "Aç"
+"Закрепить" = "Sabitle"
+"Открепить" = "Sabitlemeyi kaldır"
+"Чат закреплён" = "Sohbet sabitlendi"
+"Чат откреплён" = "Sohbet sabitlemesi kaldırıldı"

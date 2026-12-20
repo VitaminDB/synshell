@@ -285,6 +285,30 @@ impl St {
         self.refresh_list();
     }
 
+    /// Закрепить или открепить чат в списке.
+    pub fn toggle_pin(self, id: &str) {
+        let Some(mut c) = store().load(id) else { return };
+        c.pinned = !c.pinned;
+        let _ = store().save(&c);
+        if self.chat.get_untracked().id == id {
+            let mut cur = self.chat.get_untracked();
+            cur.pinned = c.pinned;
+            self.chat.set(cur);
+        }
+        self.toast(if c.pinned { t!("Чат закреплён") } else { t!("Чат откреплён") });
+        self.refresh_list();
+    }
+
+    /// Чат по id: открытый — из памяти (в нём и несохранённое), другой — с диска.
+    fn chat_by_id(self, id: &str) -> Option<Chat> {
+        let cur = self.chat.get_untracked();
+        if cur.id == id {
+            Some(cur)
+        } else {
+            store().load(id)
+        }
+    }
+
     fn save_chat(self, f: impl FnOnce(&mut Chat)) {
         let mut c = self.chat.get_untracked();
         f(&mut c);
@@ -362,7 +386,12 @@ impl St {
     }
 
     pub fn export(self) {
-        let c = self.chat.get_untracked();
+        self.export_chat(&self.chat.get_untracked().id);
+    }
+
+    /// Сохранить чат в Markdown (в «Документы/Ассистент»).
+    pub fn export_chat(self, id: &str) {
+        let Some(c) = self.chat_by_id(id) else { return };
         if c.messages.is_empty() {
             return;
         }
@@ -388,7 +417,11 @@ impl St {
     }
 
     pub fn last_answer(self) -> Option<String> {
-        let c = self.chat.get_untracked();
+        self.last_answer_of(&self.chat.get_untracked().id)
+    }
+
+    pub fn last_answer_of(self, id: &str) -> Option<String> {
+        let c = self.chat_by_id(id)?;
         c.messages.iter().rev().find(|m| m.role == Role::Assistant && !m.text.trim().is_empty() && !m.compacted).map(|m| m.text.clone())
     }
 

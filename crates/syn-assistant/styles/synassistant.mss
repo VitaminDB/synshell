@@ -89,14 +89,32 @@ TextField.search { background-color: #00000000; border: 1px solid var(--divider)
 TextField.search:focus { border-color: var(--accent); }
 TextField.rename-field { background-color: var(--field); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--fg); }
 .chat-list { padding: 0px 2px 0px 0px; }
-.group-title { font-size: 11px; font-weight: 600; color: var(--muted); padding: 16px 10px 6px 10px; }
-.chat-item { min-height: 36px; padding: 0px 6px 0px 10px; border-radius: 9px; transition: background-color 120ms ease-out; }
+.chat-col { padding: 0px 0px 6px 0px; }
+.group-title { font-size: 11px; font-weight: 600; color: var(--muted); padding: 14px 10px 6px 10px; letter-spacing: 0.4px; }
+.chat-item { min-height: 54px; padding: 7px 4px 7px 8px; border-radius: 12px; transition: background-color 120ms ease-out; }
 .chat-item:hover { background-color: var(--hover); }
 .chat-item.active { background-color: var(--accent-dim); }
-.chat-item.renaming { padding: 2px; }
-.chat-title { font-size: 13px; color: var(--fg); opacity: 0.86; }
+.chat-item.renaming { padding: 4px; min-height: 0px; }
+.chat-text { min-width: 0px; }
+.chat-title { font-size: 13px; font-weight: 500; color: var(--fg); opacity: 0.92; }
 .chat-title.on { opacity: 1; font-weight: 600; }
-.chat-time { font-size: 11px; color: var(--muted); padding: 0px 4px 0px 0px; }
+.chat-preview { font-size: 12px; color: var(--muted); }
+.chat-item.active .chat-preview { color: var(--fg); opacity: 0.7; }
+.chat-time { font-size: 11px; color: var(--muted); }
+.chat-pin { icon-size: 13px; icon-color: var(--accent); }
+/* «⋯» — при наведении и у открытого чата. */
+.btn.chat-more { icon-color: #00000000; }
+.chat-item:hover .btn.chat-more, .chat-item.active .btn.chat-more { icon-color: var(--muted); }
+.chat-item .btn.chat-more:hover { icon-color: var(--fg); }
+/* Аватар чата: буква на цветной плашке. */
+.chat-av { width: 36px; height: 36px; border-radius: 12px; justify-content: center; align-items: center; }
+.chat-av-letter { font-size: 15px; font-weight: 700; color: #ffffff; }
+.chat-av.av-0 { background: linear-gradient(135deg, #6366F1, #8B5CF6); }
+.chat-av.av-1 { background: linear-gradient(135deg, #0EA5E9, #2563EB); }
+.chat-av.av-2 { background: linear-gradient(135deg, #10B981, #0D9488); }
+.chat-av.av-3 { background: linear-gradient(135deg, #F59E0B, #EA580C); }
+.chat-av.av-4 { background: linear-gradient(135deg, #EC4899, #E11D48); }
+.chat-av.av-5 { background: linear-gradient(135deg, #64748B, #475569); }
 .sidebar-empty { padding: 36px 14px; }
 .sidebar-empty-ic { icon-size: 28px; icon-color: var(--muted); opacity: 0.55; }
 .sidebar-empty-text { font-size: 12px; color: var(--muted); text-align: center; }
@@ -116,9 +134,20 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
 .center-host { width: 100%; }
 .column { width: 100%; max-width: 860px; }
 .feed-pad { padding: 12px 28px 24px 28px; }
-.user-row { padding: 6px 0px 0px 0px; }
-.user-bubble { padding: 10px 16px; border-radius: 18px 18px 5px 18px; background-color: var(--surface); border: 1px solid var(--divider); max-width: 640px; }
-.user-text { color: var(--fg); font-size: 14px; }
+.user-row { padding: 4px 0px 0px 48px; }
+.user-col { max-width: 640px; }
+.user-bubble { padding: 10px 15px; border-radius: 20px 20px 6px 20px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 4px 14px var(--shadow); }
+.user-text { color: var(--accent-fg); font-size: 14px; selection-color: #ffffff55; }
+.msg-time { font-size: 10px; color: var(--muted); padding: 0px 6px; }
+.msg-time.ai { padding: 0px 4px; }
+/* Ход ассистента: аватар слева, блоки и пузырь ответа справа от него. */
+.ai-row { padding: 0px 48px 0px 0px; }
+.ai-av { width: 32px; height: 32px; border-radius: 11px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); justify-content: center; align-items: center; }
+.ai-av-ic { icon-size: 18px; icon-color: #ffffff; }
+.ai-av-gap { width: 32px; height: 1px; }
+.ai-col { min-width: 0px; }
+.ai-bubble { padding: 10px 15px; border-radius: 20px 20px 20px 6px; background-color: var(--card); border: 1px solid var(--divider); max-width: 100%; }
+.ai-bubble.typing-bubble { padding: 10px 12px; }
 .assistant { }
 .answer { font-size: 14px; color: var(--fg); }
 /* Markdown ответов — цвета темы. */
@@ -129,7 +158,7 @@ TextField.rename-field { background-color: var(--field); border: 1px solid var(-
     --md-table-border-color: var(--border); --md-table-header-bg: var(--surface); --md-table-header-color: var(--fg); --md-table-stripe-bg: var(--hover);
     --md-hr-color: var(--divider);
 }
-.actions { padding: 0px 0px 0px 0px; margin: 0px 0px 0px -5px; }
+.actions { padding: 0px; margin: 0px 0px 0px 2px; }
 .think { padding: 8px 12px; border-radius: 12px; background-color: var(--card); border: 1px solid var(--divider); }
 .think-ic { icon-size: 16px; icon-color: var(--muted); }
 .think-head { font-size: 12px; color: var(--muted); }

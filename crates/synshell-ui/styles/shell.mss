@@ -1794,7 +1794,7 @@ TextField {
 .mp-btn { padding: 5px 12px; font-size: 13px; }
 
 .assist-surface { padding: 28px 36px 44px 36px; }
-.assist-box { padding: 10px 10px 8px 12px; border-radius: 18px; border: 1px solid var(--border); transition: border-color 140ms ease-out; }
+.assist-box { padding: 12px 12px 10px 12px; border-radius: 20px; background-color: var(--surface-alt); border: 1px solid var(--border); transition: border-color 140ms ease-out; }
 .assist-box:focus-within { border-color: var(--accent); }
 .assist-brand { width: 32px; height: 32px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), #8b5cf6); justify-content: center; align-items: center; }
 .assist-brand-ic { icon-size: 18px; icon-color: #ffffff; }
@@ -1805,12 +1805,14 @@ MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); 
 .assist-pill.voice:hover { background-color: var(--accent); color: var(--accent-fg); icon-color: var(--accent-fg); }
 .assist-mic { width: 34px; height: 34px; padding: 0px; border-radius: 999px; background-color: #00000000; icon-size: 19px; color: var(--muted); icon-color: var(--muted); justify-content: center; align-items: center; transition: background-color 120ms ease-out; }
 .assist-mic:hover { background-color: var(--hover); icon-color: var(--fg); }
-.assist-mic.rec { background-color: var(--danger-soft); icon-color: var(--danger); }
-.assist-mic.rec:hover { background-color: var(--danger); icon-color: #ffffff; }
+.assist-mic.rec { background-color: #00000000; icon-color: var(--muted); }
+.assist-mic.rec:hover { background-color: var(--danger-soft); icon-color: var(--danger); }
 .assist-mic.rec.on { background-color: var(--danger); icon-color: #ffffff; box-shadow: 0 0 0 4px var(--danger-soft); }
 .assist-mic.close { width: 28px; height: 28px; icon-size: 17px; }
-.assist-mic.send { background-color: var(--accent); icon-color: var(--accent-fg); icon-size: 20px; }
-.assist-mic.send:hover { background-color: var(--accent); icon-color: var(--accent-fg); }
+.assist-mic.open { width: 30px; height: 30px; icon-size: 17px; }
+.assist-mic.send { background: linear-gradient(135deg, var(--accent), #8b5cf6); icon-color: var(--accent-fg); icon-size: 20px; box-shadow: 0 4px 12px var(--accent-soft); }
+.assist-mic.send.empty { background: var(--hover); icon-color: var(--muted); box-shadow: none; }
+.assist-mic.send:hover { icon-color: var(--accent-fg); }
 .assist-mic.stop { background-color: var(--danger); icon-color: #ffffff; icon-size: 18px; }
 .assist-atts { padding: 6px 2px 2px 42px; }
 .assist-thumb-box { width: 72px; height: 72px; border-radius: 12px; border-width: 1px; border-color: var(--border); background-color: var(--surface-alt); }
@@ -1824,18 +1826,23 @@ MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); 
 .assist-drop { width: 100%; min-height: 120px; padding: 18px; border-radius: var(--radius-sm); border-width: 2px; border-color: var(--accent); background-color: var(--accent-soft); justify-content: center; align-items: center; }
 .assist-drop-ic { icon-size: 30px; icon-color: var(--accent); }
 .assist-drop-title { font-size: 15px; font-weight: 600; color: var(--fg); }
-.assist-idle { padding: 2px 4px 0px 4px; }
+.assist-idle { padding: 2px 6px 0px 6px; }
+.assist-idle-ic { icon-size: 15px; icon-color: var(--accent); }
+.assist-kbd { padding: 1px 6px; border-radius: 6px; background-color: var(--surface-alt); border: 1px solid var(--border); }
+.assist-kbd-text { font-size: 11px; font-weight: 600; color: var(--fg); }
 .assist-hint { font-size: 12px; color: var(--muted); padding: 2px 4px; }
 .assist-hint.dim { opacity: 0.72; }
-.assist-user-bubble { padding: 8px 13px; border-radius: 16px 16px 5px 16px; background-color: var(--surface-alt); border: 1px solid var(--border); max-width: 480px; }
-.assist-user-text { font-size: 13px; color: var(--fg); }
-.assist-thinking { padding: 4px 6px; }
+.assist-user-row { padding: 0px 0px 0px 48px; }
+.assist-user-bubble { padding: 8px 14px; border-radius: 18px 18px 6px 18px; background: linear-gradient(135deg, var(--accent), #8b5cf6); max-width: 520px; }
+.assist-user-text { font-size: 13px; color: var(--accent-fg); }
+.assist-thinking { padding: 6px 12px; border-radius: 14px; background-color: var(--surface-alt); }
 .assist-tool-card { padding: 8px 12px; border-radius: 12px; background-color: var(--surface-alt); border: 1px solid var(--border); }
 .assist-spin { color: var(--accent); }
 .assist-tool-icon { icon-size: 16px; icon-color: var(--accent); }
 .assist-tool { font-size: 13px; color: var(--fg); }
-.assist-msg { padding: 4px 2px 2px 2px; }
-.assist-avatar { width: 28px; height: 28px; border-radius: 999px; background: linear-gradient(135deg, var(--accent), #22d3ee); justify-content: center; align-items: center; }
+.assist-msg { padding: 2px 48px 2px 0px; }
+.assist-ai-bubble { padding: 9px 14px; border-radius: 18px 18px 18px 6px; background-color: var(--surface-alt); border: 1px solid var(--border); }
+.assist-avatar { width: 30px; height: 30px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), #8b5cf6); justify-content: center; align-items: center; }
 .assist-avatar-ic { icon-size: 16px; icon-color: var(--accent-fg); }
 .assist-scroll { height: fit-content; max-height: 460px; }
 .assist-answer {
@@ -1846,7 +1853,7 @@ MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); 
     --md-table-border-color: var(--border); --md-table-header-bg: var(--surface-alt); --md-table-header-color: var(--fg); --md-table-stripe-bg: var(--hover);
     --md-hr-color: var(--border);
 }
-.assist-results { padding: 0px 0px 0px 38px; }
+.assist-results { padding: 0px 0px 0px 40px; }
 .assist-results.flat { padding: 0px; }
 .assist-result { width: 240px; height: 240px; border-radius: 12px; border-width: 1px; border-color: var(--border); background-color: var(--surface-alt); }
 .assist-result-img { width: 240px; height: 240px; border-radius: 12px; }

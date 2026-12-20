@@ -1043,3 +1043,7 @@
 "Параметры записи…" = "Kayıt ayarları…"
 "блоки: все {t} в VRAM" = "bloklar: {t} bloğun tümü VRAM'de"
 "блоки: VRAM {a} · RAM {b} из {t} — блоки из RAM приезжают на каждом шаге" = "bloklar: VRAM {a} · RAM {b} / {t} — RAM'deki bloklar her adımda aktarılır"
+
+# src/assistant/view/mod.rs
+"перенос" = "yeni satır"
+"закрыть" = "kapat"

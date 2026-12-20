@@ -7,9 +7,12 @@ use super::{boxed, icon_button, tip, W};
 use crate::icons;
 use crate::state::St;
 
-fn group_label(updated: i64) -> &'static str {
+fn group_label(c: &ChatSummary) -> &'static str {
+    if c.pinned {
+        return "pinned";
+    }
     let now = syn_assist::chat::now();
-    let age = (now - updated).max(0);
+    let age = (now - c.updated).max(0);
     let day = 24 * 3600 * 1000;
     if age < day {
         "today"
@@ -24,12 +27,35 @@ fn group_label(updated: i64) -> &'static str {
 
 fn group_title(key: &str) -> String {
     match key {
+        "pinned" => t!("Закреплённые"),
         "today" => t!("Сегодня"),
         "yesterday" => t!("Вчера"),
         "week" => t!("На этой неделе"),
         _ => t!("Ранее"),
     }
     .to_string()
+}
+
+/// Аватар чата: первая буква названия на цветной плашке (цвет — по id,
+/// у чата он не меняется при переименовании).
+fn avatar(c: &ChatSummary) -> W {
+    let letter: String = super::chat_title(c.title.clone()).chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().collect()).unwrap_or_else(|| "#".into());
+    let hue = c.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 6;
+    boxed(DecoratedBox::new().class(&format!("chat-av av-{hue}")).child(Text::new(letter).class("chat-av-letter")))
+}
+
+/// Превью ответа одной строкой без разметки Markdown (маркеры списков,
+/// заголовков, цитат, выделение).
+fn plain(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = line.trim_start_matches(|c: char| matches!(c, '-' | '*' | '+' | '#' | '>') || c.is_whitespace());
+    line.replace("**", "").replace("__", "").replace('`', "").trim().to_string()
+}
+
+fn open_menu(st: St, id: String, at: Point) {
+    st.menu_chat.set(Some(id));
+    st.menu_pos.set(at);
+    st.menu_open.set(true);
 }
 
 fn chat_item(st: St, c: &ChatSummary, current: bool, renaming: bool) -> W {
@@ -48,28 +74,37 @@ fn chat_item(st: St, c: &ChatSummary, current: bool, renaming: bool) -> W {
         );
     }
     let (id_open, id_menu, id_menu2, id_rename) = (id.clone(), id.clone(), id.clone(), id.clone());
-    let more = Button::new("").icon(icons::MORE).class("btn round flat tiny").on_click_with_bounds(move |r| {
-        st.menu_chat.set(Some(id_menu.clone()));
-        st.menu_pos.set(Point::new(r.max_x() - 220.0, r.max_y() + 2.0));
-        st.menu_open.set(true);
+    let more = Button::new("").icon(icons::MORE).class("btn round flat tiny chat-more").on_click_with_bounds(move |r| {
+        open_menu(st, id_menu.clone(), Point::new(r.max_x() - 240.0, r.max_y() + 2.0));
     });
+    let mut meta = Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center).child(Text::new(when(c.updated)).class("chat-time"));
+    if c.pinned {
+        meta = meta.child(Icon::new(icons::PUSH_PIN).class("ic chat-pin"));
+    }
+    let preview = plain(&c.preview);
+    let preview = if preview.is_empty() { t!("Без ответа").to_string() } else { preview };
+    let text = Column::new()
+        .gap(2.0)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .class("grow chat-text")
+        .child(
+            Row::new()
+                .gap(6.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .child(Text::new(super::chat_title(c.title.clone())).max_lines(1).elide(Elide::End).class(if current { "chat-title on grow" } else { "chat-title grow" }))
+                .child(meta),
+        )
+        .child(Text::new(preview).max_lines(1).elide(Elide::End).class("chat-preview"));
+    let mut class = String::from("chat-item");
+    if current {
+        class.push_str(" active");
+    }
     boxed(
         GestureDetector::new()
             .on_click(move || st.open(&id_open))
             .on_double_click(move || st.rename.set(Some(id_rename.clone())))
-            .on_secondary_click(move |p| {
-                st.menu_chat.set(Some(id_menu2.clone()));
-                st.menu_pos.set(p);
-                st.menu_open.set(true);
-            })
-            .child(
-                Row::new()
-                    .gap(6.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .class(if current { "chat-item active" } else { "chat-item" })
-                    .child(Text::new(super::chat_title(c.title.clone())).max_lines(1).elide(Elide::End).class(if current { "chat-title on grow" } else { "chat-title grow" }))
-                    .child(if current { boxed(more) } else { boxed(Text::new(when(c.updated)).class("chat-time")) }),
-            ),
+            .on_secondary_click(move |p| open_menu(st, id_menu2.clone(), p))
+            .child(Row::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Center).class(&class).child(avatar(c)).child(text).child(boxed(more))),
     )
 }
 
@@ -91,7 +126,7 @@ fn list(st: St) -> W {
         let cur = st.chat.get().id;
         let q = st.search.get().trim().to_lowercase();
         let renaming = st.rename.get();
-        let mut col = Column::new().gap(2.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
+        let mut col = Column::new().gap(2.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("chat-col");
         let filtered: Vec<&ChatSummary> = chats.iter().filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q) || c.preview.to_lowercase().contains(&q)).collect();
         if filtered.is_empty() {
             let hint = if q.is_empty() { t!("Чатов пока нет — задайте первый вопрос") } else { t!("Ничего не найдено") };
@@ -106,7 +141,7 @@ fn list(st: St) -> W {
         }
         let mut last_group = "";
         for c in filtered {
-            let g = group_label(c.updated);
+            let g = group_label(c);
             if g != last_group {
                 col = col.child(Text::new(group_title(g)).class("group-title"));
                 last_group = g;

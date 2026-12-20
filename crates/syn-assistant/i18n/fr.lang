@@ -177,3 +177,11 @@
 "{n} д" = "{n} j"
 "{n} нед" = "{n} sem"
 "Нейросети: служба не отвечает" = "IA : le service ne répond pas"
+
+# src/ui/sidebar.rs, src/ui/mod.rs, src/state.rs
+"Закреплённые" = "Épinglés"
+"Открыть" = "Ouvrir"
+"Закрепить" = "Épingler"
+"Открепить" = "Désépingler"
+"Чат закреплён" = "Discussion épinglée"
+"Чат откреплён" = "Discussion désépinglée"

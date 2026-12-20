@@ -341,9 +341,21 @@ fn answer_actions(st: St, text: String, last: bool) -> W {
     boxed(row)
 }
 
+/// Время сообщения «ЧЧ:ММ» по местному поясу; у старых записей без времени — пусто.
+fn clock(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let secs = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return String::new();
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
 fn user_bubble(m: &ChatMsg) -> W {
-    let mut col = Column::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::End);
-    col = col.child(DecoratedBox::new().class("user-bubble").child(Text::new(m.text.clone()).selectable(true).class("user-text")));
+    let mut col = Column::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::End).class("user-col");
     if !m.files.is_empty() {
         let mut files = Flex::new().direction(FlexDirection::Row).wrap().gap(6.0);
         for f in &m.files {
@@ -351,7 +363,47 @@ fn user_bubble(m: &ChatMsg) -> W {
         }
         col = col.child(files);
     }
+    if !m.text.trim().is_empty() {
+        col = col.child(DecoratedBox::new().class("user-bubble").child(Text::new(m.text.clone()).selectable(true).class("user-text")));
+    }
+    let time = clock(m.time);
+    if !time.is_empty() {
+        col = col.child(Text::new(time).class("msg-time"));
+    }
     boxed(Row::new().main_axis_alignment(MainAxisAlignment::End).class("user-row").child(col))
+}
+
+/// Аватар ассистента слева от его хода.
+fn ai_avatar() -> W {
+    boxed(DecoratedBox::new().class("ai-av").child(icon(icons::SPARKLE).class("ic ai-av-ic")))
+}
+
+/// Ход ассистента: аватар слева и колонка его блоков (размышления, шаги,
+/// пузырь ответа). `avatar` = false — продолжение хода: на месте аватара отступ.
+fn ai_turn(items: Vec<W>, avatar: bool) -> W {
+    let mut col = Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("grow ai-col");
+    for w in items {
+        col = col.child(w);
+    }
+    let lead = if avatar { ai_avatar() } else { boxed(DecoratedBox::new().class("ai-av-gap")) };
+    boxed(Row::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Start).class("ai-row").child(lead).child(col))
+}
+
+/// Пузырь ответа ассистента: текст по ширине содержимого, под ним — действия и время.
+fn ai_bubble(st: St, m: &ChatMsg, last_answer: bool) -> W {
+    let mut foot = Row::new().gap(2.0).cross_axis_alignment(CrossAxisAlignment::Center);
+    foot = foot.child(answer_actions(st, m.text.clone(), last_answer));
+    let time = clock(m.time);
+    if !time.is_empty() {
+        foot = foot.child(Text::new(time).class("msg-time ai"));
+    }
+    boxed(
+        Column::new()
+            .gap(4.0)
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .child(DecoratedBox::new().class("ai-bubble").child(markdown(&m.text, "answer")))
+            .child(foot),
+    )
 }
 
 fn message(st: St, index: usize, m: &ChatMsg, last_answer: bool) -> Option<W> {
@@ -365,15 +417,14 @@ fn message(st: St, index: usize, m: &ChatMsg, last_answer: bool) -> Option<W> {
             if m.text.is_empty() && m.thinking.is_empty() {
                 return None;
             }
-            let mut col = Column::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("grow");
+            let mut col = Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("assistant");
             if !m.thinking.is_empty() {
                 col = col.child(thinking_block(&m.thinking, false));
             }
             if !m.text.is_empty() {
-                col = col.child(markdown(&m.text, "answer"));
-                col = col.child(answer_actions(st, m.text.clone(), last_answer));
+                col = col.child(ai_bubble(st, m, last_answer));
             }
-            Some(boxed(col.class("assistant")))
+            Some(boxed(col))
         }
         Role::Tool => Some(done_tool_card(st, index, m)),
     }
@@ -397,21 +448,21 @@ fn typing() -> W {
     )
 }
 
-fn live_view(st: St, l: &Live) -> W {
-    let mut col = Column::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("grow");
+fn live_view(st: St, l: &Live, avatar: bool) -> W {
+    let mut col = Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
     if !l.thinking.is_empty() {
         col = col.child(thinking_block(&l.thinking, l.text.is_empty()));
     }
     if !l.text.is_empty() {
-        col = col.child(markdown(&l.text, "answer"));
+        col = col.child(Column::new().cross_axis_alignment(CrossAxisAlignment::Start).child(DecoratedBox::new().class("ai-bubble").child(markdown(&l.text, "answer"))));
     } else if let Some((name, summary)) = &l.tool {
         col = col.child(DecoratedBox::new().class("steps").child(live_tool_card(st, l, name, summary)));
     } else if !l.tool_text.is_empty() {
         col = col.child(Row::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Center).child(typing()).child(Text::new(t!("Готовит действие…")).class("hint")));
     } else if l.thinking.is_empty() {
-        col = col.child(typing());
+        col = col.child(Row::new().cross_axis_alignment(CrossAxisAlignment::Start).child(DecoratedBox::new().class("ai-bubble typing-bubble").child(typing())));
     }
-    boxed(col.class("assistant"))
+    ai_turn(vec![boxed(col)], avatar)
 }
 
 fn orb() -> W {
@@ -490,32 +541,47 @@ fn feed_list(st: St) -> W {
         let busy = st.busy.get();
         let last_idx = chat.messages.iter().rposition(|m| m.role == Role::Assistant && !m.text.is_empty() && !m.compacted);
         let mut col = Column::new().gap(18.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("feed");
-        // Подряд идущие вызовы инструментов — одним блоком шагов.
+        // Ход ассистента (размышления, шаги, ответ) — одной колонкой справа от
+        // аватара; подряд идущие вызовы инструментов — одним блоком шагов.
         let mut steps: Vec<W> = Vec::new();
-        let flush = |col: Column, steps: &mut Vec<W>| -> Column {
+        let mut turn: Vec<W> = Vec::new();
+        let flush_steps = |turn: &mut Vec<W>, steps: &mut Vec<W>| {
             if steps.is_empty() {
-                return col;
+                return;
             }
             let mut g = Column::new().gap(0.0).cross_axis_alignment(CrossAxisAlignment::Stretch).class("steps");
             for w in steps.drain(..) {
                 g = g.child(w);
             }
-            col.child(g)
+            turn.push(boxed(g));
         };
         for (i, m) in chat.messages.iter().enumerate() {
             let Some(w) = message(st, i, m, !busy && Some(i) == last_idx) else { continue };
-            if m.role == Role::Tool {
-                steps.push(w);
-            } else {
-                col = flush(col, &mut steps);
-                col = col.child(w);
+            match m.role {
+                Role::Tool => steps.push(w),
+                Role::Assistant => {
+                    flush_steps(&mut turn, &mut steps);
+                    turn.push(w);
+                }
+                Role::User | Role::Summary => {
+                    flush_steps(&mut turn, &mut steps);
+                    if !turn.is_empty() {
+                        col = col.child(ai_turn(std::mem::take(&mut turn), true));
+                    }
+                    col = col.child(w);
+                }
             }
         }
-        col = flush(col, &mut steps);
+        flush_steps(&mut turn, &mut steps);
+        if !turn.is_empty() {
+            col = col.child(ai_turn(turn, true));
+        }
         vec![boxed(col)]
     });
     let live = Reactive::new(move || -> Vec<W> {
-        st.live.get().map(|l| live_view(st, &l)).into_iter().collect()
+        // Аватар — только в начале хода: после реплики пользователя или сводки.
+        let starts = st.chat.with(|c| c.messages.iter().rev().find(|m| !m.compacted).map_or(true, |m| matches!(m.role, Role::User | Role::Summary)));
+        st.live.get().map(|l| live_view(st, &l, starts)).into_iter().collect()
     });
     let error = Reactive::new(move || -> Vec<W> {
         st.error

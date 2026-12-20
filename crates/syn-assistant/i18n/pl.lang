@@ -177,3 +177,11 @@
 "{n} д" = "{n} d"
 "{n} нед" = "{n} tyg"
 "Нейросети: служба не отвечает" = "AI: usługa nie odpowiada"
+
+# src/ui/sidebar.rs, src/ui/mod.rs, src/state.rs
+"Закреплённые" = "Przypięte"
+"Открыть" = "Otwórz"
+"Закрепить" = "Przypnij"
+"Открепить" = "Odepnij"
+"Чат закреплён" = "Czat przypięty"
+"Чат откреплён" = "Czat odpięty"

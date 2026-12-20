@@ -86,8 +86,13 @@ fn composer(p: Panel) -> Box<dyn Widget> {
             if p.busy.get() {
                 tip(Button::new("").icon(STOP).class("btn assist-mic stop").on_click(move || stop(p)), t!("Остановить"))
             } else {
+                // Пустой запрос — кнопка приглушена (вложения без текста — тоже запрос).
+                let empty = p.query.get().trim().is_empty() && p.attachments.get().is_empty();
                 tip(
-                    Button::new("").icon(ARROW_UP).class("btn assist-mic send").on_click(move || ask(p, p.query.get_untracked(), false)),
+                    Button::new("")
+                        .icon(ARROW_UP)
+                        .class(if empty { "btn assist-mic send empty" } else { "btn assist-mic send" })
+                        .on_click(move || ask(p, p.query.get_untracked(), false)),
                     t!("Отправить (Enter)"),
                 )
             }
@@ -173,6 +178,7 @@ pub(super) fn view(_ctx: ShellCtx) -> impl Widget {
             col = col.child(
                 Row::new()
                     .main_axis_alignment(MainAxisAlignment::End)
+                    .class("assist-user-row")
                     .child(DecoratedBox::new().class("assist-user-bubble").child(Text::new(last_query).max_lines(3).elide(Elide::End).class("assist-user-text"))),
             );
         }
@@ -210,11 +216,13 @@ pub(super) fn view(_ctx: ShellCtx) -> impl Widget {
                     .class("assist-msg")
                     .child(DecoratedBox::new().class("assist-avatar").child(icon(SPARKLE).class("assist-avatar-ic")))
                     .child(
-                        ScrollView::new()
-                            .vertical()
-                            .follow_end(true)
-                            .class("assist-scroll grow")
-                            .child(MarkdownView::new(answer.clone()).with_copy_code(true).selectable(true).class("assist-answer")),
+                        DecoratedBox::new().class("assist-ai-bubble grow").child(
+                            ScrollView::new()
+                                .vertical()
+                                .follow_end(true)
+                                .class("assist-scroll")
+                                .child(MarkdownView::new(answer.clone()).with_copy_code(true).selectable(true).class("assist-answer")),
+                        ),
                     ),
             );
         }
@@ -275,13 +283,22 @@ pub(super) fn view(_ctx: ShellCtx) -> impl Widget {
             col = col.child(row);
         }
         if col_is_empty(busy, &p) {
+            let key = |k: &str, what: String| {
+                Row::new()
+                    .gap(5.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .child(DecoratedBox::new().class("assist-kbd").child(Text::new(k.to_string()).class("assist-kbd-text")))
+                    .child(Text::new(what).class("assist-hint dim"))
+            };
             return Box::new(
                 Row::new()
-                    .gap(8.0)
+                    .gap(12.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .class("assist-idle")
+                    .child(icon(SPARKLE).class("assist-idle-ic"))
                     .child(Text::new(t!("Локальный ассистент: система, файлы, сеть, медиа")).max_lines(1).elide(Elide::End).class("assist-hint grow"))
-                    .child(Text::new(t!("Shift+Enter — перенос · Esc — закрыть")).class("assist-hint dim")),
+                    .child(key("Shift+Enter", t!("перенос")))
+                    .child(key("Esc", t!("закрыть"))),
             ) as Box<dyn Widget>;
         }
         Box::new(col)

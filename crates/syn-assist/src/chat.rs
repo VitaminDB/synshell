@@ -94,6 +94,9 @@ pub struct Chat {
     /// Сгенерировано за весь чат, токенов.
     #[serde(default)]
     pub total_tokens: usize,
+    /// Закреплён в списке чатов (всегда сверху).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Расход одного вызова модели.
@@ -126,6 +129,7 @@ pub struct ChatSummary {
     pub title: String,
     pub updated: i64,
     pub preview: String,
+    pub pinned: bool,
 }
 
 pub fn now() -> i64 {
@@ -216,12 +220,13 @@ impl Store {
                         preview: c.messages.iter().rev().find(|m| m.role == Role::Assistant && !m.text.is_empty() && !m.compacted).map(|m| title_from(&m.text)).unwrap_or_default(),
                         title: c.display_title(),
                         updated: c.updated,
+                        pinned: c.pinned,
                         id: c.id,
                     })
                     .collect()
             })
             .unwrap_or_default();
-        out.sort_by(|a, b| b.updated.cmp(&a.updated));
+        out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)));
         out
     }
 }

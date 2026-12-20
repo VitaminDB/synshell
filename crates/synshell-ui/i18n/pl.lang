@@ -1044,3 +1044,7 @@
 "Параметры записи…" = "Ustawienia nagrywania…"
 "блоки: все {t} в VRAM" = "bloki: wszystkie {t} w VRAM"
 "блоки: VRAM {a} · RAM {b} из {t} — блоки из RAM приезжают на каждом шаге" = "bloki: VRAM {a} · RAM {b} z {t} — bloki z RAM są przesyłane w każdym kroku"
+
+# src/assistant/view/mod.rs
+"перенос" = "nowa linia"
+"закрыть" = "zamknij"

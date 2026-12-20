@@ -1043,3 +1043,7 @@
 "Параметры записи…" = "Ajustes de grabación…"
 "блоки: все {t} в VRAM" = "bloques: los {t} en VRAM"
 "блоки: VRAM {a} · RAM {b} из {t} — блоки из RAM приезжают на каждом шаге" = "bloques: VRAM {a} · RAM {b} de {t} — los bloques en RAM se transfieren en cada paso"
+
+# src/assistant/view/mod.rs
+"перенос" = "nueva línea"
+"закрыть" = "cerrar"

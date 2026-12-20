@@ -19,5 +19,6 @@ syn-assist-voice.workspace = true
 synaptixd.workspace = true
 syn-system.workspace = true
 serde_json.workspace = true
+libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

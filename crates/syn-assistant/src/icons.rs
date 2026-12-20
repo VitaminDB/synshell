@@ -41,6 +41,8 @@ pub const EXPAND_MORE: &str = "\u{E5CF}";
 pub const EDIT_SQUARE: &str = "\u{E745}";
 pub const ARROW_UP: &str = "\u{E5D8}";
 pub const CHEVRON_RIGHT: &str = "\u{E5CC}";
+pub const PUSH_PIN: &str = "\u{F10D}";
+pub const OPEN_IN_NEW: &str = "\u{E89E}";
 
 pub fn tool(name: &str) -> &'static str {
     match name {

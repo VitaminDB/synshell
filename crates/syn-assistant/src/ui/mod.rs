@@ -248,24 +248,34 @@ fn menu_layer(st: St) -> W {
         let current = st.chat.get().id;
         let target = st.menu_chat.get();
         let is_current = target.as_deref() == Some(current.as_str());
-        let mut items = vec![MenuItem::new("rename", t!("Переименовать")).icon(icons::EDIT).shortcut("F2")];
-        if is_current {
-            items.push(MenuItem::new("export", t!("Сохранить в Markdown")).icon(icons::DOWNLOAD).shortcut("Ctrl+E"));
-            items.push(MenuItem::new("copy", t!("Копировать последний ответ")).icon(icons::COPY));
+        let summary = target.as_deref().and_then(|id| st.chats.get().into_iter().find(|c| c.id == id));
+        let pinned = summary.as_ref().is_some_and(|c| c.pinned);
+        let has_answer = summary.as_ref().is_some_and(|c| !c.preview.is_empty()) || (is_current && st.last_answer().is_some());
+        let mut items = Vec::new();
+        if !is_current {
+            items.push(MenuItem::new("open", t!("Открыть")).icon(icons::OPEN_IN_NEW));
         }
+        items.push(MenuItem::new("pin", if pinned { t!("Открепить") } else { t!("Закрепить") }).icon(icons::PUSH_PIN));
+        items.push(MenuItem::new("rename", t!("Переименовать")).icon(icons::EDIT).shortcut("F2"));
         items.push(MenuItem::separator());
-        items.push(MenuItem::new("delete", t!("Удалить чат")).icon(icons::DELETE));
-        vec![boxed(PopupMenu::new().items(items).position(st.menu_pos).is_open(st.menu_open).min_width(220.0).on_select(move |id| {
+        items.push(MenuItem::new("copy", t!("Копировать последний ответ")).icon(icons::COPY).disabled(!has_answer));
+        let export = MenuItem::new("export", t!("Сохранить в Markdown")).icon(icons::DOWNLOAD);
+        items.push(if is_current { export.shortcut("Ctrl+E") } else { export });
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new("delete", t!("Удалить чат")).icon(icons::DELETE).danger(true));
+        vec![boxed(PopupMenu::new().items(items).position(st.menu_pos).is_open(st.menu_open).min_width(240.0).on_select(move |id| {
             st.menu_open.set(false);
             let Some(chat) = st.menu_chat.get_untracked() else { return };
             match id {
+                "open" => st.open(&chat),
+                "pin" => st.toggle_pin(&chat),
                 "rename" => {
                     st.sidebar.set(true);
                     st.rename.set(Some(chat));
                 }
-                "export" => st.export(),
+                "export" => st.export_chat(&chat),
                 "copy" => {
-                    if let Some(a) = st.last_answer() {
+                    if let Some(a) = st.last_answer_of(&chat) {
                         st.copy(&a);
                     }
                 }

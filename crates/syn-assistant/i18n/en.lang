@@ -177,3 +177,11 @@
 "{n} д" = "{n} d"
 "{n} нед" = "{n} wk"
 "Нейросети: служба не отвечает" = "AI: service not responding"
+
+# src/ui/sidebar.rs, src/ui/mod.rs, src/state.rs
+"Закреплённые" = "Pinned"
+"Открыть" = "Open"
+"Закрепить" = "Pin"
+"Открепить" = "Unpin"
+"Чат закреплён" = "Chat pinned"
+"Чат откреплён" = "Chat unpinned"

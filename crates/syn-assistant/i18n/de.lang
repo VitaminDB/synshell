@@ -177,3 +177,11 @@
 "{n} д" = "{n} T."
 "{n} нед" = "{n} Wo."
 "Нейросети: служба не отвечает" = "KI: Dienst antwortet nicht"
+
+# src/ui/sidebar.rs, src/ui/mod.rs, src/state.rs
+"Закреплённые" = "Angeheftet"
+"Открыть" = "Öffnen"
+"Закрепить" = "Anheften"
+"Открепить" = "Lösen"
+"Чат закреплён" = "Chat angeheftet"
+"Чат откреплён" = "Chat gelöst"
