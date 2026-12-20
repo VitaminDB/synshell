@@ -1,13 +1,10 @@
-//! Вложения: приём (фото, видео, документы, аудио — в «Загрузки/Курьер»,
-//! голосовые — распознавание речи synaptix) и отправка файлов и голосовых
-//! (синтез речи synaptix → Opus).
-
 use std::path::{Path, PathBuf};
 
-/// Папка для принятых файлов: `XDG_DOWNLOAD_DIR/Курьер` (иначе `~/Downloads/Курьер`).
 pub fn inbox_dir() -> PathBuf {
     let home = syn_courier::expand_home("~");
-    let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
     let mut dl = home.join("Downloads");
     if let Ok(t) = std::fs::read_to_string(cfg.join("user-dirs.dirs")) {
         for line in t.lines() {
@@ -19,10 +16,15 @@ pub fn inbox_dir() -> PathBuf {
     dl.join("Курьер")
 }
 
-/// Безопасное имя файла: без каталогов и управляющих символов.
 pub fn safe_name(name: &str) -> String {
-    let base = Path::new(name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let s: String = base.chars().map(|c| if c == '/' || c == '\0' || c.is_control() { '_' } else { c }).collect();
+    let base = Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let s: String = base
+        .chars()
+        .map(|c| if c == '/' || c == '\0' || c.is_control() { '_' } else { c })
+        .collect();
     let s = s.trim().trim_start_matches('.').to_string();
     if s.is_empty() {
         "файл".into()
@@ -31,7 +33,6 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
-/// Расширение по MIME-типу.
 pub fn ext_for(mime: &str) -> &'static str {
     match mime.split(';').next().unwrap_or("").trim() {
         "image/jpeg" => "jpg",
@@ -48,9 +49,13 @@ pub fn ext_for(mime: &str) -> &'static str {
     }
 }
 
-/// MIME-тип по расширению (для отправки).
 pub fn mime_for(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
         Some("webp") => "image/webp",
@@ -70,7 +75,6 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-/// Картинку отправлять документом: с прозрачностью (фото пережимается в JPEG) или больше 10 МБ.
 pub fn needs_document(path: &Path) -> bool {
     let mime = mime_for(path);
     if !mime.starts_with("image/") || mime == "image/gif" {
@@ -83,14 +87,15 @@ pub fn needs_document(path: &Path) -> bool {
     let head = {
         use std::io::Read;
         let mut b = vec![0u8; 64 * 1024];
-        let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut b)).unwrap_or(0);
+        let n = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut b))
+            .unwrap_or(0);
         b.truncate(n);
         b
     };
     has_alpha(&head)
 }
 
-/// Есть ли прозрачность: PNG (тип цвета 4/6 или блок tRNS), WebP (флаг альфы VP8X или VP8L).
 pub fn has_alpha(b: &[u8]) -> bool {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() > 25 {
         return matches!(b[25], 4 | 6) || b.windows(4).any(|w| w == b"tRNS");
@@ -105,7 +110,6 @@ pub fn has_alpha(b: &[u8]) -> bool {
     false
 }
 
-/// Сохранить принятые байты: `ГГГГ-ММ-ДД_ЧЧММСС_имя`, без перезаписи.
 pub fn save(bytes: &[u8], name: &str) -> std::io::Result<PathBuf> {
     let dir = inbox_dir();
     std::fs::create_dir_all(&dir)?;
@@ -122,16 +126,30 @@ pub fn save(bytes: &[u8], name: &str) -> std::io::Result<PathBuf> {
 }
 
 fn local_stamp() -> String {
-    let out = std::process::Command::new("date").arg("+%Y-%m-%d_%H%M%S").output().ok();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::hub::now_ms().to_string())
+    let out = std::process::Command::new("date")
+        .arg("+%Y-%m-%d_%H%M%S")
+        .output()
+        .ok();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::hub::now_ms().to_string())
 }
 
-/// Принятое вложение: сохранить; голосовое — распознать; Claude — путь и подпись.
-pub async fn deliver(hub: &std::sync::Arc<crate::hub::Hub>, channel: &str, bytes: &[u8], name: &str, caption: &str, what: &str, voice: bool) {
+#[allow(clippy::too_many_arguments)]
+pub async fn deliver(
+    hub: &std::sync::Arc<crate::hub::Hub>,
+    channel: &str,
+    thread_id: Option<i64>,
+    bytes: &[u8],
+    name: &str,
+    caption: &str,
+    what: &str,
+    voice: bool,
+) {
     let path = match save(bytes, name) {
         Ok(p) => p,
         Err(e) => {
-            hub.say(&format!("⚠️ Не сохранил {what}: {e}")).await;
+            hub.say_in(thread_id, &format!("⚠️ Не сохранил {what}: {e}")).await;
             return;
         }
     };
@@ -139,14 +157,15 @@ pub async fn deliver(hub: &std::sync::Arc<crate::hub::Hub>, channel: &str, bytes
     hub.set_last_channel(channel);
     if voice {
         match transcribe(&path).await {
-            // Расшифровку пользователю обратно не шлём: в WhatsApp и в своём Telegram
-            // (kz.syn.telegram, локальный Whisper) она и так видна под голосовым.
             Ok(t) if !t.is_empty() => {
-                hub.incoming(channel, format!("[голосовое] {t}"));
+                hub.incoming_in(channel, format!("[голосовое] {t}"), thread_id);
                 return;
             }
-            Ok(_) => hub.say("🎤 Речь не распознана — передаю файл Claude.").await,
-            Err(e) => hub.say(&format!("🎤 Не распознал ({e:#}) — передаю файл Claude.")).await,
+            Ok(_) => hub.say_in(thread_id, "🎤 Речь не распознана — передаю файл агенту.").await,
+            Err(e) => {
+                hub.say_in(thread_id, &format!("🎤 Не распознал ({e:#}) — передаю файл агенту."))
+                    .await
+            }
         }
     }
     let mut msg = format!("[Пользователь прислал {what}: {}]", path.display());
@@ -154,10 +173,9 @@ pub async fn deliver(hub: &std::sync::Arc<crate::hub::Hub>, channel: &str, bytes
         msg.push('\n');
         msg.push_str(caption.trim());
     }
-    hub.incoming(channel, msg);
+    hub.incoming_in(channel, msg, thread_id);
 }
 
-/// Распознать речь (голосовое, Opus) через synaptix: ffmpeg → WAV 16 кГц → `synaptixctl asr`.
 pub async fn transcribe(audio: &Path) -> anyhow::Result<String> {
     let wav = audio.with_extension("asr.wav");
     let st = tokio::process::Command::new("ffmpeg")
@@ -168,31 +186,64 @@ pub async fn transcribe(audio: &Path) -> anyhow::Result<String> {
         .status()
         .await?;
     anyhow::ensure!(st.success(), "ffmpeg не перекодировал голосовое");
-    let out = tokio::process::Command::new("synaptixctl").args(["asr", "-"]).arg(&wav).arg("ru").output().await;
+    let out = tokio::process::Command::new("synaptixctl")
+        .args(["asr", "-"])
+        .arg(&wav)
+        .arg("ru")
+        .output()
+        .await;
     let _ = std::fs::remove_file(&wav);
     let out = out?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    anyhow::ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     Ok(asr_text(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Вывод `synaptixctl asr`: текст, последняя строка — время «[1.2 с]».
 pub fn asr_text(out: &str) -> String {
-    out.lines().filter(|l| !(l.trim_start().starts_with('[') && l.trim_end().ends_with("с]"))).collect::<Vec<_>>().join("\n").trim().to_string()
+    out.lines()
+        .filter(|l| !(l.trim_start().starts_with('[') && l.trim_end().ends_with("с]")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
-/// Синтез речи в голосовое WhatsApp (Opus в OGG): `synaptixctl say` → ffmpeg.
 pub async fn synthesize(text: &str) -> anyhow::Result<(PathBuf, u32)> {
     let dir = syn_courier::data_dir().join("voice");
     std::fs::create_dir_all(&dir)?;
     let stamp = crate::hub::now_ms();
     let wav = dir.join(format!("{stamp}.wav"));
     let ogg = dir.join(format!("{stamp}.ogg"));
-    let out = tokio::process::Command::new("synaptixctl").env("LANG_CODE", "ru").args(["say", "-"]).arg(&wav).arg(text).output().await?;
-    anyhow::ensure!(out.status.success() && wav.exists(), "синтез речи: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let out = tokio::process::Command::new("synaptixctl")
+        .env("LANG_CODE", "ru")
+        .args(["say", "-"])
+        .arg(&wav)
+        .arg(text)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        out.status.success() && wav.exists(),
+        "синтез речи: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     let st = tokio::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(&wav)
-        .args(["-c:a", "libopus", "-b:a", "32k", "-ac", "1", "-ar", "48000", "-application", "voip"])
+        .args([
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "32k",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-application",
+            "voip",
+        ])
         .arg(&ogg)
         .status()
         .await?;
@@ -201,10 +252,23 @@ pub async fn synthesize(text: &str) -> anyhow::Result<(PathBuf, u32)> {
     Ok((ogg.clone(), duration_secs(&ogg).await))
 }
 
-/// Длительность медиа в секундах (ffprobe), 0 — неизвестно.
 pub async fn duration_secs(p: &Path) -> u32 {
-    let out = tokio::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(p).output().await;
-    out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok()).map(|d| d.round() as u32).unwrap_or(0)
+    let out = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(p)
+        .output()
+        .await;
+    out.ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+        .map(|d| d.round() as u32)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -214,10 +278,10 @@ mod tests {
     #[test]
     fn alpha_detection() {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x10\0\0\0\x10\x08".to_vec();
-        png.push(6); // RGBA
+        png.push(6);
         png.extend_from_slice(&[0, 0, 0]);
         assert!(has_alpha(&png));
-        png[25] = 2; // RGB
+        png[25] = 2;
         assert!(!has_alpha(&png));
         assert!(!has_alpha(b"\xff\xd8\xff\xe0 jpeg"));
     }

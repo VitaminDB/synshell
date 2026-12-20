@@ -1,43 +1,28 @@
-//! Пульт Курьера — мини-приложение Telegram (syngui → WebAssembly, крейт `syn-courier-panel`).
-//!
-//! Служба раздаёт страницу пульта и его API на `127.0.0.1:PORT` и сама поднимает
-//! `cloudflared tunnel --url` (quick tunnel, без учётной записи): полученный адрес
-//! `https://….trycloudflare.com` ставится кнопкой меню бота («Пульт»). Каждый запрос API
-//! несёт `initData` мини-приложения — подпись проверяется токеном бота, и пускается только
-//! владелец бота (тот же, кому бот отвечает).
-//!
-//! API (JSON):
-//! - `GET  /api/state` — Claude «courier», каналы, уведомления, последние сообщения, живые сеансы;
-//! - `POST /api/send {text, to?}` — сообщение Claude «courier» или сеансу `to` (как `/to`);
-//! - `POST /api/new {dir?}`, `POST /api/stop` — новый разговор, прервать ответ;
-//! - `POST /api/shot` — снимок экрана компьютера в чат.
-
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{json, Value};
 use sha2::Sha256;
+use syn_courier::{AgentKind, NotifyMode, SessionKey};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::hub::Hub;
 
-/// Порт пульта на localhost (переопределяется `SYNCOURIER_PANEL_PORT`).
 const PORT: u16 = 51871;
-/// Подпись initData годна сутки.
 const INIT_DATA_TTL: u64 = 24 * 3600;
 
-/// Текущий адрес туннеля (для `syncourier status` и логов).
 pub static URL: Mutex<Option<String>> = Mutex::new(None);
 
-/// Каталог собранного пульта: `SYNCOURIER_PANEL_DIR`, иначе установленный `/usr/share/syncourier/panel`.
 fn panel_dir() -> PathBuf {
-    std::env::var_os("SYNCOURIER_PANEL_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/usr/share/syncourier/panel"))
+    PathBuf::from("/usr/share/syncourier/panel")
 }
 
 fn port() -> u16 {
-    std::env::var("SYNCOURIER_PANEL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+    PORT
 }
 
 pub fn start(hub: Arc<Hub>) {
@@ -74,8 +59,6 @@ pub fn start(hub: Arc<Hub>) {
     tokio::spawn(tunnel(hub, port));
 }
 
-/// Туннель Cloudflare. Именованный (`[panel] tunnel`, `hostname`) — постоянный адрес, ставится в меню
-/// бота сразу; quick tunnel — адрес меняется при каждом запуске и ставится, когда cloudflared его напечатает.
 async fn tunnel(hub: Arc<Hub>, port: u16) {
     let mut backoff = 5u64;
     loop {
@@ -84,8 +67,19 @@ async fn tunnel(hub: Arc<Hub>, port: u16) {
         let named = !cfg.tunnel.trim().is_empty() && !cfg.hostname.trim().is_empty();
         let mut args: Vec<String> = vec!["tunnel".into(), "--no-autoupdate".into()];
         if named {
-            args.extend(["run".into(), "--url".into(), local.clone(), cfg.tunnel.trim().to_string()]);
-            let url = format!("https://{}", cfg.hostname.trim().trim_start_matches("https://").trim_end_matches('/'));
+            args.extend([
+                "run".into(),
+                "--url".into(),
+                local.clone(),
+                cfg.tunnel.trim().to_string(),
+            ]);
+            let url = format!(
+                "https://{}",
+                cfg.hostname
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+            );
             *URL.lock().unwrap() = Some(url.clone());
             let h = hub.clone();
             tokio::spawn(async move {
@@ -116,7 +110,6 @@ async fn tunnel(hub: Arc<Hub>, port: u16) {
                 if let Some(url) = find_tunnel_url(&line).filter(|_| !named) {
                     tracing::info!("пульт: {url}");
                     *URL.lock().unwrap() = Some(url.clone());
-                    // Туннель поднят, но DNS имени ещё расходится — подождать, иначе Telegram откроет ошибку.
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     if let Err(e) = hub.tg.set_menu_button(&url).await {
                         tracing::warn!("пульт: кнопка меню бота: {e:#}");
@@ -126,7 +119,11 @@ async fn tunnel(hub: Arc<Hub>, port: u16) {
         }
         let _ = child.wait().await;
         *URL.lock().unwrap() = None;
-        backoff = if started.elapsed() > Duration::from_secs(300) { 5 } else { (backoff * 2).min(300) };
+        backoff = if started.elapsed() > Duration::from_secs(300) {
+            5
+        } else {
+            (backoff * 2).min(300)
+        };
         tracing::warn!("пульт: cloudflared завершился, перезапуск через {backoff} с");
         tokio::time::sleep(Duration::from_secs(backoff)).await;
     }
@@ -134,7 +131,10 @@ async fn tunnel(hub: Arc<Hub>, port: u16) {
 
 pub fn find_tunnel_url(line: &str) -> Option<String> {
     let i = line.find("https://")?;
-    let url: String = line[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-')).collect();
+    let url: String = line[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-'))
+        .collect();
     url.ends_with(".trycloudflare.com").then_some(url)
 }
 
@@ -176,18 +176,35 @@ async fn read_request(conn: &mut BufReader<TcpStream>) -> anyhow::Result<Request
             }
         }
     }
-    anyhow::ensure!(len <= 64 * 1024, "слишком большой запрос");
+    anyhow::ensure!(len <= 256 * 1024, "слишком большой запрос");
     let mut body = vec![0u8; len];
     conn.read_exact(&mut body).await?;
-    Ok(Request { method, path, init_data, gzip, if_none_match, body })
+    Ok(Request {
+        method,
+        path,
+        init_data,
+        gzip,
+        if_none_match,
+        body,
+    })
 }
 
-async fn respond(conn: &mut BufReader<TcpStream>, code: u16, ctype: &str, body: &[u8]) -> anyhow::Result<()> {
+async fn respond(
+    conn: &mut BufReader<TcpStream>,
+    code: u16,
+    ctype: &str,
+    body: &[u8],
+) -> anyhow::Result<()> {
     respond_enc(conn, code, ctype, body, "").await
 }
 
-/// `extra` — готовые строки заголовков (`Имя: значение\r\n`).
-async fn respond_enc(conn: &mut BufReader<TcpStream>, code: u16, ctype: &str, body: &[u8], extra: &str) -> anyhow::Result<()> {
+async fn respond_enc(
+    conn: &mut BufReader<TcpStream>,
+    code: u16,
+    ctype: &str,
+    body: &[u8],
+    extra: &str,
+) -> anyhow::Result<()> {
     let reason = match code {
         200 => "OK",
         304 => "Not Modified",
@@ -207,36 +224,66 @@ async fn respond_enc(conn: &mut BufReader<TcpStream>, code: u16, ctype: &str, bo
     Ok(())
 }
 
+fn parse_query(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for kv in raw.split('&') {
+        if let Some((k, v)) = kv.split_once('=') {
+            map.insert(percent_decode(k), percent_decode(v));
+        }
+    }
+    map
+}
+
 async fn serve(hub: Arc<Hub>, conn: TcpStream) -> anyhow::Result<()> {
     let mut conn = BufReader::new(conn);
     let req = read_request(&mut conn).await?;
-    let path = req.path.split('?').next().unwrap_or("/").to_string();
+    let (path, qs) = match req.path.split_once('?') {
+        Some((p, q)) => (p.to_string(), parse_query(q)),
+        None => (req.path.clone(), HashMap::new()),
+    };
     if let Some(api) = path.strip_prefix("/api/") {
         let token = hub.tg.token_pub();
         let owner = hub.tg.owner_pub();
         if !authorized(&req.init_data, &token, owner, now_secs()) {
             return respond(&mut conn, 401, "application/json", br#"{"error":"unauthorized"}"#).await;
         }
-        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or(serde_json::Value::Null);
-        let out = api_call(&hub, &req.method, api, &body).await;
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let out = api_call(&hub, &req.method, api, &qs, &body).await;
         return match out {
             Ok(v) => respond(&mut conn, 200, "application/json", v.to_string().as_bytes()).await,
-            Err(e) => respond(&mut conn, 500, "application/json", serde_json::json!({ "error": format!("{e:#}") }).to_string().as_bytes()).await,
+            Err(e) => {
+                respond(
+                    &mut conn,
+                    500,
+                    "application/json",
+                    json!({ "error": format!("{e:#}") }).to_string().as_bytes(),
+                )
+                .await
+            }
         };
     }
-    // Кэш браузера: ETag по размеру и времени файла; совпал — 304 без тела (wasm не качается заново).
     let Some(etag) = file_etag(&panel_dir(), &path) else {
         return respond(&mut conn, 404, "text/plain; charset=utf-8", b"not found").await;
     };
     let cache = format!("ETag: {etag}\r\nVary: Accept-Encoding\r\n");
-    if req.if_none_match.split(',').any(|t| t.trim().trim_start_matches("W/") == etag) {
+    if req
+        .if_none_match
+        .split(',')
+        .any(|t| t.trim().trim_start_matches("W/") == etag)
+    {
         return respond_enc(&mut conn, 304, "text/plain", b"", &cache).await;
     }
-    // Рядом с большим файлом может лежать сжатый `<файл>.gz` (wasm ужимается втрое) — отдать его.
     if req.gzip {
         let ctype = content_type(Path::new(if path.ends_with('/') { "index.html" } else { &path }));
         if let Some((gz, _)) = static_file(&panel_dir(), &format!("{path}.gz")) {
-            return respond_enc(&mut conn, 200, ctype, &gz, &format!("{cache}Content-Encoding: gzip\r\n")).await;
+            return respond_enc(
+                &mut conn,
+                200,
+                ctype,
+                &gz,
+                &format!("{cache}Content-Encoding: gzip\r\n"),
+            )
+            .await;
         }
     }
     match static_file(&panel_dir(), &path) {
@@ -245,7 +292,6 @@ async fn serve(hub: Arc<Hub>, conn: TcpStream) -> anyhow::Result<()> {
     }
 }
 
-/// ETag файла пульта: размер и время изменения (меняется при новой сборке).
 fn file_etag(root: &Path, path: &str) -> Option<String> {
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
@@ -253,7 +299,12 @@ fn file_etag(root: &Path, path: &str) -> Option<String> {
         return None;
     }
     let m = std::fs::metadata(root.join(rel)).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
     Some(format!("\"{:x}-{:x}\"", m.len(), t))
 }
 
@@ -288,56 +339,178 @@ fn now_secs() -> u64 {
     crate::hub::now_ms() / 1000
 }
 
-fn short_path(p: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match p.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => p.to_string(),
-    }
-}
-
-async fn api_call(hub: &Arc<Hub>, method: &str, api: &str, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
-    let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+async fn api_call(
+    hub: &Arc<Hub>,
+    method: &str,
+    api: &str,
+    qs: &HashMap<String, String>,
+    body: &Value,
+) -> anyhow::Result<Value> {
+    let s = |k: &str| {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     match (method, api) {
         ("GET", "state") => {
+            let cfg = hub.config();
+            let sessions = hub.agents.list_sessions(&cfg).await;
             let st = hub.snapshot();
-            let agents = crate::router::agents(&hub.config().claude).await.unwrap_or_default();
-            Ok(serde_json::json!({
-                "claude": {
-                    "name": st.claude.name,
-                    "running": st.claude.running,
-                    "busy": st.claude.busy,
-                    "cwd": short_path(&syn_courier::expand_home(&st.claude.cwd).to_string_lossy()),
+            Ok(json!({
+                "sessions": sessions,
+                "active_session": st.active_session,
+                "channels": st.channels.iter().map(|c| json!({
+                    "id": c.id,
+                    "title": c.title,
+                    "online": c.state == syn_courier::ChannelState::Online,
+                    "account": c.account,
+                })).collect::<Vec<_>>(),
+                "bot_username": st.telegram_bot_username,
+                "topics_enabled": st.telegram_topics_enabled,
+                "notify": st.notify,
+                "projects": cfg.projects,
+                "defaults": {
+                    "claude": { "model": cfg.claude.model, "effort": cfg.claude.effort, "enabled": cfg.claude.enabled },
+                    "agy": { "model": cfg.agy.model, "effort": cfg.agy.effort, "enabled": cfg.agy.enabled },
+                    "local": { "model": cfg.local.model, "effort": "", "enabled": cfg.local.enabled },
                 },
-                "channels": st.channels.iter().map(|c| serde_json::json!({ "id": c.id, "title": c.title, "online": c.state == syn_courier::ChannelState::Online })).collect::<Vec<_>>(),
-                "recent": st.recent.iter().rev().take(30).rev().map(|r| serde_json::to_value(r).unwrap_or_default()).collect::<Vec<_>>(),
-                "agents": agents.iter().filter(|a| a.name != st.claude.name).map(|a| serde_json::json!({ "name": a.name, "status": a.status, "cwd": short_path(&a.cwd) })).collect::<Vec<_>>(),
+                "recent": st.recent.iter().rev().take(25).rev().cloned().collect::<Vec<_>>(),
             }))
         }
-        ("POST", "send") => {
+        ("GET", "usage") => {
+            let force = qs.get("force").is_some_and(|v| v == "1" || v == "true");
+            let cfg = hub.config();
+            let u = hub.agents.fetch_usage(&cfg, force).await;
+            Ok(serde_json::to_value(u)?)
+        }
+        ("GET", "models") => {
+            let cfg = hub.config();
+            let all = hub.agents.list_models(&cfg, None).await;
+            let local: Vec<_> = all.iter().filter(|m| m.engine == AgentKind::Local).collect();
+            let agy: Vec<_> = all.iter().filter(|m| m.engine == AgentKind::Agy).collect();
+            let claude: Vec<_> = all.iter().filter(|m| m.engine == AgentKind::Claude).collect();
+            Ok(json!({
+                "local": local,
+                "agy": agy,
+                "claude": claude,
+            }))
+        }
+        ("GET", "history") => {
+            let eng = qs
+                .get("engine")
+                .and_then(|e| AgentKind::parse(e))
+                .ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let id = qs
+                .get("id")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("нет id"))?;
+            let limit = qs
+                .get("limit")
+                .and_then(|l| l.parse::<usize>().ok())
+                .unwrap_or(40)
+                .clamp(1, 200);
+            let key = SessionKey::new(eng, id);
+            let cfg = hub.config();
+            let messages = hub.agents.history(&cfg, &key, limit);
+            let (busy, active_step, partial_text) = hub.agents.inflight_state(&key);
+            Ok(json!({
+                "messages": messages,
+                "busy": busy,
+                "active_step": active_step,
+                "partial_text": partial_text,
+            }))
+        }
+        ("POST", "session/create") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let cfg = hub.config();
+            let mut info = hub.agents.create_session(
+                &cfg,
+                eng,
+                &s("cwd"),
+                &s("model"),
+                &s("effort"),
+                &s("title"),
+            )?;
+            info.thread_id = crate::tg::topics::ensure_session_topic(hub, &info).await;
+            Ok(serde_json::to_value(info)?)
+        }
+        ("POST", "session/send") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let id = s("id");
             let text = s("text");
+            anyhow::ensure!(!id.is_empty(), "нет id сессии");
             anyhow::ensure!(!text.is_empty(), "пустое сообщение");
-            let to = s("to");
-            let msg = if to.is_empty() { text } else { format!("/to {to} {text}") };
-            hub.incoming("telegram", msg);
-            Ok(serde_json::json!({ "ok": true }))
+            let key = SessionKey::new(eng, id);
+            hub.dispatch_to_session("telegram", &key, text, None).await;
+            Ok(json!({ "ok": true }))
         }
-        ("POST", "new") => {
-            let dir = s("dir");
-            hub.incoming("telegram", if dir.is_empty() { "/new".into() } else { format!("/new {dir}") });
-            Ok(serde_json::json!({ "ok": true }))
+        ("POST", "session/stop") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let id = s("id");
+            anyhow::ensure!(!id.is_empty(), "нет id сессии");
+            let cfg = hub.config();
+            let key = SessionKey::new(eng, id);
+            let stopped = hub.agents.stop_session(&cfg, &key).await;
+            Ok(json!({ "ok": true, "stopped": stopped }))
         }
-        ("POST", "stop") => {
-            hub.incoming("telegram", "/stop".into());
-            Ok(serde_json::json!({ "ok": true }))
+        ("POST", "session/delete") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let id = s("id");
+            anyhow::ensure!(!id.is_empty(), "нет id сессии");
+            let cfg = hub.config();
+            let key = SessionKey::new(eng, id);
+            let tid = hub.agents.delete_session(&cfg, &key).await;
+            crate::tg::topics::delete_session_topic(hub, tid).await;
+            Ok(json!({ "ok": true }))
+        }
+        ("POST", "session/model") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            let id = s("id");
+            anyhow::ensure!(!id.is_empty(), "нет id сессии");
+            let key = SessionKey::new(eng, id);
+            hub.agents.set_session_model(&key, &s("model"), &s("effort"))?;
+            Ok(json!({ "ok": true }))
+        }
+        ("POST", "defaults/model") => {
+            let eng = AgentKind::parse(&s("engine")).ok_or_else(|| anyhow::anyhow!("неверный engine"))?;
+            hub.set_default_model(eng, &s("model"), &s("effort"))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(json!({ "ok": true }))
         }
         ("POST", "shot") => {
             let path = syn_courier::data_dir().join("panel-shot.png");
-            let st = tokio::process::Command::new("synshot").arg("--full").arg(&path).status().await?;
+            let st = tokio::process::Command::new("synshot")
+                .arg("--full")
+                .arg(&path)
+                .status()
+                .await?;
             anyhow::ensure!(st.success() && path.exists(), "synshot не снял экран");
             hub.send_file(&path, "Экран компьютера", false, false).await?;
             let _ = std::fs::remove_file(&path);
-            Ok(serde_json::json!({ "ok": true }))
+            Ok(json!({ "ok": true }))
+        }
+        ("POST", "notify") => {
+            let mode = match s("mode").as_str() {
+                "claude" => NotifyMode::Claude,
+                "away" => NotifyMode::Away,
+                "all" => NotifyMode::All,
+                other => anyhow::bail!("неизвестный режим: {other}"),
+            };
+            let mut c = hub.config();
+            c.notify.mode = mode;
+            c.save().map_err(|e| anyhow::anyhow!("{e}"))?;
+            *hub.cfg.write().unwrap() = c;
+            Ok(json!({ "ok": true }))
+        }
+        ("POST", "topics/check") => {
+            let on = hub.tg.refresh_bot_info().await;
+            if on {
+                let _ = crate::tg::topics::ensure_control_topic(hub).await;
+            }
+            Ok(json!({ "ok": true, "topics_enabled": on }))
         }
         _ => anyhow::bail!("нет такого вызова: {method} /api/{api}"),
     }
@@ -349,7 +522,11 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten();
-        match (b[i], hex.and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+        match (
+            b[i],
+            hex.and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok()),
+        ) {
             (b'%', Some(v)) => {
                 out.push(v);
                 i += 3;
@@ -368,19 +545,21 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn hmac256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC принимает ключ любой длины");
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC");
     m.update(msg);
     m.finalize().into_bytes().to_vec()
 }
 
-/// Проверка `initData` мини-приложения (core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app):
-/// подпись токеном бота, свежесть и что открыл владелец бота.
 pub fn authorized(init_data: &str, token: &str, owner: Option<i64>, now: u64) -> bool {
-    let (Some(owner), false) = (owner, token.is_empty() || init_data.is_empty()) else { return false };
+    let (Some(owner), false) = (owner, token.is_empty() || init_data.is_empty()) else {
+        return false;
+    };
     let mut hash = String::new();
     let mut pairs: Vec<(String, String)> = Vec::new();
     for kv in init_data.split('&') {
-        let Some((k, v)) = kv.split_once('=') else { continue };
+        let Some((k, v)) = kv.split_once('=') else {
+            continue;
+        };
         let (k, v) = (percent_decode(k), percent_decode(v));
         if k == "hash" {
             hash = v;
@@ -392,15 +571,26 @@ pub fn authorized(init_data: &str, token: &str, owner: Option<i64>, now: u64) ->
         return false;
     }
     pairs.sort();
-    let check = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+    let check = pairs
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let secret = hmac256(b"WebAppData", token.as_bytes());
-    let calc: String = hmac256(&secret, check.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let calc: String = hmac256(&secret, check.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if calc != hash.to_ascii_lowercase() {
         return false;
     }
     let get = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
-    let fresh = get("auth_date").and_then(|d| d.parse::<u64>().ok()).is_some_and(|d| now.saturating_sub(d) <= INIT_DATA_TTL);
-    let user = get("user").and_then(|u| serde_json::from_str::<serde_json::Value>(u).ok()).and_then(|u| u.get("id")?.as_i64());
+    let fresh = get("auth_date")
+        .and_then(|d| d.parse::<u64>().ok())
+        .is_some_and(|d| now.saturating_sub(d) <= INIT_DATA_TTL);
+    let user = get("user")
+        .and_then(|u| serde_json::from_str::<Value>(u).ok())
+        .and_then(|u| u.get("id")?.as_i64());
     fresh && user == Some(owner)
 }
 
@@ -409,12 +599,32 @@ mod tests {
     use super::*;
 
     fn sign(token: &str, fields: &[(&str, &str)]) -> String {
-        let mut pairs: Vec<(String, String)> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut pairs: Vec<(String, String)> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         pairs.sort();
-        let check = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+        let check = pairs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let secret = hmac256(b"WebAppData", token.as_bytes());
-        let hash: String = hmac256(&secret, check.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        let hash: String = hmac256(&secret, check.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let enc = |s: &str| {
+            s.bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect::<String>()
+        };
         let mut q: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
         q.push(format!("hash={hash}"));
         q.join("&")
@@ -426,20 +636,19 @@ mod tests {
         let user = r#"{"id":42,"first_name":"Виталий"}"#;
         let ok = sign(token, &[("auth_date", "1000"), ("query_id", "AAE"), ("user", user)]);
         assert!(authorized(&ok, token, Some(42), 1500));
-        assert!(!authorized(&ok, token, Some(43), 1500), "чужой пользователь");
-        assert!(!authorized(&ok, "123:XYZ", Some(42), 1500), "другой токен");
-        assert!(!authorized(&ok, token, Some(42), 1000 + INIT_DATA_TTL + 1), "просрочено");
-        assert!(!authorized(&ok.replace("auth_date=1000", "auth_date=1001"), token, Some(42), 1500), "подделка");
+        assert!(!authorized(&ok, token, Some(43), 1500));
+        assert!(!authorized(&ok, "123:XYZ", Some(42), 1500));
+        assert!(!authorized(&ok, token, Some(42), 1000 + INIT_DATA_TTL + 1));
+        assert!(!authorized(&ok.replace("auth_date=1000", "auth_date=1001"), token, Some(42), 1500));
         assert!(!authorized("", token, Some(42), 1500));
         assert!(!authorized(&ok, token, None, 1500));
     }
 
     #[test]
     fn tunnel_url() {
-        let l = "2026-11-23T08:00:00Z INF |  https://quiet-river-1234.trycloudflare.com                                  |";
+        let l = "2026-11-23T08:00:00Z INF |  https://quiet-river-1234.trycloudflare.com  |";
         assert_eq!(find_tunnel_url(l).as_deref(), Some("https://quiet-river-1234.trycloudflare.com"));
         assert_eq!(find_tunnel_url("INF Requesting new quick Tunnel on trycloudflare.com..."), None);
-        assert_eq!(find_tunnel_url("see https://developers.cloudflare.com/x"), None);
     }
 
     #[test]

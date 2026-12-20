@@ -2097,6 +2097,17 @@ MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); 
 .courier-claude { background-color: #D9775722; }
 .courier-claude .courier-avatar-icon { icon-color: #D97757; }
 .courier-claude.courier-on { background-color: #D97757; box-shadow: 0 4px 16px #D9775744; }
+.courier-agy { background-color: #4F9CF922; }
+.courier-agy .courier-avatar-icon { icon-color: #4F9CF9; }
+.courier-agy.courier-on { background-color: #4F9CF9; box-shadow: 0 4px 16px #4F9CF944; }
+.courier-local { background-color: #31C45A22; }
+.courier-local .courier-avatar-icon { icon-color: #31C45A; }
+.courier-local.courier-on { background-color: #31C45A; box-shadow: 0 4px 16px #31C45A44; }
+.courier-session-row { padding: 7px 9px; border-radius: 12px; background-color: var(--surface-alt); }
+.courier-session-row.courier-session-active { border-width: 1px; border-color: var(--accent); background-color: var(--accent-soft); }
+.courier-usage-bar { padding: 6px 10px; border-radius: 12px; background-color: var(--surface-alt); }
+.courier-stop-btn { padding: 4px 8px; border-radius: 999px; background-color: #ec394222; }
+.courier-stop-text { font-size: 11px; font-weight: 600; color: #ec3942; }
 .courier-on .courier-avatar-icon { icon-color: #ffffff; }
 .courier-composer {
     padding: 4px 4px 4px 14px;

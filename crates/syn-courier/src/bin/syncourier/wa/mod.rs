@@ -1,12 +1,3 @@
-//! Канал WhatsApp: привязка как связанное устройство (QR-код), разговор
-//! только в чате «Сообщения себе» — всё остальное пропускается.
-//!
-//! Библиотека — `whatsapp-rust` (протокол WhatsApp Web на Rust), сессия —
-//! SQLite в каталоге данных службы (права 600).
-//!
-//! Петля: ответы Курьера тоже приходят как «свои» сообщения в тот же чат.
-//! Номера отправленных запоминаются, эхо по ним пропускается.
-
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,7 +10,6 @@ use whatsapp_rust::wacore_binary::JidExt;
 use crate::hub::Hub;
 
 const ID: &str = "whatsapp";
-/// Сколько номеров своих сообщений помнить для отсева эха.
 const SENT_MAX: usize = 200;
 
 #[derive(Default)]
@@ -33,17 +23,17 @@ fn db_path() -> PathBuf {
     syn_courier::data_dir().join("whatsapp.db")
 }
 
-/// Чат «Сообщения себе»: личный чат со своим номером или своим LID.
 fn is_self_chat(chat: &Jid, client: &Client) -> bool {
     if chat.is_group() {
         return false;
     }
     let me = [client.pn(), client.lid()];
-    me.iter().flatten().any(|j| j.user == chat.user && j.server == chat.server)
+    me.iter()
+        .flatten()
+        .any(|j| j.user == chat.user && j.server == chat.server)
 }
 
 impl WhatsApp {
-    /// Подключиться. `link` — начать привязку (QR) даже без сохранённой сессии.
     pub async fn start(&self, hub: Arc<Hub>, link: bool) {
         let mut h = self.handle.lock().await;
         if h.is_some() {
@@ -74,12 +64,14 @@ impl WhatsApp {
                 });
             }
         }
-        // Файлы сессии — только владельцу.
         protect(&db);
     }
 
     async fn build(&self, hub: Arc<Hub>, db: &std::path::Path) -> anyhow::Result<Bot> {
-        let store = SqliteStore::new(db.to_string_lossy().as_ref()).await.map_err(|e| anyhow::anyhow!("{e}")).context("хранилище сессии")?;
+        let store = SqliteStore::new(db.to_string_lossy().as_ref())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+            .context("хранилище сессии")?;
         let (h1, h2, h3, h4) = (hub.clone(), hub.clone(), hub.clone(), hub.clone());
         let sent = self.sent.clone();
         let bot = Bot::builder()
@@ -97,7 +89,10 @@ impl WhatsApp {
             .on_connected(move |client| {
                 let hub = h2.clone();
                 async move {
-                    let account = client.pn().map(|j| format!("+{}", j.user)).or_else(|| client.lid().map(|j| j.user.to_string()));
+                    let account = client
+                        .pn()
+                        .map(|j| format!("+{}", j.user))
+                        .or_else(|| client.lid().map(|j| j.user.to_string()));
                     tracing::info!("WhatsApp подключён: {}", account.clone().unwrap_or_default());
                     hub.set_channel(ID, |c| {
                         c.state = ChannelState::Online;
@@ -135,13 +130,11 @@ impl WhatsApp {
                             return;
                         }
                     }
-                    // Только новые: история и очередь за время простоя службы — мимо.
                     let ts = ctx.info.timestamp.timestamp_millis().max(0) as u64;
                     if !fresh(ts) {
                         return;
                     }
                     let Some(text) = ctx.message.text_content() else {
-                        // Вложения; служебные (ключи, синхронизация, реакции) — молча.
                         incoming_media(&hub, &ctx).await;
                         return;
                     };
@@ -158,11 +151,22 @@ impl WhatsApp {
         Ok(bot)
     }
 
-    /// Написать в чат «Сообщения себе».
     pub async fn send_self(&self, text: &str) -> anyhow::Result<()> {
-        let client = self.client.lock().unwrap().clone().context("WhatsApp не подключён")?;
-        let me = client.pn().or_else(|| client.lid()).context("свой номер неизвестен")?.to_non_ad();
-        let r = client.send_message(&me, wa::Message::text(text)).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = self
+            .client
+            .lock()
+            .unwrap()
+            .clone()
+            .context("WhatsApp не подключён")?;
+        let me = client
+            .pn()
+            .or_else(|| client.lid())
+            .context("свой номер неизвестен")?
+            .to_non_ad();
+        let r = client
+            .send_message(&me, wa::Message::text(text))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut s = self.sent.lock().unwrap();
         s.push_back(r.message_id);
         while s.len() > SENT_MAX {
@@ -171,15 +175,32 @@ impl WhatsApp {
         Ok(())
     }
 
-    /// Отправить файл в «Сообщения себе»: картинка, видео, аудио (голосовое — `voice`), иначе документ.
-    pub async fn send_file_self(&self, path: &std::path::Path, caption: &str, voice: bool, as_file: bool) -> anyhow::Result<()> {
+    pub async fn send_file_self(
+        &self,
+        path: &std::path::Path,
+        caption: &str,
+        voice: bool,
+        as_file: bool,
+    ) -> anyhow::Result<()> {
         use whatsapp_rust::download::MediaType;
-        let client = self.client.lock().unwrap().clone().context("WhatsApp не подключён")?;
-        let me = client.pn().or_else(|| client.lid()).context("свой номер неизвестен")?.to_non_ad();
+        let client = self
+            .client
+            .lock()
+            .unwrap()
+            .clone()
+            .context("WhatsApp не подключён")?;
+        let me = client
+            .pn()
+            .or_else(|| client.lid())
+            .context("свой номер неизвестен")?
+            .to_non_ad();
         let data = std::fs::read(path).with_context(|| path.display().to_string())?;
         anyhow::ensure!(data.len() <= 100 * 1024 * 1024, "файл больше 100 МБ");
         let mime = crate::media::mime_for(path).to_string();
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "файл".into());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "файл".into());
         let caption = (!caption.trim().is_empty()).then(|| caption.trim().to_string());
         let kind = if as_file && !voice {
             MediaType::Document
@@ -192,8 +213,15 @@ impl WhatsApp {
         } else {
             MediaType::Document
         };
-        let seconds = if matches!(kind, MediaType::Audio | MediaType::Video) { Some(crate::media::duration_secs(path).await) } else { None };
-        let up = client.upload(data, kind, Default::default()).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let seconds = if matches!(kind, MediaType::Audio | MediaType::Video) {
+            Some(crate::media::duration_secs(path).await)
+        } else {
+            None
+        };
+        let up = client
+            .upload(data, kind, Default::default())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut msg = wa::Message::default();
         match kind {
             MediaType::Image => {
@@ -235,7 +263,11 @@ impl WhatsApp {
                     file_sha256: Some(up.file_sha256.to_vec()),
                     file_length: Some(up.file_length),
                     media_key_timestamp: Some(up.media_key_timestamp),
-                    mimetype: Some(if voice { "audio/ogg; codecs=opus".into() } else { mime }),
+                    mimetype: Some(if voice {
+                        "audio/ogg; codecs=opus".into()
+                    } else {
+                        mime
+                    }),
                     streaming_sidecar: up.streaming_sidecar,
                     seconds,
                     ptt: Some(voice),
@@ -259,7 +291,10 @@ impl WhatsApp {
                 })
             }
         }
-        let r = client.send_message(&me, msg).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let r = client
+            .send_message(&me, msg)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut s = self.sent.lock().unwrap();
         s.push_back(r.message_id);
         while s.len() > SENT_MAX {
@@ -268,7 +303,6 @@ impl WhatsApp {
         Ok(())
     }
 
-    /// Отвязать: выйти из учётной записи и стереть сессию.
     pub async fn unlink(&self, hub: &Arc<Hub>) {
         let client = self.client.lock().unwrap().take();
         if let Some(c) = client {
@@ -296,27 +330,64 @@ impl WhatsApp {
     }
 }
 
-/// Вложение из чата: сохранить; голосовое — распознать; Claude — путь и подпись.
 async fn incoming_media(hub: &Arc<Hub>, ctx: &MessageContext) {
     let base = ctx.message.get_base_message();
     let client = &ctx.client;
-    // (байты, имя файла, подпись, что это, голосовое)
-    let got: Option<(anyhow::Result<Vec<u8>>, String, String, &str, bool)> = if let Some(m) = base.image_message.as_option() {
-        Some((client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")), format!("фото.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))), m.caption.clone().unwrap_or_default(), "фото", false))
-    } else if let Some(m) = base.video_message.as_option() {
-        Some((client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")), format!("видео.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))), m.caption.clone().unwrap_or_default(), "видео", false))
-    } else if let Some(m) = base.document_message.as_option() {
-        let name = m.file_name.clone().unwrap_or_else(|| format!("документ.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))));
-        Some((client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")), name, m.caption.clone().unwrap_or_default(), "документ", false))
-    } else if let Some(m) = base.audio_message.as_option() {
-        let voice = m.ptt.unwrap_or(false);
-        Some((client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")), format!("{}.{}", if voice { "голосовое" } else { "аудио" }, crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))), String::new(), if voice { "голосовое" } else { "аудио" }, voice))
-    } else if let Some(m) = base.sticker_message.as_option() {
-        Some((client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")), "стикер.webp".into(), String::new(), "стикер", false))
-    } else {
-        None
+    let got: Option<(anyhow::Result<Vec<u8>>, String, String, &str, bool)> =
+        if let Some(m) = base.image_message.as_option() {
+            Some((
+                client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")),
+                format!("фото.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))),
+                m.caption.clone().unwrap_or_default(),
+                "фото",
+                false,
+            ))
+        } else if let Some(m) = base.video_message.as_option() {
+            Some((
+                client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")),
+                format!("видео.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))),
+                m.caption.clone().unwrap_or_default(),
+                "видео",
+                false,
+            ))
+        } else if let Some(m) = base.document_message.as_option() {
+            let name = m.file_name.clone().unwrap_or_else(|| {
+                format!("документ.{}", crate::media::ext_for(m.mimetype.as_deref().unwrap_or("")))
+            });
+            Some((
+                client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")),
+                name,
+                m.caption.clone().unwrap_or_default(),
+                "документ",
+                false,
+            ))
+        } else if let Some(m) = base.audio_message.as_option() {
+            let voice = m.ptt.unwrap_or(false);
+            Some((
+                client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")),
+                format!(
+                    "{}.{}",
+                    if voice { "голосовое" } else { "аудио" },
+                    crate::media::ext_for(m.mimetype.as_deref().unwrap_or(""))
+                ),
+                String::new(),
+                if voice { "голосовое" } else { "аудио" },
+                voice,
+            ))
+        } else if let Some(m) = base.sticker_message.as_option() {
+            Some((
+                client.download(m).await.map_err(|e| anyhow::anyhow!("{e}")),
+                "стикер.webp".into(),
+                String::new(),
+                "стикер",
+                false,
+            ))
+        } else {
+            None
+        };
+    let Some((bytes, name, caption, what, voice)) = got else {
+        return;
     };
-    let Some((bytes, name, caption, what, voice)) = got else { return };
     let bytes = match bytes {
         Ok(b) => b,
         Err(e) => {
@@ -324,21 +395,24 @@ async fn incoming_media(hub: &Arc<Hub>, ctx: &MessageContext) {
             return;
         }
     };
-    crate::media::deliver(hub, ID, &bytes, &name, &caption, what, voice).await;
+    crate::media::deliver(hub, ID, None, &bytes, &name, &caption, what, voice).await;
 }
 
-/// Предел возраста сообщения: старше — не разбирать (часть истории).
 const MAX_AGE_MS: u64 = 10 * 60 * 1000;
 
 fn last_file() -> PathBuf {
     syn_courier::data_dir().join("whatsapp.last")
 }
 
-/// Новое ли сообщение: не старше [`MAX_AGE_MS`] и позже последнего разобранного (оно запоминается).
 fn fresh(ts: u64) -> bool {
     static LAST: Mutex<Option<u64>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    let prev = *last.get_or_insert_with(|| std::fs::read_to_string(last_file()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0));
+    let prev = *last.get_or_insert_with(|| {
+        std::fs::read_to_string(last_file())
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    });
     if !is_fresh(ts, prev, crate::hub::now_ms()) {
         return false;
     }
@@ -367,7 +441,7 @@ mod tests {
     fn freshness() {
         let now = 1_000_000_000u64;
         assert!(super::is_fresh(now - 1000, 0, now));
-        assert!(!super::is_fresh(now - 3_600_000, 0, now), "история — мимо");
-        assert!(!super::is_fresh(now - 1000, now - 500, now), "уже разобранное — мимо");
+        assert!(!super::is_fresh(now - 3_600_000, 0, now));
+        assert!(!super::is_fresh(now - 1000, now - 500, now));
     }
 }
