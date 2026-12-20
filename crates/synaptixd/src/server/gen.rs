@@ -49,6 +49,7 @@ pub fn image(mgr: &Arc<Manager>, model: &str, prompt: String, p: ImageParams, pr
         init: p.init.map(PathBuf::from),
         strength: p.strength,
         quant: None,
+        magic_prompt: mp.bool("magic_prompt"),
     };
     mgr.clear_device(&model, crate::DeviceKind::Cuda, "генерация картинки");
     // `run` может повторить вызов — ход через RefCell.
