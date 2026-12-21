@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::RepoPolicy;
+use crate::index::walk_kept;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrateInfo {
     pub name: String,
@@ -12,26 +15,10 @@ pub struct CrateInfo {
 
 pub fn discover_crates(repo_root: &Path) -> Vec<CrateInfo> {
     let mut manifests = Vec::new();
-    let root_toml = repo_root.join("Cargo.toml");
-    if root_toml.is_file() {
-        if let Ok(text) = std::fs::read_to_string(&root_toml) {
-            if let Ok(doc) = toml::from_str::<toml::Value>(&text) {
-                if let Some(members) = doc
-                    .get("workspace")
-                    .and_then(|w| w.get("members"))
-                    .and_then(|m| m.as_array())
-                {
-                    for m in members {
-                        if let Some(s) = m.as_str() {
-                            expand_member(repo_root, s, &mut manifests);
-                        }
-                    }
-                }
-                if doc.get("package").is_some() {
-                    manifests.push(root_toml);
-                }
-            }
-        }
+    let policy = RepoPolicy::load(repo_root);
+    let workspaces = walk_kept(repo_root, &policy, |p| p.is_file() && p.file_name().is_some_and(|n| n == "Cargo.toml"));
+    for ws_toml in workspaces {
+        add_workspace(&ws_toml, &mut manifests);
     }
     manifests.sort();
     manifests.dedup();
@@ -113,16 +100,7 @@ pub fn crate_dep_map(crates: &[CrateInfo]) -> BTreeMap<String, Vec<String>> {
 pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>> {
     let crates = discover_crates(repo_root);
     let known: BTreeSet<String> = crates.iter().map(|c| c.name.clone()).collect();
-    let ws_root: toml::Value = std::fs::read_to_string(repo_root.join("Cargo.toml"))
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or(toml::Value::Table(Default::default()));
     let empty = toml::map::Map::new();
-    let ws_deps = ws_root
-        .get("workspace")
-        .and_then(|w| w.get("dependencies"))
-        .and_then(|d| d.as_table())
-        .unwrap_or(&empty);
     let mut by_ext: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in &crates {
         let mpath = if c.rel_root.is_empty() {
@@ -132,6 +110,12 @@ pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>>
         };
         let Ok(text) = std::fs::read_to_string(&mpath) else { continue };
         let Ok(doc) = toml::from_str::<toml::Value>(&text) else { continue };
+        let ws_root = nearest_workspace(repo_root, &mpath);
+        let ws_deps = ws_root
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"))
+            .and_then(|d| d.as_table())
+            .unwrap_or(&empty);
         for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
             let Some(tbl) = doc.get(section).and_then(|d| d.as_table()) else {
                 continue;
@@ -159,6 +143,36 @@ pub fn discover_external_deps(repo_root: &Path) -> BTreeMap<String, Vec<String>>
         .into_iter()
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect()
+}
+
+fn nearest_workspace(repo_root: &Path, manifest: &Path) -> toml::Value {
+    let mut dir = manifest.parent();
+    while let Some(d) = dir {
+        let doc = std::fs::read_to_string(d.join("Cargo.toml")).ok().and_then(|t| toml::from_str::<toml::Value>(&t).ok());
+        if let Some(doc) = doc.filter(|v| v.get("workspace").is_some()) {
+            return doc;
+        }
+        if d == repo_root {
+            break;
+        }
+        dir = d.parent();
+    }
+    toml::Value::Table(Default::default())
+}
+
+fn add_workspace(toml_path: &Path, manifests: &mut Vec<PathBuf>) {
+    let Some(dir) = toml_path.parent() else { return };
+    let Ok(text) = std::fs::read_to_string(toml_path) else { return };
+    let Ok(doc) = toml::from_str::<toml::Value>(&text) else { return };
+    let Some(ws) = doc.get("workspace") else { return };
+    if let Some(members) = ws.get("members").and_then(|m| m.as_array()) {
+        for s in members.iter().filter_map(|m| m.as_str()) {
+            expand_member(dir, s, manifests);
+        }
+    }
+    if doc.get("package").is_some() {
+        manifests.push(toml_path.to_path_buf());
+    }
 }
 
 fn expand_member(repo_root: &Path, pattern: &str, out: &mut Vec<PathBuf>) {

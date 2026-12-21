@@ -63,6 +63,7 @@ pub fn sync_repo(
 ) -> Result<SyncReport> {
     let policy = RepoPolicy::load(repo_root);
     let crates = discover_crates(repo_root);
+    let old_crates = store.load_crates()?;
     store.replace_crates(&crates)?;
     let stamps = store.file_stamps()?;
     let files = walk_code_files(repo_root, &policy);
@@ -81,10 +82,12 @@ pub fn sync_repo(
         live.insert(rel.clone());
         let Some((mtime_ns, size)) = file_stamp(&abs) else { continue };
         let prev = stamps.get(&rel);
-        if prev.is_some_and(|p| p.mtime_ns == mtime_ns && p.size_bytes == size) {
+        let moved = resolve_crate_for_file(&rel, &old_crates) != resolve_crate_for_file(&rel, &crates);
+        if !moved && prev.is_some_and(|p| p.mtime_ns == mtime_ns && p.size_bytes == size) {
             continue;
         }
-        dirty.push(Candidate { abs, rel, mtime_ns, size, prev_hash: prev.map(|p| p.blake3.clone()) });
+        let prev_hash = if moved { None } else { prev.map(|p| p.blake3.clone()) };
+        dirty.push(Candidate { abs, rel, mtime_ns, size, prev_hash });
     }
     for old in stamps.keys().filter(|p| !live.contains(*p)) {
         let removed = store.delete_file(old)?;
@@ -209,7 +212,7 @@ pub fn embed_pending(store: &mut Store, vectors: &mut Option<VectorIndex>, bridg
     Ok(done)
 }
 
-fn walk_kept(repo_root: &Path, policy: &RepoPolicy, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+pub fn walk_kept(repo_root: &Path, policy: &RepoPolicy, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let exclude: HashSet<&str> = policy.exclude_dirs.iter().map(String::as_str).collect();
     let walker = WalkBuilder::new(repo_root).hidden(true).git_ignore(true).git_global(true).git_exclude(true).build();
     let mut out: Vec<PathBuf> = walker
