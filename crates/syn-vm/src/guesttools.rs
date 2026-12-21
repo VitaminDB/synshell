@@ -31,22 +31,33 @@ pub fn iso_path() -> PathBuf {
 }
 
 pub fn blk_dir() -> Option<PathBuf> {
+    blk_dir_for(false)
+}
+
+pub fn blk_dir_for(win7: bool) -> Option<PathBuf> {
+    let sub = if win7 { "win7/syn-blk" } else { "win10/syn-blk" };
     let mut c: Vec<PathBuf> = Vec::new();
     if let Some(r) = systems_root() {
-        c.push(r.join("win10/syn-blk"));
+        c.push(r.join(sub));
     }
-    c.push(PathBuf::from("/usr/share/syn-virt/guest-tools/win10/syn-blk"));
-    c.push(PathBuf::from("/usr/share/syn-virt/syn-blk"));
-    c.push(PathBuf::from("/usr/share/syn-gpu/syn-blk"));
+    c.push(PathBuf::from(format!("/usr/share/syn-virt/guest-tools/{sub}")));
+    if !win7 {
+        c.push(PathBuf::from("/usr/share/syn-virt/syn-blk"));
+        c.push(PathBuf::from("/usr/share/syn-gpu/syn-blk"));
+    }
     if let Some(h) = crate::qemu::user_home_dir() {
-        c.push(h.join(".local/share/syn-virt/guest-tools/win10/syn-blk"));
-        c.push(h.join(".local/share/syn-virt/syn-blk"));
+        c.push(h.join(format!(".local/share/syn-virt/guest-tools/{sub}")));
+        if !win7 {
+            c.push(h.join(".local/share/syn-virt/syn-blk"));
+        }
     }
     for b in [crate::synblk::bin(), crate::qemu::syn_gpu_bin()].into_iter().flatten() {
         if let Ok(real) = std::fs::canonicalize(b) {
             if let Some(root) = real.parent().and_then(Path::parent).and_then(Path::parent) {
-                c.push(root.join("out/guest-tools/win10/syn-blk"));
-                c.push(root.join("out/syn-blk"));
+                c.push(root.join(format!("out/guest-tools/{sub}")));
+                if !win7 {
+                    c.push(root.join("out/syn-blk"));
+                }
             }
         }
     }
@@ -151,7 +162,8 @@ pub fn iso() -> Result<PathBuf> {
     let systems = systems_root();
     // Прежние части (пока syn-virt не кладёт каталоги систем): драйвер и образ syn-gpu.
     let serial = if systems.as_ref().is_some_and(|r| r.join("win10/syn-vm-serial").is_dir()) { None } else { serial_dir() };
-    let blk = if systems.as_ref().is_some_and(|r| r.join("win10/syn-blk").is_dir()) { None } else { blk_dir() };
+    let blk = if systems.as_ref().is_some_and(|r| r.join("win10/syn-blk").is_dir()) { None } else { blk_dir_for(false) };
+    let blk7 = if systems.as_ref().is_some_and(|r| r.join("win7/syn-blk").is_dir()) { None } else { blk_dir_for(true) };
     let gpu = if systems.as_ref().is_some_and(|r| r.join("win10/syn-gpu").is_dir()) { None } else { crate::gputools::iso() };
     // Отпечаток частей: пути, времена изменения, скрипты.
     let mut stamp = format!("v2\n{}\n{}\n", agent.display(), mtime(&agent));
@@ -166,6 +178,9 @@ pub fn iso() -> Result<PathBuf> {
         stamp += &format!("{}\n{}\n{}\n", d.display(), mtime(&d.join("syn-vm-serial.sys")), mtime(&d.join("syn-vm-serial.inf")));
     }
     if let Some(d) = &blk {
+        stamp += &format!("{}\n{}\n{}\n", d.display(), mtime(&d.join("syn-blk.sys")), mtime(&d.join("syn-blk.inf")));
+    }
+    if let Some(d) = &blk7 {
         stamp += &format!("{}\n{}\n{}\n", d.display(), mtime(&d.join("syn-blk.sys")), mtime(&d.join("syn-blk.inf")));
     }
     if let Some(g) = &gpu {
@@ -220,6 +235,15 @@ pub fn iso() -> Result<PathBuf> {
         let to = stage.join("win10/syn-blk");
         std::fs::create_dir_all(&to)?;
         for f in ["syn-blk.sys", "syn-blk.inf", "syn-blk.cat", "syn-virt-test.cer"] {
+            if d.join(f).is_file() {
+                std::fs::copy(d.join(f), to.join(f))?;
+            }
+        }
+    }
+    if let Some(d) = &blk7 {
+        let to = stage.join("win7/syn-blk");
+        std::fs::create_dir_all(&to)?;
+        for f in ["syn-blk.sys", "syn-blk.inf", "syn-blk.cat", "syn-test.cer"] {
             if d.join(f).is_file() {
                 std::fs::copy(d.join(f), to.join(f))?;
             }

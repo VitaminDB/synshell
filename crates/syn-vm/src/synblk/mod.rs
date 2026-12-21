@@ -33,6 +33,23 @@ pub fn bin() -> Option<PathBuf> {
     c.into_iter().find(|p| ok(p))
 }
 
+pub fn has_bios_rom() -> bool {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(b) = bin() {
+        if let Some(d) = b.parent() {
+            paths.push(d.join("syn-blk-bios.bin"));
+        }
+        if let Ok(real) = std::fs::canonicalize(&b) {
+            if let Some(d) = real.parent() {
+                paths.push(d.join("syn-blk-bios.bin"));
+            }
+        }
+    }
+    paths.push(PathBuf::from("/usr/lib/syn-blk/syn-blk-bios.bin"));
+    paths.push(PathBuf::from("/usr/lib/syn-gpu/syn-blk-bios.bin"));
+    paths.into_iter().any(|p| p.is_file())
+}
+
 pub fn sock_path(vm: &Vm, idx: usize) -> PathBuf {
     vm.run_dir().join(format!("syn-blk-{idx}.sock"))
 }

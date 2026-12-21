@@ -989,7 +989,7 @@
 "none (O_DIRECT)" = "none (O_DIRECT)"
 "Кеш syn-blk" = "Pamięć podręczna syn-blk"
 "writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — przez pamięć podręczną hosta, none — bezpośrednie I/O (O_DIRECT)"
-"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — szybki własny dysk (wymaga sterownika i UEFI bez Secure Boot); SATA działa wszędzie"
+"syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде" = "syn-blk — szybki własny dysk (wymaga sterownika, BIOS lub UEFI bez Secure Boot); SATA działa wszędzie"
 "Перевести на syn-blk" = "Przełącz na syn-blk"
 "Перевести на SATA" = "Przełącz na SATA"
 "Перевод диска…" = "Przełączanie dysku…"

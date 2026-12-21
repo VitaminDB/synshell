@@ -100,7 +100,31 @@ try {
     }
 
     # 5b. Драйвер паравиртуального диска syn-blk (загрузочный, start=boot).
-    $HaveBlk = Test-Path (Join-Path $S 'win10\syn-blk\syn-blk.inf')
+    $IsWin7 = ([Environment]::OSVersion.Version.Major -eq 6 -and [Environment]::OSVersion.Version.Minor -eq 1)
+    $HaveBlk7 = $IsWin7 -and (Test-Path (Join-Path $S 'win7\syn-blk\syn-blk.inf'))
+    $HaveBlk = (-not $IsWin7) -and (Test-Path (Join-Path $S 'win10\syn-blk\syn-blk.inf'))
+    if ($HaveBlk7) {
+        $DrvBlk = Join-Path $S 'win7\syn-blk'
+        certutil -addstore -f Root (Join-Path $DrvBlk 'syn-test.cer') | Out-Null
+        certutil -addstore -f TrustedPublisher (Join-Path $DrvBlk 'syn-test.cer') | Out-Null
+        $out = cmd /c ('pnputil -a "' + (Join-Path $DrvBlk 'syn-blk.inf') + '"') 2>&1 | Out-String
+        $pnp = $LASTEXITCODE
+        Log ("драйвер syn-blk (Win7): pnputil код $pnp`n" + $out.Trim())
+        if ($pnp -ne 0 -and $pnp -ne 3010) { Fail "pnputil syn-blk: код $pnp" }
+        Copy-Item -Force (Join-Path $DrvBlk 'syn-blk.sys') 'C:\Windows\System32\drivers\syn-blk.sys'
+        if (Get-Service syn-blk -ErrorAction SilentlyContinue) {
+            sc.exe config syn-blk binPath= 'System32\drivers\syn-blk.sys' start= boot group= 'SCSI miniport' | Out-Null
+        } else {
+            sc.exe create syn-blk binPath= 'System32\drivers\syn-blk.sys' type= kernel start= boot group= 'SCSI miniport' | Out-Null
+        }
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Services\syn-blk\Parameters\PnpInterface' /v 5 /t REG_DWORD /d 1 /f | Out-Null
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Services\syn-blk\Parameters' /v BusType /t REG_DWORD /d 10 /f | Out-Null
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e' /v Service /t REG_SZ /d syn-blk /f | Out-Null
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e' /v ClassGUID /t REG_SZ /d '{4D36E97B-E325-11CE-BFC1-08002BE10318}' /f | Out-Null
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e&subsys_00021b36' /v Service /t REG_SZ /d syn-blk /f | Out-Null
+        reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e&subsys_00021b36' /v ClassGUID /t REG_SZ /d '{4D36E97B-E325-11CE-BFC1-08002BE10318}' /f | Out-Null
+        if ($pnp -eq 3010) { $NeedReboot = $true }
+    }
     if ($HaveBlk) {
         $DrvBlk = Join-Path $Data 'driver-blk'
         if (Test-Path $DrvBlk) { Remove-Item -Recurse -Force $DrvBlk }

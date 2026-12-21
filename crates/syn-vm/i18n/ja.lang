@@ -983,7 +983,7 @@
 "none (O_DIRECT)" = "none (O_DIRECT)"
 "Кеш syn-blk" = "syn-blk キャッシュ"
 "writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — ホストキャッシュ経由、none — 直接 I/O (O_DIRECT)"
-"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — 高速ネイティブディスク (ドライバと Secure Boot 無効の UEFI が必要); SATA はどこでも動作"
+"syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде" = "syn-blk — 高速ネイティブディスク (ドライバおよび BIOS または Secure Boot 無効の UEFI が必要); SATA はどこでも動作"
 "Перевести на syn-blk" = "syn-blk に切り替え"
 "Перевести на SATA" = "SATA に切り替え"
 "Перевод диска…" = "ディスクを移行中…"

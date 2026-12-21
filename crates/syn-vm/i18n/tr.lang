@@ -986,7 +986,7 @@
 "none (O_DIRECT)" = "none (O_DIRECT)"
 "Кеш syn-blk" = "syn-blk önbelleği"
 "writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — ana makine önbelleği üzerinden, none — doğrudan G/Ç (O_DIRECT)"
-"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — hızlı yerel disk (sürücü ve Secure Boot olmadan UEFI gerekir); SATA her yerde çalışır"
+"syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде" = "syn-blk — hızlı yerel disk (sürücü, BIOS veya Secure Boot olmadan UEFI gerekir); SATA her yerde çalışır"
 "Перевести на syn-blk" = "syn-blk'ye geçir"
 "Перевести на SATA" = "SATA'ya geçir"
 "Перевод диска…" = "Disk geçiriliyor…"

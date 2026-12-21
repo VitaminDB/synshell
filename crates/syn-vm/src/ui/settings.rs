@@ -250,7 +250,7 @@ fn disks(st: St, vm: &Vm) -> W {
             d.bus = None;
         }
     }));
-    rows.push(row(t!("Подключение"), t!("syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде"), bus));
+    rows.push(row(t!("Подключение"), t!("syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде"), bus));
     if vm.has_syn_blk() {
         let cache = dropdown(&model::SynBlkCache::ALL, vm.syn_blk_cache, model::SynBlkCache::title, |c| format!("{c:?}"), 200.0, move |c| {
             state::edit(st, |v| v.syn_blk_cache = c);

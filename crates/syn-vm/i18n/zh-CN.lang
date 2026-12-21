@@ -983,7 +983,7 @@
 "none (O_DIRECT)" = "none (O_DIRECT)"
 "Кеш syn-blk" = "syn-blk 缓存"
 "writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — 经由主机缓存，none — 直接 I/O (O_DIRECT)"
-"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — 自研高速磁盘（需要驱动和关闭安全启动的 UEFI）；SATA 通用"
+"syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде" = "syn-blk — 自研高速磁盘（需要驱动和 BIOS 或关闭安全启动的 UEFI）；SATA 通用"
 "Перевести на syn-blk" = "切换到 syn-blk"
 "Перевести на SATA" = "切换到 SATA"
 "Перевод диска…" = "正在切换磁盘…"

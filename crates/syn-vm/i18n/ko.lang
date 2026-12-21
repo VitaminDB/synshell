@@ -983,7 +983,7 @@
 "none (O_DIRECT)" = "none (O_DIRECT)"
 "Кеш syn-blk" = "syn-blk 캐시"
 "writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — 호스트 캐시 사용, none — 직접 I/O (O_DIRECT)"
-"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — 빠른 자체 디스크 (드라이버 및 Secure Boot 없는 UEFI 필요); SATA는 어디서나 작동"
+"syn-blk — свой быстрый диск (нужен драйвер, BIOS или UEFI без Secure Boot); SATA работает везде" = "syn-blk — 빠른 자체 디스크 (드라이버 및 BIOS 또는 Secure Boot 없는 UEFI 필요); SATA는 어디서나 작동"
 "Перевести на syn-blk" = "syn-blk로 전환"
 "Перевести на SATA" = "SATA로 전환"
 "Перевод диска…" = "디스크 전환 중…"

@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use syngui::t;
 
-use crate::model::{self, DiskBus, Firmware, Vm};
+use crate::model::{self, DiskBus, Firmware, OsKind, Vm};
 use crate::{agent, cli, guesttools, qemu, qga, qmp, snapshot, synblk};
 
 pub struct MigrateOpts {
@@ -43,8 +43,74 @@ fn ps(vm: &Vm, script: &str, timeout: Duration) -> Result<(i32, String)> {
     Ok((r.code, out))
 }
 
+fn install_syn_blk_win7(vm: &Vm, step: &dyn Fn(String)) -> Result<()> {
+    let dir = guesttools::blk_dir_for(true).context(t!(
+        "Нет драйвера syn-blk.sys для Windows 7 (выполните tools/build-blk-win7.sh в syn-virt)"
+    ))?;
+    step(t!("Копирование драйвера syn-blk (Windows 7) в гостя…"));
+    let (c, out) = ps(
+        vm,
+        r"New-Item -ItemType Directory -Force C:\Windows\Temp\syn-blk-drv | Out-Null; Remove-Item C:\Windows\Temp\syn-blk-drv\* -Force -EA 0",
+        Duration::from_secs(30),
+    )?;
+    if c != 0 {
+        bail!("{}", t!("не удалось подготовить каталог драйвера в госте: {out}", out = out));
+    }
+    for name in ["syn-blk.inf", "syn-blk.sys", "syn-blk.cat", "syn-test.cer"] {
+        let src = dir.join(name);
+        if !src.is_file() {
+            bail!("{}", t!("в пакете драйвера нет {f}", f = src.display()));
+        }
+        qga::push(vm, &src, &format!(r"C:\Windows\Temp\syn-blk-drv\{name}"))?;
+    }
+    step(t!("Установка syn-blk.sys для Windows 7 и включение загрузочного старта (start=0)…"));
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$Drv = 'C:\Windows\Temp\syn-blk-drv'
+certutil -addstore -f Root (Join-Path $Drv 'syn-test.cer') | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Error "certutil Root: код $LASTEXITCODE"; exit 2 }
+certutil -addstore -f TrustedPublisher (Join-Path $Drv 'syn-test.cer') | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Error "certutil TrustedPublisher: код $LASTEXITCODE"; exit 2 }
+$bcd = (bcdedit /enum '{current}') -join "`n"
+if ($bcd -notmatch 'testsigning\s+(Yes|Да)') {
+    bcdedit /set testsigning on | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Error "bcdedit /set testsigning on: код $LASTEXITCODE"; exit 3 }
+}
+$pnpOut = cmd /c ('pnputil -a "' + (Join-Path $Drv 'syn-blk.inf') + '"') 2>&1 | Out-String
+$pnp = $LASTEXITCODE
+if ($pnp -ne 0 -and $pnp -ne 3010) { Write-Error "pnputil код ${pnp}: $pnpOut"; exit 5 }
+Copy-Item -Force (Join-Path $Drv 'syn-blk.sys') 'C:\Windows\System32\drivers\syn-blk.sys'
+$svc = Get-Service syn-blk -EA 0
+if (-not $svc) {
+    sc.exe create syn-blk binPath= 'System32\drivers\syn-blk.sys' type= kernel start= boot group= 'SCSI miniport' | Out-Null
+} else {
+    sc.exe config syn-blk binPath= 'System32\drivers\syn-blk.sys' start= boot group= 'SCSI miniport' | Out-Null
+}
+reg add 'HKLM\SYSTEM\CurrentControlSet\Services\syn-blk\Parameters\PnpInterface' /v 5 /t REG_DWORD /d 1 /f | Out-Null
+reg add 'HKLM\SYSTEM\CurrentControlSet\Services\syn-blk\Parameters' /v BusType /t REG_DWORD /d 10 /f | Out-Null
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e' /v Service /t REG_SZ /d syn-blk /f | Out-Null
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e' /v ClassGUID /t REG_SZ /d '{4D36E97B-E325-11CE-BFC1-08002BE10318}' /f | Out-Null
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e&subsys_00021b36' /v Service /t REG_SZ /d syn-blk /f | Out-Null
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\pci#ven_1b36&dev_f00e&subsys_00021b36' /v ClassGUID /t REG_SZ /d '{4D36E97B-E325-11CE-BFC1-08002BE10318}' /f | Out-Null
+$qc = (sc.exe qc syn-blk 2>&1 | Out-String)
+if ($LASTEXITCODE -ne 0 -or ($qc -notmatch 'BOOT_START' -and $qc -notmatch 'START_TYPE\s*:\s*0')) {
+    Write-Error "служба syn-blk не в режиме BOOT_START: $qc"
+    exit 6
+}
+Write-Output 'SYN_BLK_DRIVER_OK'
+"#;
+    let (code, out) = ps(vm, script, Duration::from_secs(120))?;
+    if code != 0 || !out.contains("SYN_BLK_DRIVER_OK") {
+        bail!("{}", t!("не удалось установить драйвер syn-blk (код {code}): {out}", code = code, out = out));
+    }
+    Ok(())
+}
+
 fn install_syn_blk_driver(vm: &Vm, step: &dyn Fn(String)) -> Result<()> {
-    let dir = guesttools::blk_dir().context(t!(
+    if vm.os == OsKind::Windows7 {
+        return install_syn_blk_win7(vm, step);
+    }
+    let dir = guesttools::blk_dir_for(false).context(t!(
         "Нет драйвера syn-blk.sys (выполните tools/make-guest-tools.sh в syn-virt или проверьте /usr/share/syn-virt/guest-tools/win10/syn-blk)"
     ))?;
     step(t!("Копирование драйвера syn-blk в гостя…"));
@@ -125,28 +191,52 @@ fn verify_disk_after_boot(vm: &Vm, disk_idx: usize, target: DiskBus) -> Result<S
     if !vm.os.is_windows() {
         return Ok(t!("агент отвечает"));
     }
-    let script = format!(
-        "$d = Get-Disk -EA 0 | Sort-Object Number; $d | ForEach-Object {{ \"$($_.Number)|$($_.FriendlyName)|$($_.BusType)\" }}"
+    let script = concat!(
+        "if (Get-Command Get-Disk -EA 0) { ",
+        "Get-Disk -EA 0 | Sort-Object Number | ForEach-Object { \"$($_.Number)|$($_.FriendlyName)|$($_.BusType)\" } ",
+        "} else { ",
+        "Get-WmiObject Win32_DiskDrive | Sort-Object Index | ForEach-Object { ",
+        "$m = if ($_.Model) { $_.Model } elseif ($_.Caption) { $_.Caption } else { $_.PNPDeviceID }; ",
+        "\"$($_.Index)|$m|$($_.InterfaceType)|$($_.PNPDeviceID)\" } ",
+        "}"
     );
-    let (code, out) = ps(vm, &script, Duration::from_secs(30))?;
-    if code != 0 {
-        bail!("{}", t!("не удалось проверить диски в госте: {out}", out = out));
-    }
-    let lines: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if target == DiskBus::SynBlk {
-        let found = lines.iter().any(|l| l.contains("SYN syn-blk disk"));
-        if !found {
-            bail!("{}", t!("диск «SYN syn-blk disk» не найден в госте (диски: {d})", d = lines.join("; ")));
-        }
-    } else if target == DiskBus::Sata {
-        let target_line = lines.iter().find(|l| l.starts_with(&format!("{disk_idx}|")));
-        if let Some(l) = target_line {
-            if l.contains("SYN syn-blk disk") {
-                bail!("{}", t!("диск {i} остался на syn-blk: {l}", i = disk_idx, l = l));
+    let is_syn_blk = |l: &str| {
+        let u = l.to_ascii_uppercase();
+        u.contains("SYN SYN-BLK DISK") || u.contains("PROD_SYN-BLK_DISK")
+    };
+    let mut last_lines: Vec<String> = Vec::new();
+    for attempt in 0..10 {
+        let (code, out) = ps(vm, script, Duration::from_secs(30))?;
+        if code != 0 {
+            if attempt < 9 {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
             }
+            bail!("{}", t!("не удалось проверить диски в госте: {out}", out = out));
         }
+        let lines: Vec<String> = out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        if target == DiskBus::SynBlk {
+            if lines.iter().any(|l| is_syn_blk(l)) {
+                return Ok(lines.join("; "));
+            }
+        } else if target == DiskBus::Sata {
+            let still_syn = lines
+                .iter()
+                .find(|l| l.starts_with(&format!("{disk_idx}|")))
+                .is_some_and(|l| is_syn_blk(l));
+            if !lines.is_empty() && !still_syn {
+                return Ok(lines.join("; "));
+            }
+        } else {
+            return Ok(lines.join("; "));
+        }
+        last_lines = lines;
+        std::thread::sleep(Duration::from_secs(1));
     }
-    Ok(lines.join("; "))
+    if target == DiskBus::SynBlk {
+        bail!("{}", t!("диск «SYN syn-blk disk» не найден в госте (диски: {d})", d = last_lines.join("; ")));
+    }
+    bail!("{}", t!("диск {i} остался на syn-blk: {l}", i = disk_idx, l = last_lines.join("; ")));
 }
 
 fn apply_bus(vm: &mut Vm, disk_idx: usize, target: DiskBus) {
@@ -181,7 +271,10 @@ pub fn migrate_disk(vm: &Vm, disk_idx: usize, target: DiskBus, opts: MigrateOpts
             bail!("{}", t!("Нет сервера диска syn-blk (/usr/bin/syn-blk, /usr/lib/syn-blk или ~/.local/bin/syn-blk)"));
         }
         if vm.firmware == Firmware::UefiSecure {
-            bail!("{}", t!("Для syn-blk нужна прошивка «UEFI» без Secure Boot (драйвер с тестовой подписью)"));
+            bail!("{}", t!("Для syn-blk нужно выключить Secure Boot: выберите BIOS или UEFI без Secure Boot (драйвер с тестовой подписью)"));
+        }
+        if vm.firmware == Firmware::Bios && !synblk::has_bios_rom() {
+            bail!("{}", t!("Для загрузки BIOS с syn-blk нужно ПЗУ syn-blk-bios.bin (выполните tools/build-blk-bios.sh)"));
         }
     }
     if qemu::pid(vm).is_none() {
