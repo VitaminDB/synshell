@@ -12,10 +12,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use syngui::t;
 
-/// Список снимков (по первому диску машины).
+pub fn live_blocked(vm: &Vm) -> Option<String> {
+    let l = crate::qemu::launched(vm).unwrap_or_else(|| vm.clone());
+    if l.gpu_on() || l.has_syn_blk() {
+        return Some(t!("выключите машину: снимок на ходу для устройств syn-gpu/syn-blk пока не поддерживается"));
+    }
+    None
+}
+
 pub fn list(vm: &Vm, on: bool) -> Vec<Snapshot> {
     if on {
-        return qmp::hmp(vm, "info snapshots").map(|s| qmp::parse_snapshots(&s)).unwrap_or_default();
+        let l = crate::qemu::launched(vm).unwrap_or_else(|| vm.clone());
+        if !l.has_syn_blk() {
+            return qmp::hmp(vm, "info snapshots").map(|s| qmp::parse_snapshots(&s)).unwrap_or_default();
+        }
     }
     let Some(d) = vm.disks.first() else { return Vec::new() };
     let disk = vm.disk_path(d);
@@ -26,14 +36,15 @@ pub fn list(vm: &Vm, on: bool) -> Vec<Snapshot> {
     raw_list(&disk)
 }
 
-/// Действие со снимком: `create`, `restore`, `delete`. Возвращает USB-устройства,
-/// переподключённые после возврата к снимку запущенной машины.
 pub fn apply(vm: &Vm, on: bool, op: &str, name: &str) -> Result<Vec<String>> {
     let name = name.trim();
     if name.is_empty() {
         bail!("{}", t!("пустое имя снимка"));
     }
     if on {
+        if let Some(msg) = live_blocked(vm) {
+            bail!("{msg}");
+        }
         let c = match op {
             "create" => "savevm",
             "restore" => "loadvm",
@@ -187,5 +198,23 @@ mod tests {
         assert!(raw_list(&disk).is_empty());
         assert!(!raw_dir(&disk).exists(), "пустой каталог снимков убран");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn live_snapshot_blocked_for_syn_gpu_and_syn_blk() {
+        let mut vm = crate::model::OsKind::Windows11.preset();
+        vm.id = "snap-block-ut".into();
+        vm.display = crate::model::DisplayModel::Virtio;
+        vm.gpu3d = false;
+        vm.disk_bus = crate::model::DiskBus::Sata;
+        vm.disks = vec![crate::model::Disk { file: "disk0.qcow2".into(), bus: None }];
+        assert!(live_blocked(&vm).is_none());
+
+        vm.display = crate::model::DisplayModel::SynGpu;
+        assert!(live_blocked(&vm).is_some());
+
+        vm.display = crate::model::DisplayModel::Virtio;
+        vm.disk_bus = crate::model::DiskBus::SynBlk;
+        assert!(live_blocked(&vm).is_some());
     }
 }

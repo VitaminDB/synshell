@@ -979,3 +979,15 @@
 "у машины нет дисков — снимать нечего" = "makinenin diski yok — kaydedilecek bir şey yok"
 "у диска {f} нет снимка «{n}»" = "{f} diskinde “{n}” anlık görüntüsü yok"
 "снимок «{n}» уже есть" = "“{n}” anlık görüntüsü zaten var"
+
+# src/synblk/
+"syn-blk" = "syn-blk"
+"writeback (кеш хоста)" = "writeback (ana makine önbelleği)"
+"none (O_DIRECT)" = "none (O_DIRECT)"
+"Кеш syn-blk" = "syn-blk önbelleği"
+"writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — ana makine önbelleği üzerinden, none — doğrudan G/Ç (O_DIRECT)"
+"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — hızlı yerel disk (sürücü ve Secure Boot olmadan UEFI gerekir); SATA her yerde çalışır"
+"Перевести на syn-blk" = "syn-blk'ye geçir"
+"Перевести на SATA" = "SATA'ya geçir"
+"Перевод диска…" = "Disk geçiriliyor…"
+"выключите машину: снимок на ходу для устройств syn-gpu/syn-blk пока не поддерживается" = "makineyi kapatın: syn-gpu/syn-blk aygıtları için canlı anlık görüntüler henüz desteklenmiyor"

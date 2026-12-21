@@ -18,10 +18,10 @@ use crate::model;
 use crate::{devices, qemu, qga, qmp};
 
 const INSTRUCTIONS: &str = n_!("syn-vm управляет виртуальными машинами QEMU/KVM этого компьютера. \
-Машина — имя или id из `list`. Команды внутри гостя (`exec`, `read_file`, `write_file`, `push`, `pull`) идут через гостевой агент qemu-ga: \
-в Linux-госте нужен пакет qemu-guest-agent, в Windows — «Гостевые инструменты» с диска virtio-win (`tools`). \
+Машина — имя или id из `list`. Команды внутри гостя (`exec`, `read_file`, `write_file`, `push`, `pull`) идут через гостевой агент (syn-vm-agent или qemu-ga). \
 После `start` вызовите `wait_boot` — он ждёт, пока агент ответит. Без агента работают `screenshot`, `type_text`, `key`, `click` (через QMP): \
-координаты click — пиксели последнего снимка `screenshot` этой машины. Устройства компьютера — `devices`, отдать/забрать — `attach`/`detach`.");
+координаты click — пиксели последнего снимка `screenshot` этой машины. Устройства компьютера — `devices`, отдать/забрать — `attach`/`detach`. \
+Перевод диска Windows на быструю паравиртуальную шину `syn-blk` (или обратно на SATA) с установкой драйвера и автооткатом — инструмент `migrate_disk`.");
 
 pub fn run() -> Result<()> {
     let stdin = std::io::stdin();
@@ -124,8 +124,13 @@ fn tools() -> Value {
         {"name": "cdrom", "description": t!("Вставить образ в привод (iso) или извлечь (пусто)."), "inputSchema": schema(json!({"vm": vm, "iso": s(n_!("путь или пусто"))}), &["vm"])},
         {"name": "tools", "description": t!("Диск «Гостевые инструменты» virtio-win (драйверы, qemu-ga, spice-vdagent для Windows): on/off — второй привод при запуске, download — скачать ISO."),
          "inputSchema": schema(json!({"vm": vm, "action": {"type": "string", "enum": ["on", "off", "download"]}}), &["vm"])},
-        {"name": "snapshot", "description": t!("Снимки: list, create, restore, delete."),
+        {"name": "snapshot", "description": t!("Снимки: list, create, restore, delete. Для машин с syn-gpu или syn-blk снимки делаются только при выключенной машине."),
          "inputSchema": schema(json!({"vm": vm, "action": {"type": "string", "enum": ["list", "create", "restore", "delete"]}, "name": s(n_!("имя снимка"))}), &["vm", "action"])},
+        {"name": "migrate_disk", "description": t!("Перевести диск машины на шину syn-blk, sata, virtio или nvme: в запущенной Windows ставит загрузочный драйвер syn-blk.sys (start=0), штатно выключает машину, меняет шину, запускает и проверяет загрузку и «SYN syn-blk disk»; при сбое автоматически откатывает прежнюю шину."),
+         "inputSchema": schema(json!({"vm": vm, "bus": {"type": "string", "enum": ["syn-blk", "sata", "virtio", "nvme"], "description": t!("целевая шина диска")},
+             "disk": n(n_!("номер диска (по умолчанию 0)")),
+             "snapshot": {"type": "boolean", "description": t!("сделать офлайн-снимок qcow2 перед переводом")},
+             "timeout_s": n(n_!("тайм-аут проверки загрузки, с (120)"))}), &["vm", "bus"])},
         {"name": "record", "description": t!("Запись экрана гостя в видео (родное разрешение, ровная частота, ffmpeg NVENC/VAAPI/x264, звук гостя). start — начать (с duration_s — записать столько секунд и вернуть итог), stop — остановить и получить итог, status — идёт ли запись."),
          "inputSchema": schema(json!({"vm": vm, "action": {"type": "string", "enum": ["start", "stop", "status"]}, "path": s(n_!("файл (по умолчанию «Видео/Записи экрана»)")),
              "fps": n(n_!("кадров в секунду (30)")), "audio": {"type": "boolean", "description": t!("со звуком гостя (по умолчанию — если звук у машины включён)")}, "duration_s": n(n_!("длительность, с"))}), &["vm"])},
@@ -443,6 +448,19 @@ fn call(name: &str, a: &Value) -> Result<Value> {
                     Ok(text(t!("готово")))
                 }
             }
+        }
+        "migrate_disk" => {
+            let m = vm()?;
+            let bus_s = arg(a, "bus")?;
+            let target = model::DiskBus::parse(bus_s).with_context(|| t!("неизвестная шина «{b}»", b = bus_s))?;
+            let disk_idx = num(a, "disk").unwrap_or(0.0) as usize;
+            let opts = crate::synblk::migrate::MigrateOpts {
+                snapshot: a.get("snapshot").and_then(Value::as_bool).unwrap_or(false),
+                skip_driver_install: false,
+                boot_timeout: Duration::from_secs(num(a, "timeout_s").unwrap_or(120.0) as u64),
+            };
+            let msg = crate::synblk::migrate::migrate_disk(&m, disk_idx, target, opts, &|_| {})?;
+            Ok(text(msg))
         }
         "record" => {
             let m = vm()?;

@@ -25,6 +25,7 @@ mod qemu;
 mod qmp;
 mod snapshot;
 mod state;
+mod synblk;
 mod ui;
 mod usb;
 mod vnc;

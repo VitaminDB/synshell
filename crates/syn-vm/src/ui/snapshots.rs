@@ -16,14 +16,15 @@ pub fn page(st: St, narrow: bool) -> W {
         let Some(id) = st.sel.get() else { return vec![] };
         let on = st.live.get().get(&id).is_some_and(|l| l.power.on());
         let busy = st.busy.get().get(&id).cloned();
-        let hint = if on {
-            t!("Машина работает — снимок сохранит и память: после возврата программы продолжат с того же места.")
-        } else {
-            t!("Машина выключена — снимок сохранит состояние дисков.")
+        let blocked = if on { st.vm(&id).and_then(|v| crate::snapshot::live_blocked(&v)) } else { None };
+        let hint = match &blocked {
+            Some(msg) => msg.clone(),
+            None if on => t!("Машина работает — снимок сохранит и память: после возврата программы продолжат с того же места."),
+            None => t!("Машина выключена — снимок сохранит состояние дисков."),
         };
         let action: W = match busy {
             Some(b) => boxed(Row::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Center).child(CircularProgress::new().indeterminate().size(20.0).stroke_width(2.5)).child(Text::new(b).class("muted"))),
-            None => btn(icons::CAMERA, t!("Сохранить снимок"), "primary", move || {
+            None => btn(icons::CAMERA, t!("Сохранить снимок"), if blocked.is_some() { "soft" } else { "primary" }, move || {
                 let mut name = st.snap_name.get_untracked();
                 if name.trim().is_empty() {
                     name = state::chrono_like(crate::model::now());

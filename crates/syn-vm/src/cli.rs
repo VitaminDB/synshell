@@ -26,6 +26,7 @@ const EXTRA_HELP: &[&str] = &[
     n_!("  --optimize МАШИНА [--apply]            Windows: быстрое видео, агент, диск инструментов; советы по диску и сети"),
     n_!("  --present-dump МАШИНА ФАЙЛ.png         экран гостя с кадром игры syn-gpu поверх (проверка слоя без окна)"),
     n_!("  --gpu-tools МАШИНА [install|status]    гостевые инструменты syn-gpu: драйвер 3D-видеокарты в Windows и Linux, диск инструментов DOS"),
+    n_!("  --migrate-disk МАШИНА [ДИСК] syn-blk|sata|virtio|nvme [--snapshot] [--timeout СЕК] [--no-driver]   перевод диска на шину с проверкой и откатом"),
 ];
 
 const HELP: &str = n_!("\
@@ -47,7 +48,7 @@ syn-vm — виртуальные машины QEMU/KVM
   --wait-boot МАШИНА [--user] [--timeout СЕК]  ждать гостевой агент (300 с); --user — и вход пользователя
   --new ИМЯ [--iso ОБРАЗ] [--os linux|windows11|windows10|bsd|android|other]
         [--disk ФАЙЛ …] [--vars ФАЙЛ] [--tpm КАТАЛОГ] [--cpus N] [--memory МБ] [--disk-gb N]
-        [--firmware bios|uefi|uefi-secure] [--disk-bus virtio|sata|nvme] [--nic virtio|e1000e|rtl8139|ne2k_pci|pcnet]
+        [--firmware bios|uefi|uefi-secure] [--disk-bus virtio|sata|nvme|syn-blk] [--nic virtio|e1000e|rtl8139|ne2k_pci|pcnet]
         [--fwd [udp:]ХОСТ:ГОСТЬ …] [--public] [--share КАТАЛОГ …] [--set КЛЮЧ=ЗНАЧЕНИЕ …]
                                           новая машина; с --disk — импорт готовой (диск остаётся на месте,
                                           переменные UEFI и TPM копируются в папку машины;
@@ -128,7 +129,7 @@ struct Args {
     tail: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["--user", "--qga", "--follow", "--detach", "--audio", "--no-audio", "--raw", "--public", "--json", "--force", "--yes", "--stdin", "--right", "--middle", "--double", "--move", "--wait-boot"];
+const FLAGS: &[&str] = &["--user", "--qga", "--follow", "--detach", "--audio", "--no-audio", "--raw", "--public", "--json", "--force", "--yes", "--stdin", "--right", "--middle", "--double", "--move", "--wait-boot", "--snapshot", "--no-driver"];
 
 impl Args {
     fn parse(v: Vec<String>) -> Args {
@@ -178,7 +179,7 @@ pub fn run(cmd: &str, rest: Vec<String>) -> Option<i32> {
     let known = [
         "--list", "--status", "--start", "--stop", "--restart", "--kill", "--reset", "--pause", "--resume", "--wait-boot", "--new", "--delete", "--get", "--set", "--exec", "--sh", "--push",
         "--pull", "--exec-status", "--agent", "--sync-time", "--screendump", "--type", "--key", "--click", "--scroll", "--devices", "--usb", "--attach", "--detach", "--cdrom", "--tools", "--snapshot",
-        "--qmp", "--mcp", "--optimize", "--present-dump", "--gpu-tools", "--vfio-helper", "--vfio-watch", "--usb-watch", "--record", "--record-stop", "--record-run",
+        "--qmp", "--mcp", "--optimize", "--present-dump", "--gpu-tools", "--vfio-helper", "--vfio-watch", "--usb-watch", "--syn-blk-watch", "--migrate-disk", "--record", "--record-stop", "--record-run",
         "--agent-broker", "--agent-install", "--agent-status", "--agent-log", "--clipboard", "--repack",
     ];
     if !known.contains(&cmd) {
@@ -211,6 +212,10 @@ pub fn run(cmd: &str, rest: Vec<String>) -> Option<i32> {
         }
         "--vfio-watch" => find(rest.first().map(String::as_str).unwrap_or("")).map(|vm| {
             devices::vfio_watch(&vm);
+            0
+        }),
+        "--syn-blk-watch" => find(rest.first().map(String::as_str).unwrap_or("")).map(|vm| {
+            crate::synblk::watch(&vm);
             0
         }),
         _ => dispatch(cmd, &a),
@@ -305,7 +310,32 @@ fn dispatch(cmd: &str, a: &Args) -> Result<i32> {
             let vm = find(&a.pos(0, n_!("МАШИНА"))?)?;
             if qmp::quit(&vm).is_err() {
                 qemu::kill(&vm);
+            } else {
+                for _ in 0..40 {
+                    if qemu::pid(&vm).is_none() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                crate::synblk::stop_all(&vm);
             }
+            Ok(0)
+        }
+        "--migrate-disk" => {
+            let vm = find(&a.pos(0, n_!("МАШИНА"))?)?;
+            let (disk_idx, bus_str) = match (a.pos.get(1), a.pos.get(2)) {
+                (Some(idx), Some(b)) if idx.parse::<usize>().is_ok() => (idx.parse::<usize>().unwrap(), b.as_str()),
+                (Some(b), None) => (0usize, b.as_str()),
+                _ => bail!("{}", t!("использование: syn-vm --migrate-disk МАШИНА [ДИСК] syn-blk|sata|virtio|nvme [--snapshot]")),
+            };
+            let target = model::DiskBus::parse(bus_str).with_context(|| t!("неизвестная шина «{b}» (syn-blk, sata, virtio, nvme)", b = bus_str))?;
+            let opts = crate::synblk::migrate::MigrateOpts {
+                snapshot: a.has("--snapshot"),
+                skip_driver_install: a.has("--no-driver"),
+                boot_timeout: a.secs("--timeout", 120),
+            };
+            let msg = crate::synblk::migrate::migrate_disk(&vm, disk_idx, target, opts, &|s| eprintln!("{s}"))?;
+            println!("{msg}");
             Ok(0)
         }
         "--reset" | "--pause" | "--resume" => {
@@ -1018,6 +1048,7 @@ pub fn stop(vm: &Vm, timeout: Duration, force: bool) -> Result<String> {
     let mut retried = false;
     while t0.elapsed() < timeout {
         if qemu::pid(vm).is_none() {
+            crate::synblk::stop_all(vm);
             return Ok(how);
         }
         if !retried && t0.elapsed() >= timeout / 2 {
@@ -1038,6 +1069,14 @@ pub fn stop(vm: &Vm, timeout: Duration, force: bool) -> Result<String> {
     if force {
         if qmp::quit(vm).is_err() {
             qemu::kill(vm);
+        } else {
+            for _ in 0..40 {
+                if qemu::pid(vm).is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            crate::synblk::stop_all(vm);
         }
         return Ok(t!("не выключилась сама за отведённое время — остановлена принудительно"));
     }
@@ -1586,7 +1625,7 @@ fn new_vm(name: &str, a: &Args) -> Result<Vm> {
     let mut vm = model::create(vm, disks.first().cloned())?;
     let r = (|| -> Result<()> {
         for d in disks.iter().skip(1) {
-            vm.disks.push(model::Disk { file: d.to_string_lossy().into_owned() });
+            vm.disks.push(model::Disk { file: d.to_string_lossy().into_owned(), bus: None });
         }
         if let Some(v) = &vars {
             let _ = std::fs::remove_file(vm.vars_path());

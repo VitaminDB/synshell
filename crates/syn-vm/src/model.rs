@@ -224,16 +224,63 @@ pub enum DiskBus {
     Virtio,
     Sata,
     Nvme,
+    SynBlk,
 }
 
 impl DiskBus {
-    pub const ALL: [DiskBus; 3] = [DiskBus::Virtio, DiskBus::Sata, DiskBus::Nvme];
+    pub const ALL: [DiskBus; 4] = [DiskBus::Virtio, DiskBus::Sata, DiskBus::Nvme, DiskBus::SynBlk];
 
     pub fn title(self) -> &'static str {
         match self {
             DiskBus::Virtio => n_!("virtio"),
             DiskBus::Sata => n_!("SATA"),
             DiskBus::Nvme => n_!("NVMe"),
+            DiskBus::SynBlk => n_!("syn-blk"),
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            DiskBus::Virtio => "virtio",
+            DiskBus::Sata => "sata",
+            DiskBus::Nvme => "nvme",
+            DiskBus::SynBlk => "syn-blk",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<DiskBus> {
+        match s.trim().to_lowercase().as_str() {
+            "virtio" => Some(DiskBus::Virtio),
+            "sata" => Some(DiskBus::Sata),
+            "nvme" => Some(DiskBus::Nvme),
+            "syn-blk" | "synblk" => Some(DiskBus::SynBlk),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SynBlkCache {
+    #[default]
+    Writeback,
+    None,
+}
+
+impl SynBlkCache {
+    pub const ALL: [SynBlkCache; 2] = [SynBlkCache::Writeback, SynBlkCache::None];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SynBlkCache::Writeback => n_!("writeback (кеш хоста)"),
+            SynBlkCache::None => n_!("none (O_DIRECT)"),
+        }
+    }
+
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            SynBlkCache::Writeback => "writeback",
+            SynBlkCache::None => "none",
         }
     }
 }
@@ -532,12 +579,12 @@ impl HostDev {
     }
 }
 
-/// Диск машины.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Disk {
-    /// Имя файла в папке машины или абсолютный путь.
     pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<DiskBus>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -561,6 +608,7 @@ pub struct Vm {
     pub chipset: Chipset,
     pub tpm: bool,
     pub disk_bus: DiskBus,
+    pub syn_blk_cache: SynBlkCache,
     pub disks: Vec<Disk>,
     /// Образ в приводе (пусто — привод пуст).
     pub cdrom: String,
@@ -638,6 +686,7 @@ impl Default for Vm {
             chipset: Chipset::Q35,
             tpm: false,
             disk_bus: DiskBus::Virtio,
+            syn_blk_cache: SynBlkCache::Writeback,
             disks: Vec::new(),
             cdrom: String::new(),
             boot_cdrom: false,
@@ -705,8 +754,8 @@ impl Vm {
             if v.display != DisplayModel::SynGpu && crate::qemu::syn_gpu_bin().is_some() {
                 advice.push(t!("Видео: «syn-gpu» — своя видеокарта (экран и 3D на GPU компьютера) после установки «Гостевых инструментов syn-vm»; virtio-vga без virtio-win — базовый адаптер, медленно."));
             }
-            if v.disk_bus != DiskBus::Sata || v.nic != NicModel::E1000e {
-                advice.push(t!("Без virtio-win диску и сети нужны SATA и e1000e (драйверы есть в Windows)."));
+            if (!matches!(v.disk_bus, DiskBus::Sata | DiskBus::SynBlk)) || v.nic != NicModel::E1000e {
+                advice.push(t!("Без virtio-win диску и сети нужны SATA/syn-blk и e1000e."));
             }
             return (v, changes, advice);
         }
@@ -849,7 +898,7 @@ impl Vm {
         if a.firmware != b.firmware || a.tpm != b.tpm || a.tpm_host != b.tpm_host || a.os != b.os {
             out.push(t!("прошивка и TPM"));
         }
-        if a.disks != b.disks || a.disk_bus != b.disk_bus || a.dos_tools != b.dos_tools {
+        if a.disks != b.disks || a.disk_bus != b.disk_bus || a.syn_blk_cache != b.syn_blk_cache || a.dos_tools != b.dos_tools {
             out.push(t!("диски"));
         }
         if a.net != b.net || a.nic != b.nic || a.forwards != b.forwards {
@@ -932,6 +981,14 @@ impl Vm {
 
     pub fn vars_path(&self) -> PathBuf {
         self.dir().join("efivars.qcow2")
+    }
+
+    pub fn effective_disk_bus(&self, idx: usize) -> DiskBus {
+        self.disks.get(idx).and_then(|d| d.bus).unwrap_or(self.disk_bus)
+    }
+
+    pub fn has_syn_blk(&self) -> bool {
+        (0..self.disks.len()).any(|i| self.effective_disk_bus(i) == DiskBus::SynBlk)
     }
 
     pub fn disk_path(&self, d: &Disk) -> PathBuf {
@@ -1040,11 +1097,11 @@ pub fn create(mut vm: Vm, existing_disk: Option<PathBuf>) -> Result<Vm> {
     ensure_dir(&dir).with_context(|| dir.display().to_string())?;
     let r = (|| -> Result<()> {
         match existing_disk {
-            Some(p) => vm.disks = vec![Disk { file: p.to_string_lossy().into_owned() }],
+            Some(p) => vm.disks = vec![Disk { file: p.to_string_lossy().into_owned(), bus: None }],
             None if vm.disk_gb > 0 => {
                 let file = "disk0.qcow2".to_string();
                 qemu_img_create(&dir.join(&file), vm.disk_gb as u64)?;
-                vm.disks = vec![Disk { file }];
+                vm.disks = vec![Disk { file, bus: None }];
             }
             None => vm.disks.clear(),
         }
@@ -1111,7 +1168,7 @@ pub fn add_disk(vm: &mut Vm, gb: u64) -> Result<()> {
         n += 1;
     };
     qemu_img_create(&vm.dir().join(&file), gb)?;
-    vm.disks.push(Disk { file });
+    vm.disks.push(Disk { file, bus: None });
     vm.save()
 }
 

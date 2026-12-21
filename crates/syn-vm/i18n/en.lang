@@ -979,3 +979,15 @@
 "у машины нет дисков — снимать нечего" = "the machine has no disks — nothing to snapshot"
 "у диска {f} нет снимка «{n}»" = "disk {f} has no snapshot “{n}”"
 "снимок «{n}» уже есть" = "snapshot “{n}” already exists"
+
+# src/synblk/
+"syn-blk" = "syn-blk"
+"writeback (кеш хоста)" = "writeback (host cache)"
+"none (O_DIRECT)" = "none (O_DIRECT)"
+"Кеш syn-blk" = "syn-blk cache"
+"writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — via host page cache, none — direct I/O (O_DIRECT)"
+"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — native fast disk (needs driver and UEFI without Secure Boot); SATA works everywhere"
+"Перевести на syn-blk" = "Switch to syn-blk"
+"Перевести на SATA" = "Switch to SATA"
+"Перевод диска…" = "Migrating disk…"
+"выключите машину: снимок на ходу для устройств syn-gpu/syn-blk пока не поддерживается" = "shut the machine down: live snapshots for syn-gpu/syn-blk devices are not supported yet"

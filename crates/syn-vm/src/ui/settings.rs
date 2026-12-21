@@ -189,9 +189,21 @@ fn disks(st: St, vm: &Vm) -> W {
         use std::os::unix::fs::MetadataExt;
         let used = std::fs::metadata(&path).map(|m| m.blocks() * 512).unwrap_or(0);
         let frac = virt.map(|v| used as f32 / v.max(1) as f32).unwrap_or(0.0);
-        let title = format!("{} · {}", parts::file_name(&d.file), virt.map(parts::bytes).unwrap_or_else(|| "—".into()));
+        let bus_i = vm.effective_disk_bus(i);
+        let title = format!("{} · {} · {}", parts::file_name(&d.file), virt.map(parts::bytes).unwrap_or_else(|| "—".into()), syngui::i18n::t(bus_i.title()));
         let hint = t!("Занято на диске компьютера: {u}", u = parts::bytes(used));
         let mut acts = Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center);
+        if !can && matches!(vm.os, OsKind::Windows11 | OsKind::Windows10) {
+            let id = vm.id.clone();
+            let (target, label) = if bus_i == DiskBus::SynBlk {
+                (DiskBus::Sata, t!("Перевести на SATA"))
+            } else {
+                (DiskBus::SynBlk, t!("Перевести на syn-blk"))
+            };
+            acts = acts.child(btn(icons::SYNC, label, "soft", move || {
+                state::migrate_disk(st, &id, i, target, true);
+            }));
+        }
         if can && path.extension().is_some_and(|e| e == "qcow2") {
             let p = path.clone();
             let cur_gb = virt.unwrap_or(0) / (1 << 30);
@@ -232,8 +244,19 @@ fn disks(st: St, vm: &Vm) -> W {
     if vm.disks.is_empty() {
         rows.push(boxed(Text::new(t!("Дисков нет — машина грузится только с привода")).class("row-hint row")));
     }
-    let bus = dropdown(&DiskBus::ALL, vm.disk_bus, DiskBus::title, |b| format!("{b:?}"), 160.0, move |b| state::edit(st, |v| v.disk_bus = b));
-    rows.push(row(t!("Подключение"), t!("virtio — быстрее всего, но Windows нужен драйвер; SATA работает везде"), bus));
+    let bus = dropdown(&DiskBus::ALL, vm.disk_bus, DiskBus::title, |b| format!("{b:?}"), 160.0, move |b| state::edit(st, |v| {
+        v.disk_bus = b;
+        for d in &mut v.disks {
+            d.bus = None;
+        }
+    }));
+    rows.push(row(t!("Подключение"), t!("syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде"), bus));
+    if vm.has_syn_blk() {
+        let cache = dropdown(&model::SynBlkCache::ALL, vm.syn_blk_cache, model::SynBlkCache::title, |c| format!("{c:?}"), 200.0, move |c| {
+            state::edit(st, |v| v.syn_blk_cache = c);
+        });
+        rows.push(row(t!("Кеш syn-blk"), t!("writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)"), cache));
+    }
     if can {
         let id = vm.id.clone();
         rows.push(boxed(Row::new().child(btn(icons::ADD, t!("Добавить диск 32 ГБ"), "soft", move || {

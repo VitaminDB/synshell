@@ -72,32 +72,33 @@ pub fn args(vm: &Vm) -> Result<Vec<String>> {
     let name = format!("{},process=syn-vm:{}", vm.name.replace(',', ",,"), vm.id);
     push(&["-name", &name]);
     let pc = vm.chipset == crate::model::Chipset::I440fx;
+    let share = vm.share();
+    let shared_ram = share == Some(ShareMode::Virtiofs) || vm.has_syn_blk();
     let mut machine = String::from(if pc { "pc" } else { "q35" });
     machine.push_str(if kvm { ",accel=kvm" } else { ",accel=tcg" });
     if vm.firmware == Firmware::UefiSecure && !pc {
         machine.push_str(",smm=on");
     }
+    if shared_ram {
+        machine.push_str(",memory-backend=ram");
+    }
     push(&["-machine", &machine]);
     let cpu = if !kvm {
         "max".to_string()
     } else if vm.os == OsKind::Windows7 {
-        // Windows 7 знает только базовые просветления Hyper-V (2008 R2): с synic/stimer/IPI не грузится.
         "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time".to_string()
     } else if vm.os.is_windows() {
-        // Просветления Hyper-V: без них Windows 11 заметно медленнее (таймеры, IPI, сброс TLB).
         "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_stimer_direct,hv_frequencies,hv_reset,hv_runtime,hv_tlbflush,hv_ipi".to_string()
     } else {
         "host".to_string()
     };
     push(&["-cpu", &cpu]);
     push(&["-smp", &format!("{}", vm.cpus.max(1))]);
-    // UEFI (OVMF) нужно не меньше 256 МБ; BIOS-машинам (DOS) хватает и 16.
     let mem_min = if vm.firmware == Firmware::Bios { 16 } else { 256 };
-    push(&["-m", &format!("{}M", vm.memory_mb.max(mem_min))]);
-    let share = vm.share();
-    if share == Some(ShareMode::Virtiofs) {
-        // virtiofs (vhost-user) читает память гостя напрямую — память общая.
-        push(&["-object", &format!("memory-backend-memfd,id=mem,size={}M,share=on", vm.memory_mb.max(mem_min)), "-numa", "node,memdev=mem"]);
+    let mem_mb = vm.memory_mb.max(mem_min);
+    push(&["-m", &format!("{mem_mb}M")]);
+    if shared_ram {
+        push(&["-object", &format!("memory-backend-memfd,id=ram,size={mem_mb}M,share=on")]);
     }
     push(&["-pidfile", &run.join("qemu.pid").to_string_lossy()]);
     push(&["-qmp", &format!("unix:{},server=on,wait=off", vm.qmp_path().display())]);
@@ -145,12 +146,23 @@ pub fn args(vm: &Vm) -> Result<Vec<String>> {
         if !path.exists() {
             bail!("{}", t!("Нет файла диска: {p}", p = path.display()));
         }
+        let bus = vm.effective_disk_bus(i);
+        if bus == DiskBus::SynBlk {
+            let sock = crate::synblk::sock_path(vm, i);
+            push(&[
+                "-device",
+                &format!(
+                    "{{\"driver\":\"vfio-user-pci\",\"id\":\"syn-blk-{i}\",\"socket\":{{\"path\":\"{}\",\"type\":\"unix\"}},\"bootindex\":{boot}}}",
+                    sock.display()
+                ),
+            ]);
+            boot += 1;
+            continue;
+        }
         let fmt = if path.extension().is_some_and(|e| e == "qcow2") { "qcow2" } else { "raw" };
-        // virtio: свой поток ввода-вывода и прямой доступ к файлу (без двойного кэша);
-        // SATA/NVMe — как раньше.
-        let io = if vm.disk_bus == DiskBus::Virtio { "cache=none,aio=native" } else { "cache=writeback,aio=threads" };
+        let io = if bus == DiskBus::Virtio { "cache=none,aio=native" } else { "cache=writeback,aio=threads" };
         push(&["-drive", &format!("file={},if=none,id=disk{i},format={fmt},discard=unmap,detect-zeroes=unmap,{io}", esc(&path))]);
-        match vm.disk_bus {
+        match bus {
             DiskBus::Virtio => {
                 push(&["-object", &format!("iothread,id=io{i}")]);
                 push(&["-device", &format!("virtio-blk-pci,drive=disk{i},iothread=io{i},bootindex={boot}")]);
@@ -161,6 +173,7 @@ pub fn args(vm: &Vm) -> Result<Vec<String>> {
             },
             DiskBus::Sata => push(&["-device", &format!("ide-hd,drive=disk{i},bus=ide.{},bootindex={boot}", i.min(3))]),
             DiskBus::Nvme => push(&["-device", &format!("nvme,drive=disk{i},serial=synvm{i},bootindex={boot}")]),
+            DiskBus::SynBlk => unreachable!(),
         }
         boot += 1;
     }
@@ -490,13 +503,19 @@ pub fn start(vm: &Vm) -> Result<()> {
     if args.iter().any(|a| a.starts_with("vhost-user-fs-pci")) {
         start_virtiofsd(vm)?;
     }
-    // Устройство уже в «Аргументах QEMU» (ручная настройка) — второе не добавлять.
-    // Устройство syn-gpu уже есть (своё в «доп. аргументах»)? Только -device: -global vfio-user-pci.… — не оно.
-    let has_dev = args.windows(2).any(|w| w[0] == "-device" && (w[1].starts_with("vfio-user-pci") || w[1].contains("\"driver\":\"vfio-user-pci\"")));
-    if vm.gpu_on() && !has_dev {
-        let sock = start_syn_gpu(vm)?;
+    if vm.has_syn_blk() {
+        crate::synblk::start_all(vm)?;
+    }
+    let has_gpu_dev = args.windows(2).any(|w| w[0] == "-device" && is_syn_gpu_arg(&w[1]));
+    if vm.gpu_on() && !has_gpu_dev {
+        let sock = match start_syn_gpu(vm) {
+            Ok(s) => s,
+            Err(e) => {
+                crate::synblk::stop_all(vm);
+                return Err(e);
+            }
+        };
         args.push("-device".into());
-        // BIOS: старые VGA-адреса — устройству (свой VGA/VBE BIOS syn-gpu); UEFI — не нужно (GOP).
         let xvga = if needs_xvga(vm) {
             match vga_accel_lib() {
                 Some(lib) => format!(",\"x-vga\":true,\"x-vga-accel\":\"{}\"", lib.display()),
@@ -509,7 +528,10 @@ pub fn start(vm: &Vm) -> Result<()> {
             Some(c) => format!(",\"x-pci-class-code\":{c}"),
             None => String::new(),
         };
-        args.push(format!("{{\"driver\":\"vfio-user-pci\",\"socket\":{{\"path\":\"{}\",\"type\":\"unix\"}}{xvga}{class}}}", sock.display()));
+        args.push(format!(
+            "{{\"driver\":\"vfio-user-pci\",\"id\":\"syn-gpu\",\"socket\":{{\"path\":\"{}\",\"type\":\"unix\"}}{xvga}{class}}}",
+            sock.display()
+        ));
     }
     let qemu = qemu_bin(vm)?;
     tracing::info!("{} {}", qemu.display(), args.join(" "));
@@ -533,6 +555,7 @@ pub fn start(vm: &Vm) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if let Some(st) = child.try_wait()? {
+            crate::synblk::stop_all(vm);
             let log = std::fs::read_to_string(&log_path).unwrap_or_default();
             let msg = log.lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim_start_matches("qemu-system-x86_64: ")).collect::<Vec<_>>().join("\n");
             bail!("{}", if msg.is_empty() { t!("QEMU завершился с ошибкой ({st})", st = st) } else { msg });
@@ -541,6 +564,7 @@ pub fn start(vm: &Vm) -> Result<()> {
             break;
         }
         if std::time::Instant::now() > deadline {
+            crate::synblk::stop_all(vm);
             bail!("{}", t!("QEMU не ответил за минуту — смотрите {p}", p = log_path.display()));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -565,6 +589,9 @@ pub fn start(vm: &Vm) -> Result<()> {
     // Посредник своего гостевого агента: постоянное соединение, журнал гостя в guest.log.
     if vm.guest_agent {
         spawn_watcher(vm, "--agent-broker");
+    }
+    if vm.has_syn_blk() {
+        spawn_watcher(vm, "--syn-blk-watch");
     }
     Ok(())
 }
@@ -688,7 +715,10 @@ fn user_name() -> Option<String> {
     }
 }
 
-/// Домашний каталог пользователя из базы пользователей (getpwuid), не из окружения.
+pub fn user_home_dir() -> Option<PathBuf> {
+    user_home()
+}
+
 fn user_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     unsafe {
@@ -950,9 +980,12 @@ pub fn launched(vm: &Vm) -> Option<Vm> {
     Some(l)
 }
 
-/// Видеокарта по аргументам QEMU и есть ли устройство syn-gpu (vfio-user-pci).
+pub fn is_syn_gpu_arg(a: &str) -> bool {
+    a.contains("vfio-user-pci") && !a.contains("syn-blk")
+}
+
 pub fn display_of_args(args: &[String]) -> (DisplayModel, bool) {
-    let gpu = args.iter().any(|a| a.contains("vfio-user-pci"));
+    let gpu = args.iter().any(|a| is_syn_gpu_arg(a));
     let dev = |name: &str| args.iter().any(|a| a.split(',').next() == Some(name));
     let d = if dev("virtio-vga") || dev("virtio-vga-gl") {
         DisplayModel::Virtio
@@ -976,13 +1009,19 @@ pub fn pid(vm: &Vm) -> Option<i32> {
     cmd.split(|b| *b == 0).any(|a| String::from_utf8_lossy(a).contains(&marker)).then_some(pid)
 }
 
-/// Выключить сразу (как выдернуть шнур).
 pub fn kill(vm: &Vm) {
     if let Some(p) = pid(vm) {
         unsafe {
             libc::kill(p, libc::SIGTERM);
         }
+        for _ in 0..40 {
+            if pid(vm).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
+    crate::synblk::stop_all(vm);
 }
 
 /// Счётчики процесса для графиков.
@@ -1179,5 +1218,32 @@ mod tests {
         assert!(j.contains("piix3-usb-uhci,id=xhci") && !j.contains("qemu-xhci"), "{j}");
         assert!(!j.contains("pcie-root-port"), "{j}");
         assert!(j.contains("ne2k_pci,netdev=net0"), "{j}");
+    }
+
+    #[test]
+    fn syn_blk_uses_memfd_and_distinguished_from_syn_gpu() {
+        let dir = std::env::temp_dir().join(format!("syn-vm-synblk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = dir.join("disk0.qcow2");
+        std::fs::write(&disk, b"").unwrap();
+        let mut vm = OsKind::Windows11.preset();
+        vm.id = "blk-ut".into();
+        vm.firmware = Firmware::Bios;
+        vm.tpm = false;
+        vm.tools_cd = false;
+        vm.display = DisplayModel::Virtio;
+        vm.disk_bus = DiskBus::SynBlk;
+        vm.disks = vec![crate::model::Disk { file: disk.to_string_lossy().into_owned(), bus: None }];
+        let a = args(&vm).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let j = a.join(" ");
+        assert!(j.contains("memory-backend-memfd,id=ram") && j.contains("share=on"), "{j}");
+        assert!(j.contains("\"id\":\"syn-blk-0\"") && j.contains("\"bootindex\":1"), "{j}");
+        assert!(!a.iter().any(|x| is_syn_gpu_arg(x)), "syn-blk must not look like syn-gpu: {j}");
+        assert_eq!(display_of_args(&a), (DisplayModel::Virtio, false));
+        let mut with_gpu = a.clone();
+        with_gpu.push(r#"{"driver":"vfio-user-pci","id":"syn-gpu","socket":{"path":"/run/syn-gpu/t.sock","type":"unix"}}"#.into());
+        assert!(with_gpu.iter().any(|x| is_syn_gpu_arg(x)));
+        assert_eq!(display_of_args(&with_gpu), (DisplayModel::Virtio, true));
     }
 }

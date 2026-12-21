@@ -1368,6 +1368,10 @@ pub fn start_poller(st: St) {
                     if launched_cache().lock().unwrap().get(&vm.id).is_none_or(|(p, _)| *p != pid) {
                         refresh_launched(vm);
                     }
+                    if let Some(err) = crate::synblk::take_error(vm) {
+                        let name = vm.name.clone();
+                        run_on_main_thread(move || toast_err(st, format!("{name}: {err}")));
+                    }
                     let power = match qmp::status(vm).as_deref() {
                         Some("running") => Power::Running,
                         Some("paused" | "suspended" | "prelaunch" | "inmigrate" | "postmigrate" | "save-vm" | "restore-vm") => Power::Paused,
@@ -1683,7 +1687,26 @@ pub fn tools_status(st: St, id: &str) {
     });
 }
 
-/// Гостевые инструменты syn-gpu: установить (с ходом в подписи «занято») или показать состояние.
+pub fn migrate_disk(st: St, id: &str, disk_idx: usize, target: model::DiskBus, snapshot: bool) {
+    let Some(vm) = st.vm(id) else { return };
+    let id_s = id.to_string();
+    background(st, id, t!("Перевод диска…"), move || {
+        let id2 = id_s.clone();
+        let step = move |s: String| {
+            let id = id2.clone();
+            run_on_main_thread(move || set_busy(st, &id, Some(s)));
+        };
+        let opts = crate::synblk::migrate::MigrateOpts {
+            snapshot,
+            skip_driver_install: false,
+            boot_timeout: Duration::from_secs(120),
+        };
+        let res = crate::synblk::migrate::migrate_disk(&vm, disk_idx, target, opts, &step);
+        run_on_main_thread(move || reload(st));
+        res.map(Some)
+    });
+}
+
 pub fn gpu_tools(st: St, id: &str, install: bool) {
     let Some(vm) = st.vm(id) else { return };
     let id_s = id.to_string();

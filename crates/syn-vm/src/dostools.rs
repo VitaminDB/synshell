@@ -331,7 +331,7 @@ pub fn qemu_args(vm: &Vm, at: Option<Option<String>>) -> Option<Vec<String>> {
             return None;
         }
         None => {
-            let used: Vec<usize> = if vm.disk_bus == crate::model::DiskBus::Sata { (0..vm.disks.len()).map(|i| i.min(3)).collect() } else { Vec::new() };
+            let used: Vec<usize> = (0..vm.disks.len()).filter(|&i| vm.effective_disk_bus(i) == crate::model::DiskBus::Sata).map(|i| i.min(3)).collect();
             let port = [0usize, 1, 2, 3, 5].into_iter().find(|p| !used.contains(p) && !(*p == 5 && vm.tools_cd))?;
             format!("bus=ide.{port}")
         }

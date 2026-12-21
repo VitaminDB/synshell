@@ -99,6 +99,41 @@ try {
         if ($pnp -eq 3010) { $NeedReboot = $true }
     }
 
+    # 5b. Драйвер паравиртуального диска syn-blk (загрузочный, start=boot).
+    $HaveBlk = Test-Path (Join-Path $S 'win10\syn-blk\syn-blk.inf')
+    if ($HaveBlk) {
+        $DrvBlk = Join-Path $Data 'driver-blk'
+        if (Test-Path $DrvBlk) { Remove-Item -Recurse -Force $DrvBlk }
+        New-Item -ItemType Directory -Force -Path $DrvBlk | Out-Null
+        Copy-Item -Force (Join-Path $S 'win10\syn-blk\syn-blk.inf'), (Join-Path $S 'win10\syn-blk\syn-blk.sys') $DrvBlk
+        Get-ChildItem $DrvBlk | ForEach-Object { $_.IsReadOnly = $false }
+        $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $LocalCertSubject -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date).AddDays(30) } | Select-Object -First 1
+        if (-not $cert) {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $LocalCertSubject -CertStoreLocation Cert:\LocalMachine\My `
+                -KeyExportPolicy NonExportable -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(20)
+        }
+        $cer = Join-Path $Data 'local-signing.cer'
+        Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+        Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+        Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+        $catBlk = Join-Path $DrvBlk 'syn-blk.cat'
+        New-FileCatalog -Path $DrvBlk -CatalogFilePath $catBlk -CatalogVersion 2.0 | Out-Null
+        $sigBlk = Set-AuthenticodeSignature -FilePath $catBlk -Certificate $cert -HashAlgorithm SHA256
+        if ($sigBlk.Status -ne 'Valid') { Fail "подпись каталога syn-blk: $($sigBlk.Status)" }
+        $out = cmd /c ('chcp 65001 >nul & pnputil /add-driver "' + (Join-Path $DrvBlk 'syn-blk.inf') + '" /install') 2>&1 | Out-String
+        $pnp = $LASTEXITCODE
+        Log ("драйвер syn-blk: pnputil код $pnp`n" + $out.Trim())
+        if ($pnp -ne 0 -and $pnp -ne 3010 -and $pnp -ne 259) { Fail "pnputil syn-blk: код $pnp" }
+        $sysDst = 'C:\Windows\System32\drivers\syn-blk.sys'
+        if (-not (Test-Path $sysDst)) { Copy-Item -Force (Join-Path $DrvBlk 'syn-blk.sys') $sysDst }
+        if (Get-Service syn-blk -ErrorAction SilentlyContinue) {
+            sc.exe config syn-blk start= boot | Out-Null
+        } else {
+            sc.exe create syn-blk binPath= 'System32\drivers\syn-blk.sys' type= kernel start= boot group= 'SCSI miniport' | Out-Null
+        }
+        if ($pnp -eq 3010) { $NeedReboot = $true }
+    }
+
     # 6. Гостевой агент syn-vm (служба; обновление — замена exe и перезапуск службы).
     $agent = Join-Path $S 'win10\agent\syn-vm-agent.exe'
     $out = & $agent install 2>&1 | Out-String

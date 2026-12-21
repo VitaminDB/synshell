@@ -982,3 +982,15 @@
 "у машины нет дисков — снимать нечего" = "maszyna nie ma dysków — nie ma czego zapisać"
 "у диска {f} нет снимка «{n}»" = "dysk {f} nie ma migawki „{n}”"
 "снимок «{n}» уже есть" = "migawka „{n}” już istnieje"
+
+# src/synblk/
+"syn-blk" = "syn-blk"
+"writeback (кеш хоста)" = "writeback (pamięć podręczna hosta)"
+"none (O_DIRECT)" = "none (O_DIRECT)"
+"Кеш syn-blk" = "Pamięć podręczna syn-blk"
+"writeback — через кеш хоста, none — прямой ввод-вывод (O_DIRECT)" = "writeback — przez pamięć podręczną hosta, none — bezpośrednie I/O (O_DIRECT)"
+"syn-blk — свой быстрый диск (нужен драйвер и UEFI без Secure Boot); SATA работает везде" = "syn-blk — szybki własny dysk (wymaga sterownika i UEFI bez Secure Boot); SATA działa wszędzie"
+"Перевести на syn-blk" = "Przełącz na syn-blk"
+"Перевести на SATA" = "Przełącz na SATA"
+"Перевод диска…" = "Przełączanie dysku…"
+"выключите машину: снимок на ходу для устройств syn-gpu/syn-blk пока не поддерживается" = "wyłącz maszynę: migawki na żywo dla urządzeń syn-gpu/syn-blk nie są jeszcze obsługiwane"
