@@ -835,17 +835,27 @@ pub fn set_vulkan_games(games: &[String]) -> std::io::Result<()> {
     std::fs::rename(tmp, settings)
 }
 
-/// Запущенные Vulkan-программы без слоя DLSS 5, похожие на игры: исполняемый файл не из системы
-/// (`/usr`, `/opt`), не Wine (там свой переключатель), не программы synshell. Путь к файлу, pid.
 pub fn vulkan_games_without_layer() -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
     let listed = vulkan_games();
+    let self_pid = std::process::id();
     let Ok(rd) = std::fs::read_dir("/proc") else { return out };
     for e in rd.flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { continue };
-        let exe = exe.to_string_lossy().to_string();
-        if exe.starts_with("/usr/") || exe.starts_with("/opt/") || exe.contains("/wine") || exe.ends_with("-preloader") || exe.contains("/target/") {
+        if pid == self_pid {
+            continue;
+        }
+        let Ok(raw_exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { continue };
+        let raw_s = raw_exe.to_string_lossy();
+        let exe = raw_s.strip_suffix(" (deleted)").unwrap_or(&raw_s).to_string();
+        if exe.starts_with("/usr/")
+            || exe.starts_with("/opt/")
+            || exe.contains("/wine")
+            || exe.ends_with("-preloader")
+            || exe.contains("/synshell/target/")
+            || exe.contains("/syngui/target/")
+            || exe.contains("/synaptix/target/")
+        {
             continue;
         }
         if listed.contains(&exe) || out.iter().any(|(p, _)| *p == exe) {
