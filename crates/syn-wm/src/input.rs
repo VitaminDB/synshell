@@ -831,17 +831,77 @@ impl State {
     }
 
     fn on_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
-        // Абсолютные события — у вложенного окна и планшетов: в пределах
-        // первого вывода (у вложенного режима он один).
-        // Координаты устройства — в осях буфера вывода (окно вложенного режима
-        // показывает его как есть): под повёрнутым выводом — как у сенсора.
         if self.absolute_input_output().is_none() {
             return;
         }
         let pos = self.touch_location(&event);
+        let prev_abs = self.core.last_abs_pointer.replace(pos).unwrap_or(pos);
+        let delta = pos - prev_abs;
         let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.core.pointer.clone();
+        let cur_pos = pointer.current_location();
+        let cur_under = self.under(cur_pos);
+
+        let mut locked = false;
+        let mut confine_region = None;
+        let mut confined = false;
+        if let Some((surface, surface_loc)) = cur_under.focus() {
+            with_pointer_constraint(&surface.0, &pointer, |c| match c {
+                Some(c) if c.is_active() => {
+                    if !c.region().is_none_or(|r| r.contains((cur_pos - surface_loc).to_i32_round())) {
+                        return;
+                    }
+                    match &*c {
+                        PointerConstraint::Locked(_) => locked = true,
+                        PointerConstraint::Confined(cf) => {
+                            confined = true;
+                            confine_region = cf.region().cloned();
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
+
+        if locked {
+            if delta.x != 0.0 || delta.y != 0.0 {
+                pointer.relative_motion(
+                    self,
+                    cur_under.focus(),
+                    &RelativeMotionEvent { delta, delta_unaccel: delta, utime: event.time() },
+                );
+            }
+            pointer.frame(self);
+            return;
+        }
+
         let under = self.under(pos);
+        if confined {
+            if let Some((surface, surface_loc)) = cur_under.focus() {
+                if under.focus().map(|(s, _)| s) != Some(surface.clone()) {
+                    pointer.frame(self);
+                    return;
+                }
+                if let Some(region) = confine_region {
+                    if !region.contains((pos - surface_loc).to_i32_round()) {
+                        pointer.frame(self);
+                        return;
+                    }
+                }
+            }
+        }
+
         self.pointer_moved(pos, under, serial, event.time_msec());
+
+        if let Some((s, loc)) = self.under(pos).focus() {
+            with_pointer_constraint(&s.0, &pointer, |c| {
+                if let Some(c) = c {
+                    if !c.is_active() && c.region().is_none_or(|r| r.contains((pos - loc).to_i32_round())) {
+                        c.activate();
+                    }
+                }
+            });
+        }
     }
 
     /// Общая часть движения указателя: рамки, фокус за мышью, обзор.

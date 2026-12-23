@@ -210,9 +210,9 @@ pub struct Core {
     pub pointer: PointerHandle<State>,
     pub cursor_status: CursorImageStatus,
     pub cursor: CursorManager,
-    /// Курсор спрятан (печать/простой); показать при движении.
     pub cursor_hidden: bool,
     pub last_pointer_motion: Instant,
+    pub last_abs_pointer: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
     pub dnd_icon: Option<WlSurface>,
     /// Положение значка перетаскивания относительно курсора (смещения
     /// `attach` клиента копятся).
@@ -495,6 +495,7 @@ impl Core {
             cursor,
             cursor_hidden: false,
             last_pointer_motion: Instant::now(),
+            last_abs_pointer: None,
             dnd_icon: None,
             dnd_icon_offset: (0, 0).into(),
             suppressed_keys: HashSet::new(),
