@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_BUF: usize = 2048;
 const CHECK_STRIDE: usize = 64;
@@ -101,7 +101,7 @@ pub fn has_repetition_loop(buf: &str) -> bool {
                 let non_ws = sub.iter().filter(|&&x| !x.is_ascii_whitespace()).count();
                 if non_ws >= 10 {
                     let s = String::from_utf8_lossy(sub);
-                    if !is_trivial(&s) {
+                    if !is_trivial(&s) && gaps_repeat(tail, sub) {
                         return true;
                     }
                 }
@@ -109,6 +109,16 @@ pub fn has_repetition_loop(buf: &str) -> bool {
         }
     }
     false
+}
+
+fn gaps_repeat(tail: &[u8], mark: &[u8]) -> bool {
+    let at: Vec<usize> = (0..=tail.len() - mark.len()).filter(|&i| tail[i..].starts_with(mark)).collect();
+    let gaps: Vec<Vec<u8>> = at
+        .windows(2)
+        .map(|w| tail[(w[0] + mark.len()).min(w[1])..w[1]].iter().copied().filter(|c| !c.is_ascii_digit()).collect())
+        .collect();
+    let distinct: HashSet<&[u8]> = gaps.iter().map(Vec::as_slice).collect();
+    distinct.len() * 2 <= gaps.len()
 }
 
 #[cfg(test)]
@@ -121,6 +131,15 @@ mod tests {
         assert!(has_repetition_loop(&exact));
         let alternating = "15 сек (David); 25 сек (David); ".repeat(12);
         assert!(has_repetition_loop(&alternating));
+    }
+
+    #[test]
+    fn a_table_with_a_common_prefix_is_not_a_loop() {
+        let names = ["up", "down", "left", "right", "enter", "escape", "space", "tab", "home", "end", "insert", "delete"];
+        let map: String = names.iter().enumerate().map(|(i, n)| format!("  \"key_menu_case.KEY_MENU_CASE_{i}\": \"KEY_{n}\",\n")).collect();
+        assert!(!has_repetition_loop(&map));
+        let counted: String = (0..20).map(|i| format!("  \"key_menu_case.KEY_MENU_CASE_{i}\": \"KEY\",\n")).collect();
+        assert!(has_repetition_loop(&counted));
     }
 
     #[test]
