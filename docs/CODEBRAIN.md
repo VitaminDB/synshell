@@ -23,7 +23,7 @@
 | `type_duplicates` | одноимённые и почти одинаковые по полям структуры и enum |
 | `graph_query` | `callers`, `callees`, `impls`, `refs`, `matches`, `impact` |
 | `check_diff` | изменения git: правила и дубли изменённых функций |
-| `audit_repo` | правила `.codebrain.toml` по всему репозиторию |
+| `audit_repo` | правила `.codebrain.toml` по всему репозиторию (`--rules`, `--staged` для git-хука) |
 | `duplicate_clusters` | кластеры дублей функций |
 | `crate_api`, `repo_map`, `index_status` | API крейта, карта крейтов, состояние индекса |
 | `api_snapshot`, `api_check` | снимки публичного API крейтов (включая `pub`-поля структур, варианты `enum` с полями и реэкспорты `pub use`) в каталог и сверка с индексом (в т.ч. `--staged` для git-хука) |
@@ -50,6 +50,7 @@ CLI: `syn-codebrain <инструмент> [repo] [главный аргумен
 | `max_file_lines` | 1500 | предел строк файла |
 | `max_fn_lines` | 0 (выкл.) | предел строк функции (предупреждение) |
 | `enforce_folder_modules`, `forbid_comments`, `forbid_env_vars` | true | правила стиля |
+| `forbid_global_mutable_state` | false | запрет `static mut`, `Atomic*`/`Mutex`/`RwLock`/`OnceLock`/`thread_local` в библиотечных крейтах |
 | `core_crates`, `allowed_deps`, `forbidden_patterns`, `exclude_dirs` | — | архитектура и исключения |
 | `dup_min_lines` | 8 | минимум строк для дублей |
 | `dup_ast_threshold` | 0.60 | порог `structural` |

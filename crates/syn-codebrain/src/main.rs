@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 use syn_codebrain::ai::AiBridge;
-use syn_codebrain::config::GlobalConfig;
+use syn_codebrain::config::{GlobalConfig, RepoPolicy};
 use syn_codebrain::index::enrich::enrich_shadow_cards;
 use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::mcp;
 use syn_codebrain::mcp::handoff::{exec_self, Binary};
-use syn_codebrain::mcp::tools::{needs_embed, needs_vectors, run_api_tool, run_layers_tool, run_tool, TOOLS};
+use syn_codebrain::mcp::tools::{needs_embed, needs_vectors, run_api_tool, run_audit_tool, run_layers_tool, run_tool, TOOLS};
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
 use syn_codebrain::store::Store;
@@ -89,6 +89,13 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
         if value["passed"] == json!(false) {
             std::process::exit(1);
         }
+        return Ok(());
+    }
+    if def.name == "audit_repo" && (args["staged"] == json!(true) || args.get("rules").is_some()) {
+        let store = Store::open_readonly(&cfg.db_path(&root))?;
+        let policy = RepoPolicy::load(&root);
+        let value = run_audit_tool(&root, store.as_ref(), &policy, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     if matches!(def.name, "api_snapshot" | "api_check") {

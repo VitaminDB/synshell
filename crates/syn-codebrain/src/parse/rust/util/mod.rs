@@ -28,7 +28,7 @@ pub(crate) fn slice_span(src: &str, start: LineColumn, end: LineColumn) -> Strin
     out
 }
 
-pub(super) fn has_test_attr(attrs: &[Attribute]) -> bool {
+pub(crate) fn has_test_attr(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         let p = a.path();
         p.is_ident("test") || p.is_ident("bench") || p.segments.last().is_some_and(|s| s.ident == "test")

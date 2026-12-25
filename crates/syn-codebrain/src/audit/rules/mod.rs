@@ -1,3 +1,8 @@
+pub mod comments;
+pub mod global_state;
+
+pub use comments::count_rust_comments;
+
 use std::path::Path;
 
 use regex::Regex;
@@ -57,9 +62,11 @@ pub struct FileCtx<'a> {
     pub abs: &'a Path,
     pub rel: &'a str,
     pub crate_name: &'a str,
+    pub is_lib_crate: bool,
     pub src: &'a str,
     pub line_count: usize,
     pub items: &'a [StoredItem],
+    pub subdirs_override: Option<usize>,
 }
 
 pub fn crate_dag_violations(crates: &[CrateInfo], policy: &RepoPolicy, crate_filter: Option<&str>) -> Vec<PolicyViolation> {
@@ -79,14 +86,24 @@ pub fn crate_dag_violations(crates: &[CrateInfo], policy: &RepoPolicy, crate_fil
     out
 }
 
-pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &CompiledRules, include_tests: bool) -> Vec<PolicyViolation> {
+pub fn rule_selected(name: &str, rules: &[String]) -> bool {
+    rules.is_empty() || rules.iter().any(|r| r == name)
+}
+
+pub fn check_file_rules(
+    f: &FileCtx<'_>,
+    policy: &RepoPolicy,
+    compiled: &CompiledRules,
+    include_tests: bool,
+    rules: &[String],
+) -> Vec<PolicyViolation> {
     let (abs, rel, crate_name, src, line_count) = (f.abs, f.rel, f.crate_name, f.src, f.line_count);
     let mut violations = Vec::new();
     if is_test_path(rel) && !include_tests {
         return violations;
     }
 
-    if policy.max_fn_lines > 0 {
+    if rule_selected("max_fn_lines", rules) && policy.max_fn_lines > 0 {
         for it in f.items.iter().filter(|it| it.is_callable() && !it.is_test && it.lines() > policy.max_fn_lines) {
             violations.push(PolicyViolation {
                 severity: "warning".into(),
@@ -98,7 +115,7 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
         }
     }
 
-    if policy.max_file_lines > 0 && line_count > policy.max_file_lines {
+    if rule_selected("max_file_lines", rules) && policy.max_file_lines > 0 && line_count > policy.max_file_lines {
         violations.push(PolicyViolation {
             severity: "error".into(),
             rule: "max_file_lines".into(),
@@ -111,7 +128,7 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
     if policy.enforce_folder_modules && rel.ends_with(".rs") {
         let fname = abs.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let in_src = rel.contains("/src/") || rel.starts_with("src/");
-        if in_src && !matches!(fname, "mod.rs" | "lib.rs" | "main.rs" | "build.rs") {
+        if rule_selected("folder_module", rules) && in_src && !matches!(fname, "mod.rs" | "lib.rs" | "main.rs" | "build.rs") {
             violations.push(PolicyViolation {
                 severity: "error".into(),
                 rule: "folder_module".into(),
@@ -120,25 +137,29 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
                 message: format!("flat module `{fname}` inside src/; use folder module `.../mod.rs`"),
             });
         }
-        if fname == "mod.rs" && line_count > 350 {
-            if let Some(parent) = abs.parent() {
-                let subdirs = count_non_test_subdirs(parent);
-                if subdirs > 0 {
-                    violations.push(PolicyViolation {
-                        severity: "warning".into(),
-                        rule: "bloated_mod_rs".into(),
-                        file: rel.to_string(),
-                        line: line_count,
-                        message: format!(
-                            "facade mod.rs has {line_count} lines alongside {subdirs} submodule dirs"
-                        ),
-                    });
-                }
+        if rule_selected("bloated_mod_rs", rules) && fname == "mod.rs" && line_count > 350 {
+            let subdirs = f
+                .subdirs_override
+                .unwrap_or_else(|| abs.parent().map(count_non_test_subdirs).unwrap_or(0));
+            if subdirs > 0 {
+                violations.push(PolicyViolation {
+                    severity: "warning".into(),
+                    rule: "bloated_mod_rs".into(),
+                    file: rel.to_string(),
+                    line: line_count,
+                    message: format!("facade mod.rs has {line_count} lines alongside {subdirs} submodule dirs"),
+                });
             }
         }
     }
 
-    if policy.forbid_comments && (rel.ends_with(".rs") || rel.ends_with(".cu")) {
+    if rule_selected("global_mutable_state", rules)
+        && (policy.forbid_global_mutable_state || !rules.is_empty())
+    {
+        violations.extend(global_state::check_global_mutable_state(rel, src, f.is_lib_crate, include_tests));
+    }
+
+    if rule_selected("forbid_comments", rules) && policy.forbid_comments && (rel.ends_with(".rs") || rel.ends_with(".cu")) {
         if let Some((first_line, count)) = count_rust_comments(src) {
             violations.push(PolicyViolation {
                 severity: "warning".into(),
@@ -150,7 +171,7 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
         }
     }
 
-    if policy.forbid_env_vars && rel.ends_with(".rs") {
+    if rule_selected("forbid_env_vars", rules) && policy.forbid_env_vars && rel.ends_with(".rs") {
         for (idx, line) in src.lines().enumerate() {
             for cap in compiled.env_re.captures_iter(line) {
                 let var_name = cap.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -169,6 +190,9 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
     }
 
     for (pat, re) in &compiled.patterns {
+        if !rule_selected(&pat.name, rules) {
+            continue;
+        }
         if pat.allow_crates.iter().any(|c| c == crate_name)
             || pat.allow_paths.iter().any(|p| rel.starts_with(p))
         {
@@ -194,6 +218,17 @@ pub fn check_file_rules(f: &FileCtx<'_>, policy: &RepoPolicy, compiled: &Compile
     violations
 }
 
+pub fn is_library_crate(repo_root: &Path, c: &CrateInfo) -> bool {
+    let dir = if c.rel_root.is_empty() { repo_root.to_path_buf() } else { repo_root.join(&c.rel_root) };
+    if dir.join("src/lib.rs").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+        .is_some_and(|v| v.get("lib").is_some())
+}
+
 fn count_non_test_subdirs(dir: &Path) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
@@ -213,127 +248,4 @@ fn is_standard_os_env(name: &str) -> bool {
         || name.starts_with("CARGO_")
         || name.starts_with("RUST")
         || name.starts_with("XDG_")
-}
-
-pub fn count_rust_comments(src: &str) -> Option<(usize, usize)> {
-    let mut mode: u8 = 0;
-    let mut block_depth: usize = 0;
-    let mut raw_hashes: usize = 0;
-    let mut first_line: Option<usize> = None;
-    let mut count = 0usize;
-
-    for (line_idx, line) in src.lines().enumerate() {
-        let bytes = line.as_bytes();
-        let n = bytes.len();
-        let mut i = 0;
-        let mut has_comment = block_depth > 0;
-        while i < n {
-            if block_depth > 0 {
-                if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if mode == 1 {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    mode = 0;
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if mode == 2 {
-                if bytes[i] == b'"' {
-                    let ok = i + raw_hashes < n
-                        && bytes[i + 1..=i + raw_hashes].iter().all(|&b| b == b'#');
-                    if ok {
-                        mode = 0;
-                        i += 1 + raw_hashes;
-                    } else {
-                        i += 1;
-                    }
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            let b = bytes[i];
-            if i + 1 < n && b == b'/' && bytes[i + 1] == b'/' {
-                has_comment = true;
-                break;
-            }
-            if i + 1 < n && b == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                has_comment = true;
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                mode = 1;
-                i += 1;
-                continue;
-            }
-            if matches!(b, b'r' | b'b' | b'c') {
-                let prev_ident = i > 0
-                    && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-                if !prev_ident {
-                    let mut j = 0;
-                    if b == b'r' {
-                        j = i + 1;
-                    } else if i + 1 < n && bytes[i + 1] == b'r' {
-                        j = i + 2;
-                    } else if i + 1 < n && bytes[i + 1] == b'"' {
-                        mode = 1;
-                        i += 2;
-                        continue;
-                    }
-                    if j > 0 {
-                        let mut h = 0;
-                        while j + h < n && bytes[j + h] == b'#' {
-                            h += 1;
-                        }
-                        if j + h < n && bytes[j + h] == b'"' {
-                            mode = 2;
-                            raw_hashes = h;
-                            i = j + h + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-            if b == b'\'' {
-                if i + 2 < n && bytes[i + 1] != b'\'' && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
-                    i += 3;
-                    continue;
-                }
-                if i + 3 < n && bytes[i + 1] == b'\\' {
-                    let mut k = i + 2;
-                    while k < n && bytes[k] != b'\'' && k < i + 12 {
-                        k += 1;
-                    }
-                    if k < n && bytes[k] == b'\'' {
-                        i = k + 1;
-                        continue;
-                    }
-                }
-            }
-            i += 1;
-        }
-        if has_comment {
-            if first_line.is_none() {
-                first_line = Some(line_idx + 1);
-            }
-            count += 1;
-        }
-    }
-    first_line.map(|l| (l, count))
 }

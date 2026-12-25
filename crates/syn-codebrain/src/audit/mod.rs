@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::AiBridge;
-use crate::audit::rules::{check_file_rules, crate_dag_violations, CompiledRules, FileCtx};
+use crate::audit::rules::{check_file_rules, crate_dag_violations, is_library_crate, CompiledRules, FileCtx};
 use crate::config::{GlobalConfig, RepoPolicy};
 use crate::parse::cargo::{discover_crates, resolve_crate_for_file};
 use crate::parse::{is_supported_code_file, jaccard_sets, token_shingles};
@@ -87,9 +87,19 @@ pub fn audit_diff(
         let Ok(src) = std::fs::read_to_string(&abs) else { continue };
         files_checked += 1;
         let (crate_name, _) = resolve_crate_for_file(&rel, &crates);
+        let is_lib_crate = crates.iter().find(|c| c.name == crate_name).is_some_and(|c| is_library_crate(repo_root, c));
         let items = store.items_by_file(&rel)?;
-        let ctx = FileCtx { abs: &abs, rel: &rel, crate_name, src: &src, line_count: src.lines().count(), items: &items };
-        violations.extend(check_file_rules(&ctx, policy, &compiled, true));
+        let ctx = FileCtx {
+            abs: &abs,
+            rel: &rel,
+            crate_name,
+            is_lib_crate,
+            src: &src,
+            line_count: src.lines().count(),
+            items: &items,
+            subdirs_override: None,
+        };
+        violations.extend(check_file_rules(&ctx, policy, &compiled, true, &[]));
         let changed_lines = git_changed_lines(repo_root, &rel, req.staged_only);
         for item in items.iter().filter(|it| it.is_callable() && !it.is_test && it.lines() >= dcfg.min_lines) {
             if !changed_lines.is_empty() && !(item.start_line..=item.end_line).any(|l| changed_lines.contains(&l)) {

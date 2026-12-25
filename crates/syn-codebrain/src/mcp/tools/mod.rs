@@ -4,9 +4,9 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
 use crate::ai::AiBridge;
-use crate::audit::repo::audit_repo;
+use crate::audit::repo::{audit_repo, AuditOptions};
 use crate::audit::{audit_diff, DiffRequest};
-use crate::config::GlobalConfig;
+use crate::config::{GlobalConfig, RepoPolicy};
 use crate::index::enrich::enrich_shadow_cards;
 use crate::query::api::{api_check, api_snapshot, ApiCheckOptions, ApiSnapshotOptions};
 use crate::query::concern::concern_map;
@@ -142,8 +142,14 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "audit_repo",
         primary: None,
-        description: "Аудит репозитория или крейта по .codebrain.toml: размеры файлов и функций, модули, комментарии, env, сторонние крейты, микро- и god-крейты, match по enum компиляторов.",
-        props: || json!({ "crate": s("Ограничить крейтом"), "include_tests": b("С тестами"), "max_per_rule": i("Предел на правило (50, 0 — все)") }),
+        description: "Аудит репозитория или крейта по .codebrain.toml: размеры файлов и функций, модули, глобальное изменяемое состояние, комментарии, env, сторонние крейты, микро- и god-крейты, match по enum компиляторов.",
+        props: || json!({
+            "crate": s("Ограничить крейтом"),
+            "include_tests": b("С тестами"),
+            "max_per_rule": i("Предел на правило (50, 0 — все)"),
+            "rules": { "type": "array", "items": { "type": "string" }, "description": "Запустить только указанные правила (например global_mutable_state, max_fn_lines, bloated_mod_rs, max_file_lines)" },
+            "staged": b("Режим pre-commit: проверять состояние git-индекса")
+        }),
         required: &[],
     },
     ToolDef {
@@ -252,6 +258,17 @@ pub fn run_layers_tool(root: &Path, args: &Value) -> Result<Value> {
     Ok(json!(layers_check(root, &LayersCheckOptions { file, staged })?))
 }
 
+pub fn run_audit_tool(root: &Path, store: Option<&Store>, policy: &RepoPolicy, args: &Value) -> Result<Value> {
+    let opts = AuditOptions {
+        crate_filter: args["crate"].as_str(),
+        include_tests: args["include_tests"].as_bool().unwrap_or(false),
+        max_per_rule: usize_or(args, "max_per_rule", 50),
+        rules: str_list(args, "rules"),
+        staged: args["staged"].as_bool().unwrap_or(false),
+    };
+    Ok(json!(audit_repo(root, store, policy, &opts)?))
+}
+
 pub fn run_api_tool(root: &Path, store: &Store, name: &str, args: &Value) -> Result<Value> {
     let dir = args["dir"].as_str().unwrap_or("tests/api").to_string();
     let crates = str_list(args, "crates");
@@ -313,14 +330,7 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
             };
             json!(audit_diff(&ss.root, &ss.store, vecs, ai, cfg, &ss.policy, &req)?)
         }
-        "audit_repo" => json!(audit_repo(
-            &ss.root,
-            &ss.store,
-            &ss.policy,
-            args["crate"].as_str(),
-            args["include_tests"].as_bool().unwrap_or(false),
-            usize_or(args, "max_per_rule", 50)
-        )?),
+        "audit_repo" => run_audit_tool(&ss.root, Some(&ss.store), &ss.policy, args)?,
         "duplicate_clusters" => {
             let min_class = match args["min_class"].as_str() {
                 Some("exact") => DupClass::Exact,
