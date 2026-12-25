@@ -1,5 +1,5 @@
 mod edges;
-mod util;
+pub(crate) mod util;
 
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
@@ -7,7 +7,7 @@ use syn::{ImplItem, Item, TraitItem, Visibility as SynVis};
 
 use crate::parse::{slice_lines, CodeEdge, CodeItem, EdgeKind, ItemKind, ItemSpec, Visibility};
 use edges::{dedup_edges, edges_of, path_last, type_name};
-use util::{decl_start, has_cfg_test, has_macro_export, has_test_attr, map_vis, slice_span, vis_prefix};
+use util::{decl_start, flatten_use_tree, has_cfg_test, has_macro_export, has_test_attr, map_vis, slice_span, vis_prefix};
 
 pub fn parse_rust(rel_path: &str, crate_name: &str, module_path: &str, src: &str) -> Vec<CodeItem> {
     let Ok(file) = syn::parse_file(src) else {
@@ -73,7 +73,7 @@ impl<'a> ExtractCtx<'a> {
                     span: s.span(),
                     signature: self.header(decl_start(&s.vis, s.struct_token.span), s.span().end(), true),
                     body: None,
-                    is_test: in_test,
+                    is_test: in_test || has_cfg_test(&s.attrs),
                     edges: edges_of(|v| syn::visit::Visit::visit_item_struct(v, s)),
                     mod_path,
                 }),
@@ -86,14 +86,15 @@ impl<'a> ExtractCtx<'a> {
                     span: e.span(),
                     signature: self.header(decl_start(&e.vis, e.enum_token.span), e.span().end(), true),
                     body: None,
-                    is_test: in_test,
+                    is_test: in_test || has_cfg_test(&e.attrs),
                     edges: edges_of(|v| syn::visit::Visit::visit_item_enum(v, e)),
                     mod_path,
                 }),
-                Item::Trait(t) => self.walk_trait(t, mod_path, in_test),
-                Item::Type(t) => self.push_simple(&t.ident, ItemKind::TypeAlias, &t.vis, t.type_token.span, t.span(), t.span().end(), in_test, mod_path),
-                Item::Const(c) => self.push_simple(&c.ident, ItemKind::Const, &c.vis, c.const_token.span, c.span(), c.ty.span().end(), in_test, mod_path),
-                Item::Static(s) => self.push_simple(&s.ident, ItemKind::Static, &s.vis, s.static_token.span, s.span(), s.ty.span().end(), in_test, mod_path),
+                Item::Trait(t) => self.walk_trait(t, mod_path, in_test || has_cfg_test(&t.attrs)),
+                Item::Type(t) => self.push_simple(&t.ident, ItemKind::TypeAlias, &t.vis, t.type_token.span, t.span(), t.span().end(), in_test || has_cfg_test(&t.attrs), mod_path),
+                Item::Const(c) => self.push_simple(&c.ident, ItemKind::Const, &c.vis, c.const_token.span, c.span(), c.ty.span().end(), in_test || has_cfg_test(&c.attrs), mod_path),
+                Item::Static(s) => self.push_simple(&s.ident, ItemKind::Static, &s.vis, s.static_token.span, s.span(), s.ty.span().end(), in_test || has_cfg_test(&s.attrs), mod_path),
+                Item::Use(u) => self.walk_use(u, mod_path, in_test),
                 Item::Macro(m) => {
                     if let Some(ident) = &m.ident {
                         let name = ident.to_string();
@@ -311,6 +312,33 @@ impl<'a> ExtractCtx<'a> {
             }
             .finish(),
         );
+    }
+
+    fn walk_use(&mut self, u: &syn::ItemUse, mod_path: &str, in_test: bool) {
+        let vis = map_vis(&u.vis);
+        if vis != Visibility::Pub {
+            return;
+        }
+        let test = in_test || has_cfg_test(&u.attrs);
+        let prefix = if u.leading_colon.is_some() { "::" } else { "" };
+        let mut entries = Vec::new();
+        flatten_use_tree(&u.tree, prefix, &mut entries);
+        for (name, path) in entries {
+            let sig = format!("pub use {path}");
+            self.push(Decl {
+                name,
+                kind: ItemKind::Use,
+                vis,
+                parent_type: None,
+                impl_trait: None,
+                span: u.span(),
+                signature: sig.clone(),
+                body: Some(sig),
+                is_test: test,
+                edges: Vec::new(),
+                mod_path,
+            });
+        }
     }
 
     fn header(&self, start: LineColumn, end: LineColumn, cut_brace: bool) -> String {

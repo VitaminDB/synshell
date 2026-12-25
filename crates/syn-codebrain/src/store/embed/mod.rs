@@ -34,7 +34,7 @@ impl Store {
     pub fn items_needing_embedding(&self, model: &str) -> Result<Vec<StoredItem>> {
         let sql = format!(
             "{ITEM_SELECT} LEFT JOIN vectors v ON v.content_hash = i.embed_hash AND v.model = ?1
-             WHERE v.content_hash IS NULL"
+             WHERE v.content_hash IS NULL AND i.kind != 'use'"
         );
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map([model], item_row)?;

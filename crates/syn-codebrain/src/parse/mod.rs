@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub use norm::{jaccard_sets, jaccard_shingles, normalize_code_tokens, token_shingles};
 
-pub const PARSE_VERSION: &str = "4";
+pub const PARSE_VERSION: &str = "5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +26,7 @@ pub enum ItemKind {
     Macro,
     Impl,
     Mod,
+    Use,
 }
 
 impl ItemKind {
@@ -42,6 +43,7 @@ impl ItemKind {
             Self::Macro => "macro",
             Self::Impl => "impl",
             Self::Mod => "mod",
+            Self::Use => "use",
         }
     }
 
@@ -57,6 +59,7 @@ impl ItemKind {
             "static" => Self::Static,
             "macro" => Self::Macro,
             "impl" => Self::Impl,
+            "use" => Self::Use,
             _ => Self::Mod,
         }
     }

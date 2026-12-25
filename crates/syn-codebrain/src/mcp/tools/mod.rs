@@ -164,7 +164,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "api_snapshot",
         primary: Some("dir"),
-        description: "Записать снимки публичного API крейтов репозитория в каталог (по файлу <крейт>.txt, отсортировано, путь и сигнатура одной строкой).",
+        description: "Записать снимки публичного API крейтов репозитория в каталог (по файлу <крейт>.txt, включая pub-поля структур, варианты enum с полями и реэкспорты pub use).",
         props: || json!({
             "dir": s("Каталог для снимков (по умолчанию tests/api)"),
             "crates": { "type": "array", "items": { "type": "string" }, "description": "Только перечисленные крейты" },

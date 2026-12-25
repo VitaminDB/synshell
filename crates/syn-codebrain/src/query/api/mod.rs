@@ -1,3 +1,4 @@
+mod format;
 #[cfg(test)]
 mod tests;
 
@@ -13,8 +14,9 @@ use crate::audit::git_lines;
 use crate::index::file_stamp;
 use crate::parse::cargo::{resolve_crate_for_file, CrateInfo};
 use crate::parse::rust::parse_rust;
-use crate::parse::{is_test_path, module_path_from_rel, ItemKind, Visibility};
+use crate::parse::{is_test_path, module_path_from_rel};
 use crate::store::Store;
+use format::{emit_api_lines, is_api_item, is_non_api_rs_path};
 
 #[derive(Debug, Clone, Default)]
 pub struct ApiSnapshotOptions {
@@ -279,7 +281,7 @@ fn collect_crate_api_lines(repo_root: &Path, store: &Store, c: &CrateInfo, stage
             continue;
         }
         if is_api_item(&it.file_path, it.kind, it.visibility, it.is_test, it.impl_trait.as_deref()) {
-            lines.insert(format_api_line(&it.qualified_name, it.kind, &it.signature));
+            emit_api_lines(&it.qualified_name, &it.name, it.kind, &it.signature, &it.body, &mut lines);
         }
     }
     for rel in &overrides {
@@ -292,7 +294,7 @@ fn collect_crate_api_lines(repo_root: &Path, store: &Store, c: &CrateInfo, stage
         let mod_path = module_path_from_rel(&c.name, &c.rel_root, rel);
         for it in parse_rust(rel, &c.name, &mod_path, &src) {
             if is_api_item(&it.file_path, it.kind, it.visibility, it.is_test, it.impl_trait.as_deref()) {
-                lines.insert(format_api_line(&it.qualified_name, it.kind, &it.signature));
+                emit_api_lines(&it.qualified_name, &it.name, it.kind, &it.signature, &it.body, &mut lines);
             }
         }
     }
@@ -439,39 +441,6 @@ fn list_snapshots(repo_root: &Path, rel_dir: &str, staged: bool) -> Vec<String> 
 fn git_show_index(repo_root: &Path, rel_path: &str) -> Option<String> {
     let out = Command::new("git").current_dir(repo_root).args(["show", &format!(":{rel_path}")]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn is_non_api_rs_path(rel: &str) -> bool {
-    rel == "build.rs" || rel.ends_with("/build.rs") || rel.contains("/src/bin/") || rel.starts_with("src/bin/")
-}
-
-pub(crate) fn is_api_item(file_path: &str, kind: ItemKind, vis: Visibility, is_test: bool, impl_trait: Option<&str>) -> bool {
-    vis == Visibility::Pub
-        && !is_test
-        && file_path.ends_with(".rs")
-        && !is_non_api_rs_path(file_path)
-        && kind != ItemKind::Impl
-        && !(kind == ItemKind::Method && impl_trait.is_some())
-}
-
-pub(crate) fn format_api_line(qualified_name: &str, kind: ItemKind, signature: &str) -> String {
-    let sig = if kind == ItemKind::Trait {
-        let mut lines = signature.lines().map(str::trim).filter(|l| !l.is_empty());
-        let header = lines.next().unwrap_or("");
-        let members: Vec<&str> = lines.map(|l| l.trim_end_matches(';').trim_end()).collect();
-        if members.is_empty() {
-            collapse_ws(header)
-        } else {
-            format!("{} {{ {} }}", collapse_ws(header), members.iter().map(|m| collapse_ws(m)).collect::<Vec<_>>().join("; "))
-        }
-    } else {
-        collapse_ws(signature).trim_end_matches(';').trim_end().to_string()
-    };
-    format!("{qualified_name} | {sig}")
-}
-
-fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn render_lines(lines: &BTreeSet<String>) -> String {

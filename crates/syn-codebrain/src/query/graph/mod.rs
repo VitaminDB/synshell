@@ -72,7 +72,7 @@ pub fn crate_api(store: &Store, crate_name: &str, include_private: bool) -> Resu
     Ok(store
         .items_by_crate(crate_name, !include_private)?
         .into_iter()
-        .filter(|it| !matches!(it.kind, ItemKind::Impl | ItemKind::Const | ItemKind::Static | ItemKind::Mod))
+        .filter(|it| !matches!(it.kind, ItemKind::Impl | ItemKind::Const | ItemKind::Static | ItemKind::Mod | ItemKind::Use))
         .map(|it| ApiEntry {
             file_path: it.file_path,
             line: it.start_line,

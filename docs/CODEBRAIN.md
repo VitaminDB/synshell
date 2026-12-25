@@ -26,7 +26,7 @@
 | `audit_repo` | правила `.codebrain.toml` по всему репозиторию |
 | `duplicate_clusters` | кластеры дублей функций |
 | `crate_api`, `repo_map`, `index_status` | API крейта, карта крейтов, состояние индекса |
-| `api_snapshot`, `api_check` | снимки публичного API крейтов в каталог и сверка с индексом (в т.ч. `--staged` для git-хука) |
+| `api_snapshot`, `api_check` | снимки публичного API крейтов (включая `pub`-поля структур, варианты `enum` с полями и реэкспорты `pub use`) в каталог и сверка с индексом (в т.ч. `--staged` для git-хука) |
 
 CLI: `syn-codebrain <инструмент> [repo] [главный аргумент] [--ключ значение]`, например `syn-codebrain graph_query Compiler --mode impls`.
 
