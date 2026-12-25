@@ -3,6 +3,7 @@ pub mod concern;
 pub mod dup;
 pub mod graph;
 pub mod layers;
+pub mod names;
 pub mod text;
 pub mod pack;
 

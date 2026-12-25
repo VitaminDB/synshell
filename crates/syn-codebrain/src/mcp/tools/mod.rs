@@ -16,6 +16,7 @@ use crate::query::dup::types::find_type_duplicates;
 use crate::query::dup::{find_duplicates, DupRequest};
 use crate::query::graph::{crate_api, graph_query, repo_map};
 use crate::query::layers::{layers_check, LayersCheckOptions};
+use crate::query::names::{names_check, NamesCheckOptions};
 use crate::query::pack::build_context_pack;
 use crate::query::text::{text_search, TextQuery};
 use crate::query::{hybrid_search, SearchFilter};
@@ -202,6 +203,16 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "names_check",
+        primary: Some("file"),
+        description: "Проверить пути, имена модулей, файлов, типов и функций на запрещённые имена инструментов, форматов и программ вне разрешённых мест (tests/names.toml).",
+        props: || json!({
+            "file": s("Файл правил имён TOML (по умолчанию tests/names.toml)"),
+            "staged": b("Режим pre-commit: проверять файлы по git-индексу")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -256,6 +267,12 @@ pub fn run_layers_tool(root: &Path, args: &Value) -> Result<Value> {
     let file = args["file"].as_str().unwrap_or("tests/layers.toml").to_string();
     let staged = args["staged"].as_bool().unwrap_or(false);
     Ok(json!(layers_check(root, &LayersCheckOptions { file, staged })?))
+}
+
+pub fn run_names_tool(root: &Path, store: Option<&Store>, args: &Value) -> Result<Value> {
+    let file = args["file"].as_str().unwrap_or("tests/names.toml").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    Ok(json!(names_check(root, store, &NamesCheckOptions { file, staged })?))
 }
 
 pub fn run_audit_tool(root: &Path, store: Option<&Store>, policy: &RepoPolicy, args: &Value) -> Result<Value> {
@@ -351,6 +368,7 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
         }
         "api_snapshot" | "api_check" => run_api_tool(&ss.root, &ss.store, name, args)?,
         "layers_check" => run_layers_tool(&ss.root, args)?,
+        "names_check" => run_names_tool(&ss.root, Some(&ss.store), args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {

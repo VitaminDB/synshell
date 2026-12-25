@@ -31,7 +31,41 @@ pub struct SymbolMatch {
     pub fuzzy: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct NamedItemRow {
+    pub file_path: String,
+    pub name: String,
+    pub kind: crate::parse::ItemKind,
+    pub start_line: usize,
+    pub is_test: bool,
+}
+
 impl Store {
+    pub fn all_named_items(&self) -> Result<Vec<NamedItemRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT file_path, name, kind, start_line, is_test FROM items
+             WHERE kind NOT IN ('impl', 'use')
+             ORDER BY file_path, start_line",
+        )?;
+        let rows = st.query_map([], |r| {
+            let kind_s: String = r.get(2)?;
+            Ok(NamedItemRow {
+                file_path: r.get(0)?,
+                name: r.get(1)?,
+                kind: crate::parse::ItemKind::from_str(&kind_s),
+                start_line: r.get::<_, i64>(3)? as usize,
+                is_test: r.get::<_, i64>(4)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn all_rust_file_stamps(&self) -> Result<HashMap<String, (i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT path, mtime_ns, size_bytes FROM files WHERE language = 'rust'")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))?;
+        Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
+    }
+
     pub fn get_items_by_ids(&self, ids: &[String]) -> Result<HashMap<String, StoredItem>> {
         let mut out = HashMap::new();
         let mut st = self.conn.prepare(&format!("{ITEM_SELECT} WHERE i.id = ?1"))?;
