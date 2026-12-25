@@ -9,17 +9,22 @@ use crate::audit::{audit_diff, DiffRequest};
 use crate::config::{GlobalConfig, RepoPolicy};
 use crate::index::enrich::enrich_shadow_cards;
 use crate::query::api::{api_check, api_snapshot, ApiCheckOptions, ApiSnapshotOptions};
+use crate::query::check::{run_all_checks, UnifiedCheckOptions};
 use crate::query::concern::concern_map;
+use crate::query::deps::{deps_check, DepsCheckOptions};
 use crate::query::dup::clusters::{find_duplicate_clusters, ClusterOptions};
 use crate::query::dup::core::DupClass;
 use crate::query::dup::types::find_type_duplicates;
 use crate::query::dup::{find_duplicates, DupRequest};
+use crate::query::dup_lines::{dup_lines_check, DupLinesCheckOptions};
 use crate::query::empty_dirs::{empty_dirs_check, EmptyDirsCheckOptions};
 use crate::query::graph::{crate_api, graph_query, repo_map};
 use crate::query::layers::{layers_check, LayersCheckOptions};
+use crate::query::modularity::{modularity_check, ModularityCheckOptions};
 use crate::query::names::{names_check, NamesCheckOptions};
 use crate::query::pack::build_context_pack;
 use crate::query::passport::{passport_check, PassportCheckOptions};
+use crate::query::patterns::{pattern_check, PatternCheckOptions};
 use crate::query::text::{text_search, TextQuery};
 use crate::query::unused_deps::{unused_deps_check, UnusedDepsCheckOptions};
 use crate::query::{hybrid_search, SearchFilter};
@@ -248,6 +253,67 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "pattern_check",
+        primary: Some("file"),
+        description: "Проверить исходники по TOML-правилам регулярных выражений (arch-check, core-lang-free и др.) с режимами matches/lines, исключениями путей и #[cfg(test)].",
+        props: || json!({
+            "file": s("Файл правил TOML (по умолчанию tests/arch.toml)"),
+            "staged": b("Режим pre-commit: проверять файлы по git-индексу")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "deps_check",
+        primary: Some("allow_file"),
+        description: "Проверить внешние зависимости в Cargo.toml против списка разрешённых крейтов (tests/allowed-crates.txt).",
+        props: || json!({
+            "allow_file": s("Список разрешённых крейтов (по умолчанию tests/allowed-crates.txt)"),
+            "staged": b("Режим pre-commit: читать Cargo.toml по git-индексу"),
+            "changed_only": b("Проверять только изменённые в индексе Cargo.toml"),
+            "list": b("Только вывести все внешние зависимости репозитория")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "modularity_check",
+        primary: None,
+        description: "Проверить модульность Rust-файлов: папочные модули, лимит строк (700), отсутствие комментариев и env-переменных, невозрастание раздутых фасадов mod.rs (>400).",
+        props: || json!({
+            "staged": b("Проверять staged-изменения (по умолчанию true)"),
+            "all": b("Проверить все файлы в scopes"),
+            "scopes": { "type": "array", "items": { "type": "string" }, "description": "Каталоги (по умолчанию [\"app\",\"crates\"])" },
+            "line_limit": i("Лимит строк файла (по умолчанию 700)"),
+            "facade_limit": i("Порог раздутого фасада mod.rs (по умолчанию 400)")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "dup_check",
+        primary: None,
+        description: "Подсчёт токенных повторов кода и числа дублированных строк по файлам репозитория (замена внешнего jscpd, работает нативно и по git-индексу).",
+        props: || json!({
+            "scopes": { "type": "array", "items": { "type": "string" }, "description": "Каталоги (по умолчанию [\"crates\",\"app\"])" },
+            "extensions": { "type": "array", "items": { "type": "string" }, "description": "Расширения (по умолчанию [\"rs\",\"c\",\"h\"])" },
+            "ignore": { "type": "array", "items": { "type": "string" }, "description": "Исключаемые пути (по умолчанию [\"target\",\"tests/data\"])" },
+            "min_lines": i("Минимум строк клона (по умолчанию 5)"),
+            "min_tokens": i("Минимум токенов клона (по умолчанию 50)"),
+            "staged": b("Режим pre-commit: читать файлы по git-индексу")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "check",
+        primary: Some("config"),
+        description: "Единый однопроходный запуск всех проверок репозитория по файлу конфигурации (tests/checks.toml) с общим снимком файлов и одним открытием индекса.",
+        props: || json!({
+            "config": s("Файл конфигурации проверок TOML (по умолчанию tests/checks.toml)"),
+            "staged": b("Режим pre-commit: проверять состояние git-индекса"),
+            "only": { "type": "array", "items": { "type": "string" }, "description": "Запустить только указанные проверки" },
+            "json": b("Вывести JSON вместо краткой сводки")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -329,6 +395,62 @@ pub fn run_passport_tool(root: &Path, args: &Value) -> Result<Value> {
     Ok(json!(passport_check(
         root,
         &PassportCheckOptions { api_dir, layers_file, staged, crate_filter },
+    )?))
+}
+
+pub fn run_pattern_tool(root: &Path, args: &Value) -> Result<Value> {
+    let file = args["file"].as_str().unwrap_or("tests/arch.toml").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    Ok(json!(pattern_check(root, &PatternCheckOptions { file, staged })?))
+}
+
+pub fn run_deps_tool(root: &Path, args: &Value) -> Result<Value> {
+    let allow_file = args["allow_file"].as_str().unwrap_or("tests/allowed-crates.txt").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    let changed_only = args["changed_only"].as_bool().unwrap_or(false);
+    let list_only = args["list"].as_bool().unwrap_or(false);
+    Ok(json!(deps_check(
+        root,
+        &DepsCheckOptions { allow_file, staged, changed_only, list_only },
+    )?))
+}
+
+pub fn run_modularity_tool(root: &Path, args: &Value) -> Result<Value> {
+    let all = args["all"].as_bool().unwrap_or(false);
+    let staged = args["staged"].as_bool().unwrap_or(!all);
+    let scopes = str_list(args, "scopes");
+    let line_limit = usize_or(args, "line_limit", 700);
+    let facade_limit = usize_or(args, "facade_limit", 400);
+    Ok(json!(modularity_check(
+        root,
+        &ModularityCheckOptions { staged, all, scopes, line_limit, facade_limit },
+    )?))
+}
+
+pub fn run_dup_check_tool(root: &Path, args: &Value) -> Result<Value> {
+    let def = DupLinesCheckOptions::default();
+    let scopes = str_list(args, "scopes");
+    let extensions = str_list(args, "extensions");
+    let ignore_paths = str_list(args, "ignore");
+    let opts = DupLinesCheckOptions {
+        scopes: if scopes.is_empty() { def.scopes } else { scopes },
+        extensions: if extensions.is_empty() { def.extensions } else { extensions },
+        ignore_paths: if ignore_paths.is_empty() { def.ignore_paths } else { ignore_paths },
+        min_lines: usize_or(args, "min_lines", def.min_lines),
+        min_tokens: usize_or(args, "min_tokens", def.min_tokens),
+        staged: args["staged"].as_bool().unwrap_or(false),
+    };
+    Ok(json!(dup_lines_check(root, &opts)?))
+}
+
+pub fn run_unified_check_tool(root: &Path, store: Option<&Store>, args: &Value) -> Result<Value> {
+    let config_file = args["config"].as_str().unwrap_or("tests/checks.toml").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    let only = str_list(args, "only");
+    Ok(json!(run_all_checks(
+        root,
+        store,
+        &UnifiedCheckOptions { config_file, staged, only },
     )?))
 }
 
@@ -429,6 +551,11 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
         "unused_deps_check" => run_unused_deps_tool(&ss.root, args)?,
         "empty_dirs_check" => run_empty_dirs_tool(&ss.root, args)?,
         "passport_check" => run_passport_tool(&ss.root, args)?,
+        "pattern_check" => run_pattern_tool(&ss.root, args)?,
+        "deps_check" => run_deps_tool(&ss.root, args)?,
+        "modularity_check" => run_modularity_tool(&ss.root, args)?,
+        "dup_check" => run_dup_check_tool(&ss.root, args)?,
+        "check" => run_unified_check_tool(&ss.root, Some(&ss.store), args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {

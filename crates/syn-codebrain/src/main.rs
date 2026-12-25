@@ -9,8 +9,9 @@ use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::mcp;
 use syn_codebrain::mcp::handoff::{exec_self, Binary};
 use syn_codebrain::mcp::tools::{
-    needs_embed, needs_vectors, run_api_tool, run_audit_tool, run_empty_dirs_tool, run_layers_tool,
-    run_names_tool, run_passport_tool, run_tool, run_unused_deps_tool, TOOLS,
+    needs_embed, needs_vectors, run_api_tool, run_audit_tool, run_deps_tool, run_dup_check_tool,
+    run_empty_dirs_tool, run_layers_tool, run_modularity_tool, run_names_tool, run_passport_tool,
+    run_pattern_tool, run_tool, run_unified_check_tool, run_unused_deps_tool, TOOLS,
 };
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
@@ -127,6 +128,48 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
         }
         return Ok(());
     }
+    if def.name == "pattern_check" {
+        let value = run_pattern_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if def.name == "deps_check" {
+        let value = run_deps_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if def.name == "modularity_check" {
+        let value = run_modularity_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if def.name == "dup_check" {
+        let value = run_dup_check_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    if def.name == "check" {
+        let store = Store::open_readonly(&cfg.db_path(&root))?;
+        let value = run_unified_check_tool(&root, store.as_ref(), &args)?;
+        if args["json"] == json!(true) {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else {
+            print_unified_check(&value);
+        }
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if def.name == "audit_repo" && (args["staged"] == json!(true) || args.get("rules").is_some()) {
         let store = Store::open_readonly(&cfg.db_path(&root))?;
         let policy = RepoPolicy::load(&root);
@@ -206,6 +249,38 @@ fn split_args(args: &[String], primary: Option<&str>) -> Result<(Option<String>,
         repo = Some(r);
     }
     Ok((repo, opts))
+}
+
+fn print_unified_check(value: &Value) {
+    if let Some(checks) = value["checks"].as_array() {
+        for c in checks {
+            let name = c["name"].as_str().unwrap_or("");
+            let summary = c["summary"].as_str().unwrap_or("");
+            let passed = c["passed"].as_bool().unwrap_or(false);
+            if passed {
+                println!("{name}: {summary}");
+                if let Some(hint) = c["hint"].as_str() {
+                    println!("{name}: {hint}");
+                }
+            } else {
+                eprintln!("{name}: FAIL — {summary}");
+                if let Some(details) = c["details"].as_array() {
+                    for d in details {
+                        if let Some(s) = d.as_str() {
+                            eprintln!("  {s}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let ms = value["elapsed_ms"].as_u64().unwrap_or(0);
+    let snap_ms = value["snapshot_ms"].as_u64().unwrap_or(0);
+    if value["passed"].as_bool() == Some(true) {
+        println!("syn-codebrain check: ok ({ms}ms, snapshot {snap_ms}ms)");
+    } else {
+        eprintln!("syn-codebrain check: коммит запрещён ({ms}ms)");
+    }
 }
 
 fn print_usage() {

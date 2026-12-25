@@ -1,11 +1,16 @@
 pub mod api;
+pub mod check;
 pub mod concern;
+pub mod deps;
 pub mod dup;
+pub mod dup_lines;
 pub mod empty_dirs;
 pub mod graph;
 pub mod layers;
+pub mod modularity;
 pub mod names;
 pub mod passport;
+pub mod patterns;
 pub mod text;
 pub mod unused_deps;
 pub mod pack;
