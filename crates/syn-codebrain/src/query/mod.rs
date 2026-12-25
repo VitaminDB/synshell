@@ -1,10 +1,12 @@
 pub mod api;
 pub mod concern;
 pub mod dup;
+pub mod empty_dirs;
 pub mod graph;
 pub mod layers;
 pub mod names;
 pub mod text;
+pub mod unused_deps;
 pub mod pack;
 
 use std::collections::HashMap;

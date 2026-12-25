@@ -14,11 +14,13 @@ use crate::query::dup::clusters::{find_duplicate_clusters, ClusterOptions};
 use crate::query::dup::core::DupClass;
 use crate::query::dup::types::find_type_duplicates;
 use crate::query::dup::{find_duplicates, DupRequest};
+use crate::query::empty_dirs::{empty_dirs_check, EmptyDirsCheckOptions};
 use crate::query::graph::{crate_api, graph_query, repo_map};
 use crate::query::layers::{layers_check, LayersCheckOptions};
 use crate::query::names::{names_check, NamesCheckOptions};
 use crate::query::pack::build_context_pack;
 use crate::query::text::{text_search, TextQuery};
+use crate::query::unused_deps::{unused_deps_check, UnusedDepsCheckOptions};
 use crate::query::{hybrid_search, SearchFilter};
 use crate::session::RepoSession;
 use crate::store::items::ItemFilter;
@@ -213,6 +215,26 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "unused_deps_check",
+        primary: Some("crate"),
+        description: "Проверить Cargo.toml крейтов на неиспользуемые зависимости (workspace и внешние) с учётом фич и build-скриптов.",
+        props: || json!({
+            "crate": s("Ограничить одним крейтом"),
+            "staged": b("Режим pre-commit: проверять Cargo.toml и .rs по git-индексу")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "empty_dirs_check",
+        primary: None,
+        description: "Найти пустые каталоги в заданных корнях репозитория (по умолчанию crates, app, tests).",
+        props: || json!({
+            "scopes": { "type": "array", "items": { "type": "string" }, "description": "Каталоги для обхода (по умолчанию [\"crates\",\"app\",\"tests\"])" },
+            "staged": b("Совместимость с хуком pre-commit (проверяется рабочее дерево)")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -273,6 +295,17 @@ pub fn run_names_tool(root: &Path, store: Option<&Store>, args: &Value) -> Resul
     let file = args["file"].as_str().unwrap_or("tests/names.toml").to_string();
     let staged = args["staged"].as_bool().unwrap_or(false);
     Ok(json!(names_check(root, store, &NamesCheckOptions { file, staged })?))
+}
+
+pub fn run_unused_deps_tool(root: &Path, args: &Value) -> Result<Value> {
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    let crate_filter = args["crate"].as_str().map(String::from);
+    Ok(json!(unused_deps_check(root, &UnusedDepsCheckOptions { staged, crate_filter })?))
+}
+
+pub fn run_empty_dirs_tool(root: &Path, args: &Value) -> Result<Value> {
+    let scopes = str_list(args, "scopes");
+    Ok(json!(empty_dirs_check(root, &EmptyDirsCheckOptions { scopes })?))
 }
 
 pub fn run_audit_tool(root: &Path, store: Option<&Store>, policy: &RepoPolicy, args: &Value) -> Result<Value> {
@@ -369,6 +402,8 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
         "api_snapshot" | "api_check" => run_api_tool(&ss.root, &ss.store, name, args)?,
         "layers_check" => run_layers_tool(&ss.root, args)?,
         "names_check" => run_names_tool(&ss.root, Some(&ss.store), args)?,
+        "unused_deps_check" => run_unused_deps_tool(&ss.root, args)?,
+        "empty_dirs_check" => run_empty_dirs_tool(&ss.root, args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {
