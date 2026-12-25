@@ -52,6 +52,7 @@ CLI: `syn-codebrain <инструмент> [repo] [главный аргумен
 | `max_fn_lines` | 0 (выкл.) | предел строк функции (предупреждение) |
 | `enforce_folder_modules`, `forbid_comments`, `forbid_env_vars` | true | правила стиля |
 | `forbid_global_mutable_state` | false | запрет `static mut`, `Atomic*`/`Mutex`/`RwLock`/`OnceLock`/`thread_local` в библиотечных крейтах |
+| `forbid_mod_rs_logic` | false | запрет функций/методов в фасадных `mod.rs` (рядом с подмодулями) сверх объявлений и реэкспорта |
 | `core_crates`, `allowed_deps`, `forbidden_patterns`, `exclude_dirs` | — | архитектура и исключения |
 | `dup_min_lines` | 8 | минимум строк для дублей |
 | `dup_ast_threshold` | 0.60 | порог `structural` |

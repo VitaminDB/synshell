@@ -13,8 +13,8 @@ use crate::config::RepoPolicy;
 use crate::index::walk_code_files;
 use crate::parse::cargo::{discover_crates, discover_external_deps, resolve_crate_for_file};
 use crate::parse::ItemKind;
-use crate::store::{Store, StoredItem};
-use staged::{items_for_entry, load_staged_context, read_entry_src};
+use crate::store::Store;
+use staged::{items_for_entry, load_bulk_size_items, load_staged_context, read_entry_src};
 
 #[derive(Debug, Clone, Default)]
 pub struct AuditOptions<'a> {
@@ -93,24 +93,22 @@ pub fn audit_repo(
 
     let (crates, files_scanned, mut all_violations) = if opts.staged {
         let sc = load_staged_context(repo_root, store, policy, opts.crate_filter, opts.include_tests, rust_only);
-        let file_items: Vec<Option<Vec<StoredItem>>> = if need_items {
-            sc.files
-                .iter()
-                .map(|e| store.and_then(|s| s.items_by_file(&e.rel).ok()))
-                .collect()
+        let has_store = store.is_some();
+        let bulk_items = if need_items {
+            store.map(load_bulk_size_items).unwrap_or_default()
         } else {
-            vec![None; sc.files.len()]
+            HashMap::new()
         };
         let violations: Vec<PolicyViolation> = sc
             .files
             .par_iter()
-            .zip(file_items.par_iter())
-            .flat_map(|(entry, cached)| {
+            .flat_map(|entry| {
                 let Some(src) = read_entry_src(repo_root, entry) else {
                     return Vec::new();
                 };
                 let items = if need_items {
-                    items_for_entry(entry, &src, cached.as_deref(), sc.stamps.get(&entry.rel).copied())
+                    let cached = has_store.then(|| bulk_items.get(&entry.rel).map(Vec::as_slice).unwrap_or(&[]));
+                    items_for_entry(entry, &src, cached, sc.stamps.get(&entry.rel).copied())
                 } else {
                     Vec::new()
                 };
@@ -147,21 +145,18 @@ pub fn audit_repo(
                     .then(|| (abs.clone(), rel, cname.to_string(), lib_map.get(cname).copied().unwrap_or(false)))
             })
             .collect();
-        let file_items: Vec<Vec<StoredItem>> = if need_items {
-            filtered
-                .iter()
-                .map(|(_, rel, _, _)| store.and_then(|s| s.items_by_file(rel).ok()).unwrap_or_default())
-                .collect()
+        let bulk_items = if need_items {
+            store.map(load_bulk_size_items).unwrap_or_default()
         } else {
-            vec![Vec::new(); filtered.len()]
+            HashMap::new()
         };
         let violations: Vec<PolicyViolation> = filtered
             .par_iter()
-            .zip(file_items.par_iter())
-            .flat_map(|((abs, rel, cname, is_lib), items)| {
+            .flat_map(|(abs, rel, cname, is_lib)| {
                 let Ok(src) = std::fs::read_to_string(abs) else {
                     return Vec::new();
                 };
+                let items = bulk_items.get(rel).map(Vec::as_slice).unwrap_or(&[]);
                 let ctx = FileCtx {
                     abs,
                     rel,

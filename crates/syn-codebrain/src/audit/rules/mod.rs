@@ -10,7 +10,7 @@ use regex::Regex;
 use crate::audit::PolicyViolation;
 use crate::config::{ForbiddenPattern, RepoPolicy};
 use crate::parse::cargo::CrateInfo;
-use crate::parse::is_test_path;
+use crate::parse::{is_test_path, ItemKind};
 use crate::store::StoredItem;
 
 const STANDARD_ENV_VARS: &[&str] = &[
@@ -137,11 +137,33 @@ pub fn check_file_rules(
                 message: format!("flat module `{fname}` inside src/; use folder module `.../mod.rs`"),
             });
         }
-        if rule_selected("bloated_mod_rs", rules) && fname == "mod.rs" && line_count > 350 {
+        if rule_selected("bloated_mod_rs", rules) && fname == "mod.rs" {
             let subdirs = f
                 .subdirs_override
                 .unwrap_or_else(|| abs.parent().map(count_non_test_subdirs).unwrap_or(0));
-            if subdirs > 0 {
+            let has_submods = subdirs > 0 || f.items.iter().any(|it| it.kind == ItemKind::Mod && !it.is_test);
+            if policy.forbid_mod_rs_logic {
+                if has_submods {
+                    let mut fn_count = 0usize;
+                    let mut logic_lines = 0usize;
+                    for it in f.items.iter().filter(|it| it.is_callable() && !it.is_test) {
+                        fn_count += 1;
+                        logic_lines += it.lines();
+                    }
+                    if fn_count > 0 {
+                        let sub_label = if subdirs > 0 { subdirs } else { f.items.iter().filter(|it| it.kind == ItemKind::Mod && !it.is_test).count() };
+                        violations.push(PolicyViolation {
+                            severity: "warning".into(),
+                            rule: "bloated_mod_rs".into(),
+                            file: rel.to_string(),
+                            line: logic_lines,
+                            message: format!(
+                                "facade mod.rs has {logic_lines} logic lines ({fn_count} fn(s), {line_count} total lines) alongside {sub_label} submodule(s)"
+                            ),
+                        });
+                    }
+                }
+            } else if line_count > 350 && subdirs > 0 {
                 violations.push(PolicyViolation {
                     severity: "warning".into(),
                     rule: "bloated_mod_rs".into(),
@@ -248,4 +270,98 @@ fn is_standard_os_env(name: &str) -> bool {
         || name.starts_with("CARGO_")
         || name.starts_with("RUST")
         || name.starts_with("XDG_")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{check_file_rules, CompiledRules, FileCtx};
+    use crate::config::RepoPolicy;
+    use crate::parse::rust::parse_rust;
+    use crate::store::StoredItem;
+
+    fn items_of(rel: &str, src: &str) -> Vec<StoredItem> {
+        parse_rust(rel, "demo", "demo", src)
+            .into_iter()
+            .map(|it| StoredItem {
+                id: it.id,
+                crate_name: it.crate_name,
+                file_path: it.file_path,
+                module_path: it.module_path,
+                name: it.name,
+                qualified_name: it.qualified_name,
+                kind: it.kind,
+                visibility: it.visibility,
+                parent_type: it.parent_type,
+                impl_trait: it.impl_trait,
+                start_line: it.start_line,
+                end_line: it.end_line,
+                signature: it.signature,
+                body: it.body,
+                body_hash: it.body_hash,
+                norm_hash: it.norm_hash,
+                norm_tokens: it.norm_tokens,
+                is_test: it.is_test,
+                embed_hash: String::new(),
+                shadow_ru: None,
+                shadow_en: None,
+                domain_tags: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forbid_mod_rs_logic_flags_only_facades_with_fn_logic() {
+        let mut policy = RepoPolicy::default();
+        policy.forbid_mod_rs_logic = true;
+        policy.forbid_comments = false;
+        let compiled = CompiledRules::compile(&policy);
+        let rules = vec!["bloated_mod_rs".to_string()];
+
+        let pure_facade = "pub mod a;\npub mod b;\npub use a::Foo;\n";
+        let pure_items = items_of("crates/demo/src/sub/mod.rs", pure_facade);
+        let pure_ctx = FileCtx {
+            abs: Path::new("crates/demo/src/sub/mod.rs"),
+            rel: "crates/demo/src/sub/mod.rs",
+            crate_name: "demo",
+            is_lib_crate: true,
+            src: pure_facade,
+            line_count: pure_facade.lines().count(),
+            items: &pure_items,
+            subdirs_override: Some(2),
+        };
+        assert!(check_file_rules(&pure_ctx, &policy, &compiled, false, &rules).is_empty());
+
+        let leaf_mod = "pub fn work() -> u32 {\n    42\n}\n#[cfg(test)]\nmod tests {}\n";
+        let leaf_items = items_of("crates/demo/src/leaf/mod.rs", leaf_mod);
+        let leaf_ctx = FileCtx {
+            abs: Path::new("crates/demo/src/leaf/mod.rs"),
+            rel: "crates/demo/src/leaf/mod.rs",
+            crate_name: "demo",
+            is_lib_crate: true,
+            src: leaf_mod,
+            line_count: leaf_mod.lines().count(),
+            items: &leaf_items,
+            subdirs_override: Some(0),
+        };
+        assert!(check_file_rules(&leaf_ctx, &policy, &compiled, false, &rules).is_empty());
+
+        let logic_facade = "pub mod a;\npub fn work() -> u32 {\n    1 +\n    2\n}\n";
+        let logic_items = items_of("crates/demo/src/sub/mod.rs", logic_facade);
+        let logic_ctx = FileCtx {
+            abs: Path::new("crates/demo/src/sub/mod.rs"),
+            rel: "crates/demo/src/sub/mod.rs",
+            crate_name: "demo",
+            is_lib_crate: true,
+            src: logic_facade,
+            line_count: logic_facade.lines().count(),
+            items: &logic_items,
+            subdirs_override: Some(1),
+        };
+        let v = check_file_rules(&logic_ctx, &policy, &compiled, false, &rules);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].rule, "bloated_mod_rs");
+        assert_eq!(v[0].line, 4);
+    }
 }

@@ -6,7 +6,7 @@ use crate::config::RepoPolicy;
 use crate::index::file_stamp;
 use crate::parse::cargo::{discover_crates, discover_crates_staged, resolve_crate_for_file, CrateInfo};
 use crate::parse::rust::parse_rust;
-use crate::parse::{is_supported_code_file, is_test_path, module_path_from_rel};
+use crate::parse::{is_supported_code_file, is_test_path, module_path_from_rel, ItemKind, Visibility};
 use crate::store::{Store, StoredItem};
 
 pub(super) struct AuditFileEntry {
@@ -99,6 +99,57 @@ pub(super) fn load_staged_context(
         .unwrap_or_default();
 
     StagedContext { crates, files, stamps }
+}
+
+pub(super) fn load_bulk_size_items(store: &Store) -> HashMap<String, Vec<StoredItem>> {
+    let mut out: HashMap<String, Vec<StoredItem>> = HashMap::new();
+    let Ok(mut st) = store.conn.prepare(
+        "SELECT file_path, crate_name, kind, qualified_name, start_line, end_line, is_test
+         FROM items WHERE kind IN ('fn', 'method', 'mod')",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)? as usize,
+            r.get::<_, i64>(5)? as usize,
+            r.get::<_, i64>(6)? != 0,
+        ))
+    }) else {
+        return out;
+    };
+    for row in rows.flatten() {
+        let (file_path, crate_name, kind_s, qualified_name, start_line, end_line, is_test) = row;
+        out.entry(file_path.clone()).or_default().push(StoredItem {
+            id: String::new(),
+            crate_name,
+            file_path,
+            module_path: String::new(),
+            name: String::new(),
+            qualified_name,
+            kind: ItemKind::from_str(&kind_s),
+            visibility: Visibility::Private,
+            parent_type: None,
+            impl_trait: None,
+            start_line,
+            end_line,
+            signature: String::new(),
+            body: String::new(),
+            body_hash: String::new(),
+            norm_hash: String::new(),
+            norm_tokens: String::new(),
+            is_test,
+            embed_hash: String::new(),
+            shadow_ru: None,
+            shadow_en: None,
+            domain_tags: None,
+        });
+    }
+    out
 }
 
 pub(super) fn read_entry_src(repo_root: &Path, entry: &AuditFileEntry) -> Option<String> {
