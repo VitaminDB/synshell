@@ -28,6 +28,12 @@ impl RepoSession {
         Ok(Self { root: root.to_path_buf(), store, vectors, policy: RepoPolicy::load(root), last_sync: SyncReport::default(), model, seen_gen })
     }
 
+    pub fn open_light(cfg: &GlobalConfig, root: &Path) -> Result<Self> {
+        let store = Store::open(&cfg.db_path(root))?;
+        let seen_gen = store.index_gen();
+        Ok(Self { root: root.to_path_buf(), store, vectors: None, policy: RepoPolicy::load(root), last_sync: SyncReport::default(), model: String::new(), seen_gen })
+    }
+
     pub fn sync(&mut self, ai: &mut Option<AiBridge>, embed: bool) -> Vec<String> {
         self.policy = RepoPolicy::load(&self.root);
         let before = self.store.index_gen();

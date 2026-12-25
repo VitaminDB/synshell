@@ -135,7 +135,7 @@ pub fn sync_repo(
     Ok(report)
 }
 
-fn file_stamp(abs: &Path) -> Option<(i64, i64)> {
+pub(crate) fn file_stamp(abs: &Path) -> Option<(i64, i64)> {
     let meta = std::fs::metadata(abs).ok()?;
     let mtime_ns = meta
         .modified()

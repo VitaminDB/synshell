@@ -176,7 +176,7 @@ fn judge_warning(
     }
 }
 
-fn git_lines(repo_root: &Path, args: &[&str]) -> Vec<String> {
+pub(crate) fn git_lines(repo_root: &Path, args: &[&str]) -> Vec<String> {
     Command::new("git")
         .current_dir(repo_root)
         .args(args)

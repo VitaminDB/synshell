@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub use norm::{jaccard_sets, jaccard_shingles, normalize_code_tokens, token_shingles};
 
-pub const PARSE_VERSION: &str = "3";
+pub const PARSE_VERSION: &str = "4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

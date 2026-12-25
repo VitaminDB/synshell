@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::parse::cargo::CrateInfo;
@@ -155,11 +155,36 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(60))?;
         schema::init_db(&conn)?;
         let store = Self { conn };
-        if store.get_meta("parse_version")?.as_deref() != Some(crate::parse::PARSE_VERSION) {
+        let cur_pv: i64 = crate::parse::PARSE_VERSION.parse().unwrap_or(0);
+        let stored_pv: i64 = store.get_meta("parse_version")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+        if stored_pv < cur_pv {
             store.conn.execute("DELETE FROM files", [])?;
             store.set_meta("parse_version", crate::parse::PARSE_VERSION)?;
         }
         Ok(store)
+    }
+
+    pub fn open_readonly(db_path: &Path) -> Result<Option<Self>> {
+        if !db_path.is_file() {
+            return Ok(None);
+        }
+        let Ok(conn) = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) else {
+            return Ok(None);
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let store = Self { conn };
+        let sv = store.get_meta("schema_version").ok().flatten();
+        let pv = store.get_meta("parse_version").ok().flatten();
+        if sv.as_deref() != Some(schema::SCHEMA_VERSION.to_string().as_str())
+            || pv.as_deref() != Some(crate::parse::PARSE_VERSION)
+        {
+            return Ok(None);
+        }
+        let files_count: i64 = store.conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0)).unwrap_or(0);
+        if files_count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(store))
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
@@ -224,6 +249,12 @@ impl Store {
         let rows = st.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, FileStamp { mtime_ns: r.get(1)?, size_bytes: r.get(2)?, blake3: r.get(3)? }))
         })?;
+        Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
+    }
+
+    pub fn file_stamps_for_crate(&self, crate_name: &str) -> Result<HashMap<String, (i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT path, mtime_ns, size_bytes FROM files WHERE crate_name = ?1 AND language = 'rust'")?;
+        let rows = st.query_map([crate_name], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))?;
         Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
     }
 

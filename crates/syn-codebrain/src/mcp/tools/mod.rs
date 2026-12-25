@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
@@ -6,6 +8,7 @@ use crate::audit::repo::audit_repo;
 use crate::audit::{audit_diff, DiffRequest};
 use crate::config::GlobalConfig;
 use crate::index::enrich::enrich_shadow_cards;
+use crate::query::api::{api_check, api_snapshot, ApiCheckOptions, ApiSnapshotOptions};
 use crate::query::concern::concern_map;
 use crate::query::dup::clusters::{find_duplicate_clusters, ClusterOptions};
 use crate::query::dup::core::DupClass;
@@ -17,6 +20,7 @@ use crate::query::text::{text_search, TextQuery};
 use crate::query::{hybrid_search, SearchFilter};
 use crate::session::RepoSession;
 use crate::store::items::ItemFilter;
+use crate::store::Store;
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -158,6 +162,29 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "api_snapshot",
+        primary: Some("dir"),
+        description: "Записать снимки публичного API крейтов репозитория в каталог (по файлу <крейт>.txt, отсортировано, путь и сигнатура одной строкой).",
+        props: || json!({
+            "dir": s("Каталог для снимков (по умолчанию tests/api)"),
+            "crates": { "type": "array", "items": { "type": "string" }, "description": "Только перечисленные крейты" },
+            "staged": b("Снять с учётом git-индекса (staged), не беря unstaged-правки")
+        }),
+        required: &[],
+    },
+    ToolDef {
+        name: "api_check",
+        primary: Some("dir"),
+        description: "Сверить снимки публичного API в каталоге с текущим кодом (все крейты, либо только перечисленные крейты/файлы, либо staged для git-хука). passed=false при расхождении.",
+        props: || json!({
+            "dir": s("Каталог со снимками (по умолчанию tests/api)"),
+            "crates": { "type": "array", "items": { "type": "string" }, "description": "Проверить только эти крейты" },
+            "files": { "type": "array", "items": { "type": "string" }, "description": "Проверить крейты, затронутые этими файлами" },
+            "staged": b("Режим pre-commit: проверять только крейты и снимки, затронутые git-индексом")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -186,12 +213,38 @@ pub fn needs_embed(name: &str, args: &Value) -> bool {
         || (name == "index_status" && args["sync_embed"].as_bool() == Some(true))
 }
 
+pub fn needs_vectors(name: &str, args: &Value) -> bool {
+    needs_embed(name, args)
+        || matches!(name, "duplicate_clusters")
+        || (name == "index_status" && args["enrich"].as_u64().unwrap_or(0) > 0)
+}
+
+fn str_list(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+        Some(Value::String(s)) => s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn need_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("нужен строковый аргумент `{key}`"))
 }
 
 fn usize_or(args: &Value, key: &str, d: usize) -> usize {
     args[key].as_u64().map(|v| v as usize).unwrap_or(d)
+}
+
+pub fn run_api_tool(root: &Path, store: &Store, name: &str, args: &Value) -> Result<Value> {
+    let dir = args["dir"].as_str().unwrap_or("tests/api").to_string();
+    let crates = str_list(args, "crates");
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    if name == "api_snapshot" {
+        Ok(json!(api_snapshot(root, store, &ApiSnapshotOptions { dir, crates, staged })?))
+    } else {
+        let files = str_list(args, "files");
+        Ok(json!(api_check(root, store, &ApiCheckOptions { dir, crates, files, staged })?))
+    }
 }
 
 pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSession, name: &str, args: &Value) -> Result<Value> {
@@ -269,6 +322,7 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
             };
             json!(find_duplicate_clusters(&ss.store, vecs, &ss.policy, &opts)?)
         }
+        "api_snapshot" | "api_check" => run_api_tool(&ss.root, &ss.store, name, args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {

@@ -8,9 +8,10 @@ use syn_codebrain::index::enrich::enrich_shadow_cards;
 use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::mcp;
 use syn_codebrain::mcp::handoff::{exec_self, Binary};
-use syn_codebrain::mcp::tools::{needs_embed, run_tool, TOOLS};
+use syn_codebrain::mcp::tools::{needs_embed, needs_vectors, run_api_tool, run_tool, TOOLS};
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
+use syn_codebrain::store::Store;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_target(false).init();
@@ -82,15 +83,26 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
     let root = resolve_repo_root(repo.as_deref());
     opts.insert("repo".into(), json!(root));
     let args = Value::Object(opts);
-    let mut ai = AiBridge::connect(cfg).ok();
-    let mut ss = RepoSession::open(cfg, &root, &ai)?;
+    if matches!(def.name, "api_snapshot" | "api_check") {
+        if let Some(store) = Store::open_readonly(&cfg.db_path(&root))? {
+            let value = run_api_tool(&root, &store, def.name, &args)?;
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            if def.name == "api_check" && value["passed"] == json!(false) {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
+    let use_vecs = needs_vectors(def.name, &args);
+    let mut ai = if use_vecs { AiBridge::connect(cfg).ok() } else { None };
+    let mut ss = if use_vecs { RepoSession::open(cfg, &root, &ai)? } else { RepoSession::open_light(cfg, &root)? };
     let warnings = ss.sync(&mut ai, needs_embed(def.name, &args));
     let mut value = run_tool(cfg, &mut ai, &mut ss, def.name, &args)?;
     if let (false, Some(obj)) = (warnings.is_empty(), value.as_object_mut()) {
         obj.insert("sync_warnings".into(), json!(warnings));
     }
     println!("{}", serde_json::to_string_pretty(&value)?);
-    if def.name == "check_diff" && value["passed"] == json!(false) {
+    if matches!(def.name, "check_diff" | "api_check") && value["passed"] == json!(false) {
         std::process::exit(1);
     }
     Ok(())
