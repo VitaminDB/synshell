@@ -10,7 +10,7 @@ use syn_codebrain::mcp;
 use syn_codebrain::mcp::handoff::{exec_self, Binary};
 use syn_codebrain::mcp::tools::{
     needs_embed, needs_vectors, run_api_tool, run_audit_tool, run_empty_dirs_tool, run_layers_tool,
-    run_names_tool, run_tool, run_unused_deps_tool, TOOLS,
+    run_names_tool, run_passport_tool, run_tool, run_unused_deps_tool, TOOLS,
 };
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
@@ -119,6 +119,14 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
         }
         return Ok(());
     }
+    if def.name == "passport_check" {
+        let value = run_passport_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if def.name == "audit_repo" && (args["staged"] == json!(true) || args.get("rules").is_some()) {
         let store = Store::open_readonly(&cfg.db_path(&root))?;
         let policy = RepoPolicy::load(&root);
@@ -147,7 +155,13 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&value)?);
     if matches!(
         def.name,
-        "check_diff" | "api_check" | "layers_check" | "names_check" | "unused_deps_check" | "empty_dirs_check"
+        "check_diff"
+            | "api_check"
+            | "layers_check"
+            | "names_check"
+            | "unused_deps_check"
+            | "empty_dirs_check"
+            | "passport_check"
     ) && value["passed"] == json!(false)
     {
         std::process::exit(1);

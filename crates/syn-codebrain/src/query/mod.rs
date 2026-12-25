@@ -5,6 +5,7 @@ pub mod empty_dirs;
 pub mod graph;
 pub mod layers;
 pub mod names;
+pub mod passport;
 pub mod text;
 pub mod unused_deps;
 pub mod pack;

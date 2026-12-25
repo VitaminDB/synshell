@@ -19,6 +19,7 @@ use crate::query::graph::{crate_api, graph_query, repo_map};
 use crate::query::layers::{layers_check, LayersCheckOptions};
 use crate::query::names::{names_check, NamesCheckOptions};
 use crate::query::pack::build_context_pack;
+use crate::query::passport::{passport_check, PassportCheckOptions};
 use crate::query::text::{text_search, TextQuery};
 use crate::query::unused_deps::{unused_deps_check, UnusedDepsCheckOptions};
 use crate::query::{hybrid_search, SearchFilter};
@@ -235,6 +236,18 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "passport_check",
+        primary: Some("crate"),
+        description: "Проверить свежесть паспортов CRATE.md: наличие файла, актуальность упомянутых в обратных кавычках типов/трейтов/функций/модулей и путей относительно API и кода, соответствие раздела зависимостей Cargo.toml и tests/layers.toml.",
+        props: || json!({
+            "crate": s("Ограничить одним крейтом"),
+            "api_dir": s("Каталог снимков API (по умолчанию tests/api)"),
+            "layers_file": s("Файл слоёв TOML (по умолчанию tests/layers.toml)"),
+            "staged": b("Режим pre-commit: проверять по git-индексу")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -306,6 +319,17 @@ pub fn run_unused_deps_tool(root: &Path, args: &Value) -> Result<Value> {
 pub fn run_empty_dirs_tool(root: &Path, args: &Value) -> Result<Value> {
     let scopes = str_list(args, "scopes");
     Ok(json!(empty_dirs_check(root, &EmptyDirsCheckOptions { scopes })?))
+}
+
+pub fn run_passport_tool(root: &Path, args: &Value) -> Result<Value> {
+    let api_dir = args["api_dir"].as_str().unwrap_or("tests/api").to_string();
+    let layers_file = args["layers_file"].as_str().unwrap_or("tests/layers.toml").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    let crate_filter = args["crate"].as_str().map(String::from);
+    Ok(json!(passport_check(
+        root,
+        &PassportCheckOptions { api_dir, layers_file, staged, crate_filter },
+    )?))
 }
 
 pub fn run_audit_tool(root: &Path, store: Option<&Store>, policy: &RepoPolicy, args: &Value) -> Result<Value> {
@@ -404,6 +428,7 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
         "names_check" => run_names_tool(&ss.root, Some(&ss.store), args)?,
         "unused_deps_check" => run_unused_deps_tool(&ss.root, args)?,
         "empty_dirs_check" => run_empty_dirs_tool(&ss.root, args)?,
+        "passport_check" => run_passport_tool(&ss.root, args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {
