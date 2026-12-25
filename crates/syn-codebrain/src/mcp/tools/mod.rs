@@ -15,6 +15,7 @@ use crate::query::dup::core::DupClass;
 use crate::query::dup::types::find_type_duplicates;
 use crate::query::dup::{find_duplicates, DupRequest};
 use crate::query::graph::{crate_api, graph_query, repo_map};
+use crate::query::layers::{layers_check, LayersCheckOptions};
 use crate::query::pack::build_context_pack;
 use crate::query::text::{text_search, TextQuery};
 use crate::query::{hybrid_search, SearchFilter};
@@ -185,6 +186,16 @@ pub const TOOLS: &[ToolDef] = &[
         required: &[],
     },
     ToolDef {
+        name: "layers_check",
+        primary: Some("file"),
+        description: "Проверить граф зависимостей крейтов по файлу слоёв (tests/layers.toml): зависимости на слой выше, циклы, неучтённые или дублирующиеся крейты.",
+        props: || json!({
+            "file": s("Файл описания слоёв TOML (по умолчанию tests/layers.toml)"),
+            "staged": b("Режим pre-commit: читать Cargo.toml и файл слоёв из git-индекса")
+        }),
+        required: &[],
+    },
+    ToolDef {
         name: "index_status",
         primary: None,
         description: "Статистика индекса и моделей; scip=true строит точный граф rust-analyzer в фоне (~2 мин), enrich=N — карточки смысла LLM.",
@@ -233,6 +244,12 @@ fn need_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 
 fn usize_or(args: &Value, key: &str, d: usize) -> usize {
     args[key].as_u64().map(|v| v as usize).unwrap_or(d)
+}
+
+pub fn run_layers_tool(root: &Path, args: &Value) -> Result<Value> {
+    let file = args["file"].as_str().unwrap_or("tests/layers.toml").to_string();
+    let staged = args["staged"].as_bool().unwrap_or(false);
+    Ok(json!(layers_check(root, &LayersCheckOptions { file, staged })?))
 }
 
 pub fn run_api_tool(root: &Path, store: &Store, name: &str, args: &Value) -> Result<Value> {
@@ -323,6 +340,7 @@ pub fn run_tool(cfg: &GlobalConfig, ai: &mut Option<AiBridge>, ss: &mut RepoSess
             json!(find_duplicate_clusters(&ss.store, vecs, &ss.policy, &opts)?)
         }
         "api_snapshot" | "api_check" => run_api_tool(&ss.root, &ss.store, name, args)?,
+        "layers_check" => run_layers_tool(&ss.root, args)?,
         "index_status" => {
             let enrich_n = usize_or(args, "enrich", 0);
             let enriched = match (enrich_n, ai.as_mut()) {

@@ -2,6 +2,7 @@ pub mod api;
 pub mod concern;
 pub mod dup;
 pub mod graph;
+pub mod layers;
 pub mod text;
 pub mod pack;
 

@@ -187,6 +187,15 @@ pub(crate) fn git_lines(repo_root: &Path, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(crate) fn git_show_index(repo_root: &Path, rel_path: &str) -> Option<String> {
+    let out = Command::new("git")
+        .current_dir(repo_root)
+        .args(["show", &format!(":{rel_path}")])
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn git_changed_files(repo_root: &Path, staged_only: bool) -> Result<Vec<String>> {
     let base: &[&str] = if staged_only {
         &["diff", "--cached", "--name-only", "--diff-filter=ACMR"]

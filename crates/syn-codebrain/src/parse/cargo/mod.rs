@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audit::{git_lines, git_show_index};
 use crate::config::RepoPolicy;
 use crate::index::walk_kept;
 
@@ -24,40 +25,85 @@ pub fn discover_crates(repo_root: &Path) -> Vec<CrateInfo> {
     manifests.dedup();
 
     let mut raw: Vec<(String, String, Vec<String>)> = Vec::new();
-    let mut known_names = BTreeSet::new();
     for mpath in &manifests {
         let Ok(text) = std::fs::read_to_string(mpath) else { continue };
-        let Ok(doc) = toml::from_str::<toml::Value>(&text) else { continue };
-        let Some(name) = doc
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .and_then(|n| n.as_str())
-        else {
-            continue;
-        };
         let dir = mpath.parent().unwrap_or(repo_root);
         let rel = dir
             .strip_prefix(repo_root)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut deps = Vec::new();
-        for section in ["dependencies", "build-dependencies"] {
-            if let Some(tbl) = doc.get(section).and_then(|d| d.as_table()) {
-                for (dep_key, dep_val) in tbl {
-                    let pkg = dep_val
-                        .as_table()
-                        .and_then(|t| t.get("package"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(dep_key);
-                    deps.push(pkg.to_string());
+        if let Some(entry) = parse_manifest(&text, rel) {
+            raw.push(entry);
+        }
+    }
+    finalize_crates(raw)
+}
+
+pub fn discover_crates_staged(repo_root: &Path) -> Option<Vec<CrateInfo>> {
+    let root_toml = git_show_index(repo_root, "Cargo.toml")?;
+    let doc = toml::from_str::<toml::Value>(&root_toml).ok()?;
+    let mut manifest_rels = BTreeSet::new();
+    if let Some(members) = doc.get("workspace").and_then(|w| w.get("members")).and_then(|m| m.as_array()) {
+        for pat in members.iter().filter_map(|v| v.as_str()) {
+            if !pat.contains('*') {
+                manifest_rels.insert(format!("{pat}/Cargo.toml"));
+            } else {
+                let prefix = pat.trim_end_matches("/*").trim_end_matches('*');
+                let glob = format!("{prefix}/*/Cargo.toml");
+                for rel in git_lines(repo_root, &["ls-files", "--cached", "--", &glob]) {
+                    manifest_rels.insert(rel);
                 }
             }
         }
-        known_names.insert(name.to_string());
-        raw.push((name.to_string(), rel, deps));
     }
+    if doc.get("package").is_some() {
+        manifest_rels.insert("Cargo.toml".to_string());
+    }
+    if manifest_rels.is_empty() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    for m_rel in manifest_rels {
+        let Some(text) = git_show_index(repo_root, &m_rel) else { continue };
+        let rel_root = m_rel.strip_suffix("/Cargo.toml").unwrap_or("").to_string();
+        if let Some(entry) = parse_manifest(&text, rel_root) {
+            raw.push(entry);
+        }
+    }
+    Some(finalize_crates(raw))
+}
 
-    let mut out = Vec::new();
+fn parse_manifest(text: &str, rel_root: String) -> Option<(String, String, Vec<String>)> {
+    let doc = toml::from_str::<toml::Value>(text).ok()?;
+    let name = doc.get("package")?.get("name")?.as_str()?.to_string();
+    let mut deps = Vec::new();
+    collect_dep_sections(&doc, &mut deps);
+    if let Some(targets) = doc.get("target").and_then(|t| t.as_table()) {
+        for cfg_val in targets.values() {
+            collect_dep_sections(cfg_val, &mut deps);
+        }
+    }
+    Some((name, rel_root, deps))
+}
+
+fn collect_dep_sections(doc: &toml::Value, deps: &mut Vec<String>) {
+    for section in ["dependencies", "build-dependencies"] {
+        if let Some(tbl) = doc.get(section).and_then(|d| d.as_table()) {
+            for (dep_key, dep_val) in tbl {
+                let pkg = dep_val
+                    .as_table()
+                    .and_then(|t| t.get("package"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(dep_key);
+                deps.push(pkg.to_string());
+            }
+        }
+    }
+}
+
+fn finalize_crates(raw: Vec<(String, String, Vec<String>)>) -> Vec<CrateInfo> {
+    let known_names: BTreeSet<String> = raw.iter().map(|(n, _, _)| n.clone()).collect();
+    let mut out = Vec::with_capacity(raw.len());
     for (name, rel_root, deps) in raw {
         let mut ws_deps: Vec<String> = deps
             .into_iter()
@@ -65,11 +111,7 @@ pub fn discover_crates(repo_root: &Path) -> Vec<CrateInfo> {
             .collect();
         ws_deps.sort();
         ws_deps.dedup();
-        out.push(CrateInfo {
-            name,
-            rel_root,
-            workspace_deps: ws_deps,
-        });
+        out.push(CrateInfo { name, rel_root, workspace_deps: ws_deps });
     }
     out.sort_by(|a, b| b.rel_root.len().cmp(&a.rel_root.len()).then(a.name.cmp(&b.name)));
     out

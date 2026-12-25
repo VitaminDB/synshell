@@ -10,9 +10,9 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::audit::git_lines;
+use crate::audit::{git_lines, git_show_index};
 use crate::index::file_stamp;
-use crate::parse::cargo::{resolve_crate_for_file, CrateInfo};
+use crate::parse::cargo::{discover_crates_staged, resolve_crate_for_file, CrateInfo};
 use crate::parse::rust::parse_rust;
 use crate::parse::{is_test_path, module_path_from_rel};
 use crate::store::Store;
@@ -371,31 +371,13 @@ fn load_workspace_crates(repo_root: &Path, store: &Store, staged: bool) -> Resul
     if staged {
         let staged_tomls = git_lines(repo_root, &["diff", "--cached", "--name-only", "--", "Cargo.toml", "*Cargo.toml"]);
         if !staged_tomls.is_empty() {
-            if let Some(from_idx) = crates_from_git_index(repo_root) {
+            if let Some(mut from_idx) = discover_crates_staged(repo_root) {
+                from_idx.sort_by(|a, b| a.name.cmp(&b.name));
                 return Ok(from_idx);
             }
         }
     }
     store.load_crates()
-}
-
-fn crates_from_git_index(repo_root: &Path) -> Option<Vec<CrateInfo>> {
-    let root_toml = git_show_index(repo_root, "Cargo.toml")?;
-    let doc = toml::from_str::<toml::Value>(&root_toml).ok()?;
-    let members = doc.get("workspace").and_then(|w| w.get("members")).and_then(|m| m.as_array())?;
-    let mut out = Vec::new();
-    for m in members.iter().filter_map(|v| v.as_str()) {
-        if m.contains('*') {
-            return None;
-        }
-        let m_toml = format!("{m}/Cargo.toml");
-        let text = git_show_index(repo_root, &m_toml)?;
-        let mdoc = toml::from_str::<toml::Value>(&text).ok()?;
-        let name = mdoc.get("package")?.get("name")?.as_str()?.to_string();
-        out.push(CrateInfo { name, rel_root: m.to_string(), workspace_deps: Vec::new() });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Some(out)
 }
 
 fn read_snapshot(repo_root: &Path, abs_dir: &Path, rel_dir: &str, crate_name: &str, staged: bool) -> Option<String> {
@@ -436,11 +418,6 @@ fn list_snapshots(repo_root: &Path, rel_dir: &str, staged: bool) -> Vec<String> 
             })
             .collect()
     }
-}
-
-fn git_show_index(repo_root: &Path, rel_path: &str) -> Option<String> {
-    let out = Command::new("git").current_dir(repo_root).args(["show", &format!(":{rel_path}")]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn render_lines(lines: &BTreeSet<String>) -> String {

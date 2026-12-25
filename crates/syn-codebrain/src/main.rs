@@ -8,7 +8,7 @@ use syn_codebrain::index::enrich::enrich_shadow_cards;
 use syn_codebrain::index::watch::run_watch_daemon;
 use syn_codebrain::mcp;
 use syn_codebrain::mcp::handoff::{exec_self, Binary};
-use syn_codebrain::mcp::tools::{needs_embed, needs_vectors, run_api_tool, run_tool, TOOLS};
+use syn_codebrain::mcp::tools::{needs_embed, needs_vectors, run_api_tool, run_layers_tool, run_tool, TOOLS};
 use syn_codebrain::scip::build_and_import;
 use syn_codebrain::session::{resolve_repo_root, RepoSession};
 use syn_codebrain::store::Store;
@@ -83,6 +83,14 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
     let root = resolve_repo_root(repo.as_deref());
     opts.insert("repo".into(), json!(root));
     let args = Value::Object(opts);
+    if def.name == "layers_check" {
+        let value = run_layers_tool(&root, &args)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        if value["passed"] == json!(false) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if matches!(def.name, "api_snapshot" | "api_check") {
         if let Some(store) = Store::open_readonly(&cfg.db_path(&root))? {
             let value = run_api_tool(&root, &store, def.name, &args)?;
@@ -102,7 +110,7 @@ fn cmd_tool(tool: &str, args: &[String], cfg: &GlobalConfig) -> Result<()> {
         obj.insert("sync_warnings".into(), json!(warnings));
     }
     println!("{}", serde_json::to_string_pretty(&value)?);
-    if matches!(def.name, "check_diff" | "api_check") && value["passed"] == json!(false) {
+    if matches!(def.name, "check_diff" | "api_check" | "layers_check") && value["passed"] == json!(false) {
         std::process::exit(1);
     }
     Ok(())
