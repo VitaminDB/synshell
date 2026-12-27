@@ -550,7 +550,10 @@ impl Agent {
                 let norm_args = call.arguments.split_whitespace().collect::<Vec<_>>().join(" ");
                 let tool_ref = self.find(&call.name);
                 let stateful = tool_ref.is_some_and(|t| t.stateful());
-                let series = tool_ref.is_some_and(|t| t.numbered_series());
+                let series = tool_ref.is_some_and(|t| {
+                    let args = serde_json::from_str(&call.arguments).unwrap_or_default();
+                    t.numbered_series_call(&args)
+                });
                 let repeats = if stateful {
                     let stuck = last_stateful
                         .as_ref()
@@ -1055,6 +1058,35 @@ mod tests {
         }
     }
 
+    /// Комбайн: чтение по частям — серия, прочее — перебор.
+    struct PartsEcho;
+    impl Tool for PartsEcho {
+        fn name(&self) -> &'static str {
+            "pecho"
+        }
+        fn group(&self) -> &'static str {
+            "test"
+        }
+        fn description(&self) -> String {
+            "pecho".into()
+        }
+        fn parameters(&self) -> Value {
+            Echo.parameters()
+        }
+        fn danger(&self, _: &Value) -> Danger {
+            Danger::Safe
+        }
+        fn summary(&self, args: &Value) -> String {
+            Echo.summary(args)
+        }
+        fn run(&self, args: &Value) -> ToolResult {
+            Echo.run(args)
+        }
+        fn numbered_series_call(&self, args: &Value) -> bool {
+            args["text"].as_str().is_some_and(|t| t.starts_with("часть"))
+        }
+    }
+
     /// Шесть вызовов «сцена 1…6»: обычный инструмент на пятом останавливается
     /// как петля, инструмент серий выполняет все; точный повтор ловится у обоих.
     #[test]
@@ -1072,9 +1104,25 @@ mod tests {
         };
         let plain = run(Arc::new(Echo), "echo");
         assert!(plain[4].contains("повтор") || plain[4] == super::REPEAT_HINT, "{plain:?}");
+        let parts = run(Arc::new(PartsEcho), "pecho");
+        assert_eq!(parts[4], super::REPEAT_HINT, "{parts:?}");
         let series = run(Arc::new(SeriesEcho), "secho");
         assert_eq!(&series[..6], &["СЦЕНА-1", "СЦЕНА-2", "СЦЕНА-3", "СЦЕНА-4", "СЦЕНА-5", "СЦЕНА-6"]);
         assert!(series[7] == super::REPEAT_HINT || series[7].contains("повтор"), "{series:?}");
+    }
+
+    #[test]
+    fn one_call_may_be_a_series_while_the_tool_is_not() {
+        let mut v: Vec<Generated> = (1..=6).map(|i| calls("pecho", &format!(r#"{{"text":"часть-{i}"}}"#))).collect();
+        v.push(text("ok"));
+        let agent = Agent::new(Arc::new(Script::new(v)), vec![Arc::new(crate::tools::Pooled(Arc::new(PartsEcho)))]);
+        assert!(agent.tools[0].numbered_series_call(&serde_json::json!({"text": "часть-1"})));
+        assert!(!agent.tools[0].numbered_series_call(&serde_json::json!({"text": "сцена-1"})));
+        let agent = Agent::new(agent.backend.clone(), vec![Arc::new(PartsEcho)]);
+        let mut chat = Chat::new();
+        agent.run_turn(&mut chat, "go", &|_: &str, _: &str| true, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let out: Vec<String> = chat.messages.iter().filter(|m| m.role == Role::Tool).map(|m| m.text.clone()).collect();
+        assert!(out.len() == 6 && out.iter().all(|t| t.starts_with("ЧАСТЬ")), "{out:?}");
     }
 
     struct StatefulStep(std::sync::atomic::AtomicUsize, usize);

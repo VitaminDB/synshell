@@ -46,6 +46,11 @@ pub trait Tool: Send + Sync {
     fn numbered_series(&self) -> bool {
         false
     }
+    /// То же для одного вызова: инструмент-«комбайн» (один вход на всё
+    /// приложение) отличает чтение файла по частям от перебора чисел.
+    fn numbered_series_call(&self, _args: &Value) -> bool {
+        self.numbered_series()
+    }
     /// Инструмент двигает внешнее состояние или читает меняющееся состояние
     /// (`crew_run`, `crew_status`, `crew_notes`, `crew_review`…): одинаковые
     /// аргументы между шагами законны; петлей считается только серия подряд
@@ -203,6 +208,15 @@ impl Tool for Pooled {
     }
     fn run_ctx(&self, args: &Value, cancel: &std::sync::atomic::AtomicBool) -> ToolResult {
         self.0.run_ctx(args, cancel)
+    }
+    fn numbered_series(&self) -> bool {
+        self.0.numbered_series()
+    }
+    fn numbered_series_call(&self, args: &Value) -> bool {
+        self.0.numbered_series_call(args)
+    }
+    fn stateful(&self) -> bool {
+        self.0.stateful()
     }
     fn pooled(&self) -> bool {
         true
