@@ -1,7 +1,7 @@
 //! Увеличение разрешения нейросетью (synaptix-vfx, свои ядра CUDA): модели — `.syn` в папке `vfx`
 //! библиотек synaptixd. Фильтр стоит в цепочке после DLSS 5; модель грузится в фоне, пока кадры идут
 //! как есть. Видеомодели (NanoVSR) копят окно кадров — их pts берутся из очереди входа. Не успевает
-//! за роликом — кадры как есть до перемотки, без мигания.
+//! за роликом — считается каждый N-й кадр: частота ниже, но картинка увеличена, а звук не прерывается.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -135,10 +135,8 @@ pub enum Status {
     Loading,
     /// Работает: время на кадр, кадр до и после.
     Active { ms: f32, budget_ms: f32, from: (u32, u32), to: (u32, u32) },
-    /// Ролик и так крупный — увеличивать некуда.
-    Skipped(u32),
-    /// Не успевает за роликом: кадры как есть до перемотки.
-    Slow { ms: f32, budget_ms: f32 },
+    /// Не успевает за роликом: увеличиваются не все кадры, показ идёт с частотой `fps`.
+    Slow { ms: f32, budget_ms: f32, fps: f32 },
     /// Не хватило видеопамяти (её держат другие программы, обычно synaptixd).
     NoVram,
     Failed(String),
@@ -149,10 +147,69 @@ fn failure(e: &synaptix_vfx::Error) -> Status {
     if t.contains("OUT_OF_MEMORY") { Status::NoVram } else { Status::Failed(t) }
 }
 
-/// Больше этого по высоте кадр на выходе не делаем (4K).
-const MAX_OUT_H: u32 = 2160;
+/// Сторона текстуры, которую берёт любая видеокарта компьютера: крупнее кадр на выходе уменьшается.
+const MAX_SIDE: u32 = 8192;
+
+/// Во сколько раз уменьшить кадр `w`×`h`, чтобы он влез в текстуру.
+fn shrink_factor(w: u32, h: u32) -> u32 {
+    w.max(h).div_ceil(MAX_SIDE).max(1)
+}
+
+/// Уменьшить RGBA в `k` раз усреднением квадратов `k`×`k`.
+fn shrink(rgba: &[u8], w: u32, h: u32, k: u32) -> (Vec<u8>, u32, u32) {
+    use rayon::prelude::*;
+    let (sw, k) = (w as usize, k as usize);
+    let (dw, dh) = (sw / k, h as usize / k);
+    let mut out = vec![0u8; dw * dh * 4];
+    let n = (k * k) as u32;
+    out.par_chunks_mut(dw * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let mut sum = [n / 2; 4];
+            for sy in y * k..(y + 1) * k {
+                let at = (sy * sw + x * k) * 4;
+                for p in rgba[at..at + k * 4].chunks_exact(4) {
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += *v as u32;
+                    }
+                }
+            }
+            for (d, s) in px.iter_mut().zip(sum) {
+                *d = (s / n) as u8;
+            }
+        }
+    });
+    (out, dw as u32, dh as u32)
+}
+
 /// Время кадра больше этой доли времени кадра ролика — не успевает.
 const BUDGET: f32 = 0.9;
+/// Судить о скорости вслух — после стольких кадров или стольких мс счёта: на первых кадрах карта ещё
+/// на низких частотах.
+const JUDGE_FRAMES: u32 = 24;
+const JUDGE_MS: f32 = 2000.0;
+/// Отдача кадра ждала дольше — очередь показа полна, фильтр впереди ролика.
+const BLOCKED_MS: f32 = 15.0;
+/// Кадров в очереди показа syngui (8) за вычетом показываемого: когда она полна, на экране — кадр,
+/// отданный столько кадров назад. С промежуточными кадрами («Плавность») своих в ней вдвое меньше.
+const SHOW_QUEUE: usize = 7;
+/// Больше стольких кадров за раз для навёрстывания не пропускать.
+const MAX_CATCH_UP: u32 = 250;
+
+/// Сколько кадров пропустить, чтобы наверстать отставание `late_ms`.
+fn catch_up(late_ms: f32, period_ms: f32) -> u32 {
+    if period_ms <= 0.0 || late_ms <= period_ms {
+        return 0;
+    }
+    ((late_ms / period_ms).ceil() as u32).min(MAX_CATCH_UP)
+}
+
+/// Считать один кадр из стольких, чтобы модель шла вровень с роликом.
+fn stride(cost_ms: f32, period_ms: f32) -> u32 {
+    if period_ms <= 0.0 || cost_ms <= period_ms * BUDGET {
+        return 1;
+    }
+    (cost_ms / (period_ms * BUDGET)).ceil() as u32
+}
 
 struct Inner {
     up: Option<Box<dyn synaptix_vfx::Upscaler>>,
@@ -164,9 +221,24 @@ struct Inner {
     period_ms: f32,
     /// Время модели на кадр (сглаженное), мс.
     cost_ms: f32,
-    /// Модель не успевает на этой перемотке.
-    slow_gen: Option<u64>,
+    /// Сколько ближайших кадров пропустить: модель медленнее ролика.
+    skip: u32,
+    /// Считается каждый `step`-й кадр.
+    step: u32,
+    /// Время модели с прошлого выхода: окно видеомодели копится за несколько кадров.
+    busy_ms: f32,
+    /// Посчитано кадров и мс после перемотки (без первого окна).
+    done: u32,
+    spent_ms: f32,
+    judged: bool,
+    /// Ход ролика: в этот миг показывался этот pts. Уточняется каждый раз, когда очередь показа полна
+    /// (в том числе после паузы).
+    anchor: Option<(Instant, f64)>,
+    /// pts последних отданных кадров.
+    sent: VecDeque<f64>,
     failed: bool,
+    /// Отказ — из-за видеопамяти: после перемотки стоит попробовать снова.
+    no_vram: bool,
     /// Окна, посчитанные после перемотки: первое — с выделением памяти, его время не в счёт.
     batches: u32,
     /// Время модели на кадр за последние кадры — медиана не боится одиночных выбросов.
@@ -181,11 +253,11 @@ pub struct UpscaleFilter {
 }
 
 impl UpscaleFilter {
-    fn new(model: Model) -> Arc<Self> {
+    pub fn new(model: Model) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             model,
-            inner: Mutex::new(Inner { up: None, loading: false, gen: u64::MAX, queue: VecDeque::new(), last_pts: None, period_ms: 0.0, cost_ms: 0.0, slow_gen: None, failed: false, batches: 0, recent: VecDeque::new() }),
+            inner: Mutex::new(Inner { up: None, loading: false, gen: u64::MAX, queue: VecDeque::new(), last_pts: None, period_ms: 0.0, cost_ms: 0.0, skip: 0, step: 1, busy_ms: 0.0, done: 0, spent_ms: 0.0, judged: false, anchor: None, sent: VecDeque::new(), failed: false, no_vram: false, batches: 0, recent: VecDeque::new() }),
             status: Mutex::new(Status::Loading),
         })
     }
@@ -222,6 +294,7 @@ impl UpscaleFilter {
                     Err(e) => {
                         tracing::warn!("увеличение: {}: {e}", path.display());
                         inner.failed = true;
+                        inner.no_vram = failure(&e) == Status::NoVram;
                         drop(inner);
                         me.set_status(failure(&e));
                     }
@@ -236,6 +309,10 @@ impl FrameFilter for UpscaleFilter {
 
     fn process(&self, frame: VideoFrame, emit: &mut dyn FnMut(VideoFrame)) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.no_vram && frame.seek_generation != inner.gen {
+            inner.failed = false;
+            inner.no_vram = false;
+        }
         if frame.rgba.is_empty() || inner.failed {
             drop(inner);
             emit(frame);
@@ -249,29 +326,24 @@ impl FrameFilter for UpscaleFilter {
             }
         }
         inner.last_pts = Some(frame.pts_sec);
-        let scale = self.model.scale;
-        if frame.height * scale > MAX_OUT_H {
-            drop(inner);
-            self.set_status(Status::Skipped(frame.height));
-            emit(frame);
-            return;
-        }
         if frame.seek_generation != inner.gen {
             inner.gen = frame.seek_generation;
             inner.queue.clear();
             inner.cost_ms = 0.0;
             inner.batches = 0;
+            inner.skip = 0;
+            inner.step = 1;
+            inner.busy_ms = 0.0;
+            inner.done = 0;
+            inner.spent_ms = 0.0;
+            inner.judged = false;
+            inner.anchor = None;
+            inner.sent.clear();
             inner.recent.clear();
             if let Some(up) = inner.up.as_mut() {
                 up.reset();
             }
         }
-        if inner.slow_gen == Some(frame.seek_generation) {
-            drop(inner);
-            emit(frame);
-            return;
-        }
-        inner.slow_gen = None;
         if inner.up.is_none() {
             self.start_loading(&mut inner);
             drop(inner);
@@ -279,7 +351,12 @@ impl FrameFilter for UpscaleFilter {
             emit(frame);
             return;
         }
+        if inner.skip > 0 {
+            inner.skip -= 1;
+            return;
+        }
         let (w, h, gen) = (frame.width, frame.height, frame.seek_generation);
+        inner.anchor.get_or_insert((Instant::now(), frame.pts_sec));
         inner.queue.push_back(frame.pts_sec);
         let t0 = Instant::now();
         let mut outs: Vec<VideoFrame> = Vec::new();
@@ -288,25 +365,36 @@ impl FrameFilter for UpscaleFilter {
         let r = up.as_mut().unwrap().push(&frame.rgba, w, h, &mut |f| {
             let pts = queue.pop_front().unwrap_or(frame.pts_sec);
             let tc = Instant::now();
-            let rgba: Arc<[u8]> = Arc::from(f.rgba);
+            let k = shrink_factor(f.width, f.height);
+            let (rgba, width, height): (Arc<[u8]>, u32, u32) = if k > 1 {
+                let (px, w, h) = shrink(f.rgba, f.width, f.height, k);
+                (Arc::from(px), w, h)
+            } else {
+                (Arc::from(f.rgba), f.width, f.height)
+            };
             t_copy += tc.elapsed().as_secs_f32() * 1000.0;
-            outs.push(VideoFrame { width: f.width, height: f.height, rgba, pts_sec: pts, seek_generation: gen, surface: None, yuv: None });
+            outs.push(VideoFrame { width, height, rgba, pts_sec: pts, seek_generation: gen, surface: None, yuv: None });
         });
         tracing::trace!("увеличение: кадр {:.1} мс, из них копия {:.1} мс", t0.elapsed().as_secs_f32() * 1000.0, t_copy);
         if let Err(e) = r {
             tracing::warn!("увеличение: {e}");
             inner.failed = true;
+            inner.no_vram = failure(&e) == Status::NoVram;
             inner.up = None;
             drop(inner);
             self.set_status(failure(&e));
             emit(frame);
             return;
         }
+        inner.busy_ms += t0.elapsed().as_secs_f32() * 1000.0;
+        inner.skip = inner.step - 1;
         if !outs.is_empty() {
             // окно видеомодели считается разом — время делится на его кадры
-            let per = t0.elapsed().as_secs_f32() * 1000.0 / outs.len() as f32;
+            let per = std::mem::take(&mut inner.busy_ms) / outs.len() as f32;
             inner.batches += 1;
             if inner.batches > 1 {
+                inner.done += outs.len() as u32;
+                inner.spent_ms += per * outs.len() as f32;
                 inner.recent.push_back(per);
                 if inner.recent.len() > 48 {
                     inner.recent.pop_front();
@@ -314,30 +402,46 @@ impl FrameFilter for UpscaleFilter {
                 let mut v: Vec<f32> = inner.recent.iter().copied().collect();
                 v.sort_by(f32::total_cmp);
                 inner.cost_ms = v[v.len() / 2];
+            } else {
+                // грубо, с выделением памяти, — чтобы тяжёлая модель сразу не задержала звук
+                inner.cost_ms = per;
             }
             let (cost, period) = (inner.cost_ms, inner.period_ms);
             let to = (outs[0].width, outs[0].height);
-            // решать не раньше чем через ~2 с работы: ноутбучная карта на первых кадрах ещё на низких частотах
-            let warm = period > 0.0 && inner.batches as f32 * period * outs.len() as f32 > 2000.0;
-            if warm && cost > period * BUDGET {
-                tracing::info!("увеличение не успевает: {cost:.1} мс при кадре {period:.1} мс — кадры как есть до перемотки");
-                inner.slow_gen = Some(gen);
-                inner.queue.clear();
-                if let Some(up) = inner.up.as_mut() {
-                    up.reset();
+            let n = stride(cost, period);
+            inner.step = n;
+            inner.skip = n - 1;
+            if n > 1 {
+                if let Some((at, pts)) = inner.anchor {
+                    let late = at.elapsed().as_secs_f64() - (outs[0].pts_sec - pts);
+                    inner.skip += catch_up(late as f32 * 1000.0, period);
                 }
-                drop(inner);
-                self.set_status(Status::Slow { ms: cost, budget_ms: period });
-                // уже посчитанные кадры отдать — они по порядку и вовремя
-                for o in outs {
-                    emit(o);
-                }
-                return;
             }
+            if !inner.judged && (inner.done >= JUDGE_FRAMES || inner.spent_ms >= JUDGE_MS) {
+                inner.judged = true;
+                if n > 1 {
+                    tracing::info!("увеличение не успевает: {cost:.1} мс при кадре {period:.1} мс — считается каждый {n}-й кадр");
+                }
+            }
+            let judged = inner.judged;
             drop(inner);
-            self.set_status(Status::Active { ms: cost, budget_ms: period, from: (w, h), to });
+            self.set_status(if n > 1 && judged {
+                Status::Slow { ms: cost, budget_ms: period, fps: 1000.0 / (period * n as f32) }
+            } else {
+                Status::Active { ms: cost, budget_ms: period, from: (w, h), to }
+            });
+            let queued = if chain::has(Stage::Interpolate) { SHOW_QUEUE / 2 } else { SHOW_QUEUE };
             for o in outs {
+                let (pts, t) = (o.pts_sec, Instant::now());
                 emit(o);
+                let mut inner = self.inner.lock().unwrap();
+                inner.sent.push_back(pts);
+                while inner.sent.len() > queued + 1 {
+                    inner.sent.pop_front();
+                }
+                if t.elapsed().as_secs_f32() * 1000.0 > BLOCKED_MS && inner.sent.len() > queued {
+                    inner.anchor = Some((Instant::now(), inner.sent[0]));
+                }
             }
         }
     }
@@ -369,7 +473,7 @@ pub fn pick(id: &str, h: u32, anime: bool) -> Option<Model> {
         .iter()
         .find_map(|p| list.iter().find(|m| m.id == *p))
         .or_else(|| list.iter().find(|m| ok(m) && m.scale == want))
-        .or_else(|| list.iter().find(|m| ok(m) && h > 0 && h * m.scale <= MAX_OUT_H))
+        .or_else(|| list.iter().find(ok))
         .cloned()
 }
 
@@ -419,4 +523,32 @@ pub fn apply(st: crate::ui::St) {
     let Some(playing) = st.playing.get_untracked() else { return };
     let Ok(p) = playing.player.lock() else { return };
     attach(st, &p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{catch_up, shrink, shrink_factor, stride};
+
+    #[test]
+    fn slow_model_takes_every_nth_frame() {
+        assert_eq!(stride(29.0, 40.0), 1);
+        assert_eq!(stride(39.0, 40.0), 2);
+        assert_eq!(stride(780.0, 40.0), 22);
+        assert_eq!(catch_up(30.0, 40.0), 0);
+        assert_eq!(catch_up(900.0, 40.0), 23);
+        // частота ещё неизвестна
+        assert_eq!(stride(780.0, 0.0), 1);
+    }
+
+    #[test]
+    fn oversized_output_is_averaged_down() {
+        assert_eq!(shrink_factor(2880, 2176), 1);
+        assert_eq!(shrink_factor(7680, 4320), 1);
+        assert_eq!(shrink_factor(15360, 8640), 2);
+        // 5×2 → 2×1: лишний столбец отбрасывается
+        let row = [0, 10, 100, 200, 9].map(|v| [v, v, v, 255]).concat();
+        let (px, w, h) = shrink(&[row.clone(), row].concat(), 5, 2, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(px, [5, 5, 5, 255, 150, 150, 150, 255]);
+    }
 }

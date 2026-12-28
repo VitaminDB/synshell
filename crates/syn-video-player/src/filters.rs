@@ -189,10 +189,15 @@ fn load_card(st: St) -> W {
                 };
                 (t, Some(total / budget_ms), warn || total > budget_ms * 0.9)
             }
-            crate::neural::Status::Slow { ms: m, budget_ms } if matches!(st.dlss.get(), Status::Off) => {
+            crate::neural::Status::Slow { ms: m, budget_ms, .. } if matches!(st.dlss.get(), Status::Off) => {
                 (t!("Увеличение не успевает: {a} мс при кадре {b} мс.", a = ms(m), b = ms(budget_ms)).to_string(), Some(1.0), true)
             }
             crate::neural::Status::Loading if matches!(st.dlss.get(), Status::Off) => (t!("Готовлю модели…").to_string(), None, false),
+            // увеличение включено, но не работает: причина — здесь, наверху, а не только под списком моделей
+            crate::neural::Status::NoVram if matches!(st.dlss.get(), Status::Off) => {
+                (t!("Не хватает видеопамяти — её заняли другие программы. Закройте их или выберите модель полегче.").to_string(), None, true)
+            }
+            crate::neural::Status::Failed(e) if matches!(st.dlss.get(), Status::Off) => (e, None, true),
             _ => (text, frac, warn),
         };
         // плавность считается на исходный кадр отдельно (её время входит в тот же бюджет)
@@ -400,8 +405,7 @@ fn sr_card(st: St) -> W {
                 Sr::Off => return vec![],
                 Sr::Loading => (t!("Готовлю модель…").to_string(), false),
                 Sr::Active { ms: m, from, to, .. } => (t!("Работает: {a}×{b} → {c}×{d}, {ms} мс на кадр.", a = from.0, b = from.1, c = to.0, d = to.1, ms = ms(m)).to_string(), false),
-                Sr::Skipped(h) => (t!("Ролик {h}p — увеличивать некуда: вышло бы больше 4K.", h = h).to_string(), false),
-                Sr::Slow { ms: m, budget_ms } => (t!("Не успевает: {a} мс при кадре {b} мс — кадры как есть до перемотки. Выберите модель полегче.", a = ms(m), b = ms(budget_ms)).to_string(), true),
+                Sr::Slow { ms: m, budget_ms, fps } => (t!("Не успевает: {a} мс при кадре {b} мс — показываю {f} кадр/с. Для плавности выберите модель полегче.", a = ms(m), b = ms(budget_ms), f = ms(fps)).to_string(), true),
                 Sr::NoVram => {
                     let held = crate::vram::synaptixd_bytes();
                     let text = match held {

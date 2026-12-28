@@ -42,6 +42,21 @@ pub fn run(file: &str, hw: HwAccel, yuv: bool, dlss: bool) -> i32 {
         dec.set_frame_filter(Some(f.clone()));
         f
     });
+    // SVP_BENCH_SR=<id модели>|auto — через «Чёткость» (увеличение нейросетью)
+    let sr = match std::env::var("SVP_BENCH_SR") {
+        Ok(id) => {
+            let id = if id == "auto" { "" } else { id.as_str() };
+            let Some(m) = crate::neural::pick(id, dec.meta().height, false) else {
+                eprintln!("увеличение: модели не установлены");
+                return 1;
+            };
+            println!("увеличение: {}", m.title());
+            let f = crate::neural::UpscaleFilter::new(m);
+            dec.set_frame_filter(Some(f.clone()));
+            Some(f)
+        }
+        Err(_) => None,
+    };
     let meta = dec.meta().clone();
     println!("{file}: {}x{} {:.1} с", meta.width, meta.height, meta.duration_sec);
     let cpu0 = cpu_time();
@@ -105,6 +120,9 @@ pub fn run(file: &str, hw: HwAccel, yuv: bool, dlss: bool) -> i32 {
     }
     if let Some(f) = &smooth {
         println!("плавность: {:?}", f.status());
+    }
+    if let Some(f) = &sr {
+        println!("увеличение: {:?}", f.status());
     }
     if let Some(f) = &filter {
         println!("DLSS 5: {:?}", f.status());
