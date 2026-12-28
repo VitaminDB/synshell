@@ -133,7 +133,7 @@ pub fn new_state(hw: Option<HwAccel>, direct: bool, window: RwSignal<syngui::win
         subs_open: use_signal(false),
         filters_open: use_signal(false),
         filters_rev: use_signal(0),
-        split: use_signal(settings.dlss_split),
+        split: use_signal(settings.split),
         view_key: use_signal((settings.fill, settings.seek_step)),
         sub_pref: use_signal(None),
         sub_last: use_signal(None),

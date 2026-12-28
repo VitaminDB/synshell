@@ -27,10 +27,12 @@ pub struct Settings {
     pub dlss: bool,
     /// Доля правки DLSS 5, %: 100 — ответ модели как есть.
     pub dlss_strength: u32,
-    /// Сравнение: слева от черты — исходный кадр, справа — с фильтрами.
-    pub dlss_compare: bool,
+    /// Сравнение «до/после»: слева от черты — исходный кадр, справа — со всеми включёнными фильтрами.
+    #[serde(alias = "dlss_compare")]
+    pub compare: bool,
     /// Где черта сравнения: доля ширины кадра.
-    pub dlss_split: f32,
+    #[serde(alias = "dlss_split")]
+    pub split: f32,
     /// Увеличение разрешения нейросетью (synaptix-vfx).
     pub sr: bool,
     /// Модель увеличения (id бандла); пусто — «Авто».
@@ -51,9 +53,16 @@ pub struct Settings {
     pub smooth_mode: String,
 }
 
+impl Settings {
+    /// Включён хоть один фильтр картинки — есть что сравнивать.
+    pub fn any_filter(&self) -> bool {
+        self.dlss || self.sr || self.rife || self.smooth
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Self { hardware: true, fill: false, seek_step: 10, repeat: false, autoplay_next: false, resume: true, show_info: true, dlss: false, dlss_strength: 100, dlss_compare: false, dlss_split: 0.5, sr: false, sr_model: String::new(), sr_anime: false, rife: false, rife_model: String::new(), rife_mode: "x2".into(), fullscreen: None, smooth: false, smooth_mode: "60".into() }
+        Self { hardware: true, fill: false, seek_step: 10, repeat: false, autoplay_next: false, resume: true, show_info: true, dlss: false, dlss_strength: 100, compare: false, split: 0.5, sr: false, sr_model: String::new(), sr_anime: false, rife: false, rife_model: String::new(), rife_mode: "x2".into(), fullscreen: None, smooth: false, smooth_mode: "60".into() }
     }
 }
 

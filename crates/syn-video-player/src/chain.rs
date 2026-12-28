@@ -59,8 +59,38 @@ impl FrameFilter for Chain {
         }
     }
 
-    fn process(&self, frame: VideoFrame, emit: &mut dyn FnMut(VideoFrame)) {
+    fn process(&self, mut frame: VideoFrame, emit: &mut dyn FnMut(VideoFrame)) {
+        // исходный кадр едет со своим результатом через все ступени — для сравнения «до/после»
+        if frame.before.is_none() && !frame.rgba.is_empty() {
+            frame.before = Some(Arc::new(frame.clone()));
+        }
         let stages: Vec<Arc<dyn FrameFilter>> = self.stages.read().unwrap().iter().flatten().cloned().collect();
         run(&stages, frame, emit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Удваивает кадр по ширине, как увеличение.
+    struct Wide;
+    impl FrameFilter for Wide {
+        fn apply(&self, f: &mut VideoFrame) {
+            f.width *= 2;
+            f.rgba = vec![9u8; f.width as usize * f.height as usize * 4].into();
+        }
+    }
+
+    #[test]
+    fn source_frame_travels_with_result() {
+        let c = Chain { stages: RwLock::new([None, Some(Arc::new(Wide)), None]) };
+        let src = VideoFrame { width: 2, height: 2, rgba: vec![1u8; 16].into(), pts_sec: 1.0, seek_generation: 0, surface: None, yuv: None, before: None };
+        let mut out = Vec::new();
+        c.process(src, &mut |f| out.push(f));
+        assert_eq!((out.len(), out[0].width), (1, 4));
+        let before = out[0].before.as_ref().expect("исходник потерян");
+        assert_eq!((before.width, before.rgba[0]), (2, 1));
+        assert!(before.before.is_none());
     }
 }

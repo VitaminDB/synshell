@@ -63,6 +63,7 @@ pub fn view(st: St) -> W {
         let mut view = view
             .fit(if fill { ImageFit::Cover } else { ImageFit::Contain })
             .seek_step(seek_step as f64)
+            .compare(move || crate::filters::compare_at(st))
             .subtitles(st.sub_style)
             .keys(crate::subs::KEYS.iter().copied().chain([crate::filters::COMPARE_KEY]).chain(host_keys).collect(), move |k, m| {
                 st.host.is_some_and(|h| h.on_key(k, m)) || crate::subs::on_key(st, k, m) || crate::filters::on_key(st, k, m)

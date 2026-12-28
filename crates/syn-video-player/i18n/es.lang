@@ -136,7 +136,9 @@
 "Не хватает видеопамяти — освободите её в карточке «Чёткость» или закройте программы на видеокарте." = "No hay suficiente memoria de vídeo: libérala en la tarjeta «Nitidez» o cierra programas que usen la tarjeta gráfica."
 "Плавность · RIFE" = "Fluidez · RIFE"
 "Слева от черты — исходный кадр, справа — с фильтрами. Черту можно тянуть прямо по кадру. Клавиша B." = "A la izquierda de la línea, el fotograma original; a la derecha, con filtros. Puedes arrastrar la línea sobre la imagen. Tecla B."
-"Сравнение" = "Comparación"
+"Сравнение до/после" = "Comparar antes/después"
+"До" = "Antes"
+"После" = "Después"
 
 # src/interp.rs
 "Модели RIFE не установлены" = "No hay modelos RIFE instalados"

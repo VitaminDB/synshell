@@ -48,7 +48,7 @@ fn set(st: St, f: impl FnOnce(&mut Settings)) {
     crate::dlss::apply(st);
 }
 
-/// Сменилась сила или черта: в фильтр сразу, без перестройки плеера.
+/// Сменилась сила DLSS 5: в фильтр сразу, без перестройки плеера.
 fn set_live(st: St, f: impl FnOnce(&mut Settings)) {
     crate::player::update(st, f);
     crate::dlss::set_opts(st);
@@ -70,11 +70,11 @@ pub fn on_key(st: St, key: Key, mods: Modifiers) -> bool {
     if key != COMPARE_KEY || mods.ctrl || mods.alt || mods.meta {
         return false;
     }
-    if !st.settings.with_untracked(|s| s.dlss) {
+    if !st.settings.with_untracked(|s| s.any_filter()) {
         return false;
     }
-    let on = !st.settings.with_untracked(|s| s.dlss_compare);
-    set_live(st, |s| s.dlss_compare = on);
+    let on = !st.settings.with_untracked(|s| s.compare);
+    crate::player::update(st, |s| s.compare = on);
     st.filters_rev.update(|r| *r += 1);
     true
 }
@@ -90,10 +90,10 @@ pub fn panel(st: St) -> W {
             .gap(10.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .child(load_card(st))
+            .child(compare_card(st))
             .child(dlss_card(st))
             .child(sr_card(st))
             .child(rife_card(st))
-            .child(compare_card(st))
             .class("set-body");
         let panel = Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -510,36 +510,48 @@ fn rife_card(st: St) -> W {
     card(icons::SMOOTH, &t!("Плавность · RIFE"), Some(Box::new(toggle)), rows)
 }
 
+/// «До/после»: сравнение исходного кадра с результатом всех включённых фильтров.
 fn compare_card(st: St) -> W {
     let s = st.settings.get_untracked();
-    if !s.dlss {
+    if !s.any_filter() {
         return Box::new(Row::new());
     }
-    let toggle = Toggle::with_state(s.dlss_compare).on_change(move |on| {
-        set_live(st, |s| s.dlss_compare = on);
+    let toggle = Toggle::with_state(s.compare).on_change(move |on| {
+        crate::player::update(st, |s| s.compare = on);
         st.filters_rev.update(|r| *r += 1);
     });
     let mut rows = vec![hint(&t!("Слева от черты — исходный кадр, справа — с фильтрами. Черту можно тянуть прямо по кадру. Клавиша B."))];
-    if s.dlss_compare {
+    if s.compare {
         rows.push(Box::new(
             Slider::new()
                 .range(0.0, 100.0)
                 .step(1.0)
-                .value(s.dlss_split * 100.0)
+                .value(s.split * 100.0)
                 .on_change(move |v| {
-                    st.split.set(v / 100.0);
-                    set_live(st, |s| s.dlss_split = (v / 100.0).clamp(0.0, 1.0));
+                    let v = (v / 100.0).clamp(0.0, 1.0);
+                    st.split.set(v);
+                    crate::player::update(st, |s| s.split = v);
                 })
                 .class("sub-slider"),
         ));
     }
-    card(icons::COMPARE, &t!("Сравнение"), Some(Box::new(toggle)), rows)
+    card(icons::COMPARE, &t!("Сравнение до/после"), Some(Box::new(toggle)), rows)
+}
+
+/// Место черты для показа (`VideoView::compare`); `None` — сравнение выключено или сравнивать нечего.
+pub fn compare_at(st: St) -> Option<f32> {
+    st.settings.with_untracked(|s| s.compare && s.any_filter()).then(|| st.split.get_untracked())
 }
 
 // ─── черта сравнения поверх кадра ───────────────────────────────────────────
 
 /// Ширина ручки черты (область захвата), px.
 const HANDLE: f32 = 36.0;
+/// Подписи «До» и «После»: ширина пары (две `.flt-tag-side` и просвет), просвет под черту, высота и место по высоте окна (ниже шапки).
+const TAGS: f32 = 260.0;
+const TAGS_GAP: f32 = 20.0;
+const TAG_H: f32 = 28.0;
+const TAGS_Y: f32 = 0.2;
 
 /// Прямоугольник кадра `fw×fh` в окне `vw×vh` (вписан или заполняет): x, ширина.
 fn frame_x(vw: f32, vh: f32, fw: f32, fh: f32, fill: bool) -> (f32, f32) {
@@ -552,18 +564,23 @@ fn frame_x(vw: f32, vh: f32, fw: f32, fh: f32, fill: bool) -> (f32, f32) {
 }
 
 /// Ручка черты сравнения: узкая полоса во всю высоту там, где черта на кадре; тянется мышью и
-/// пальцем. Пока сравнение выключено или кадры не через модель — её нет.
+/// пальцем. По бокам — подписи «До» и «После». Саму черту рисует показ кадра.
 pub fn compare_handle(st: St) -> W {
     Box::new(Reactive::new(move || -> Vec<W> {
-        let (on, fill) = st.settings.with(|s| (s.dlss && s.dlss_compare, s.fill));
-        if !on || !matches!(st.dlss.get(), Status::Active { .. }) {
+        let (on, fill) = st.settings.with(|s| (s.compare && s.any_filter(), s.fill));
+        if !on {
             return vec![];
         }
-        let Some(info) = st.info.get() else { return vec![] };
+        let (Some(info), Some(playing)) = (st.info.get(), st.playing.get()) else { return vec![] };
+        let turned = playing.player.lock().is_ok_and(|p| p.meta().rotation % 180 == 90);
+        let (fw, fh) = if turned { (info.height, info.width) } else { (info.width, info.height) };
         let vp = viewport_size().get();
-        let (x0, w) = frame_x(vp.width, vp.height, info.width as f32, info.height as f32, fill);
+        let (x0, w) = frame_x(vp.width, vp.height, fw as f32, fh as f32, fill);
         let split = st.split.get_untracked();
-        let offset = use_signal(Point::new(x0 + split * w - HANDLE / 2.0, 0.0));
+        let grip_at = move |v: f32| Point::new(x0 + v * w - HANDLE / 2.0, 0.0);
+        let tags_at = move |v: f32| Point::new(x0 + v * w - TAGS / 2.0, (vp.height * TAGS_Y).round());
+        let offset = use_signal(grip_at(split));
+        let tags_offset = use_signal(tags_at(split));
         let start = use_signal(split);
         let grip = GestureDetector::new()
             .cursor(syngui::CursorIcon::ColResize)
@@ -574,23 +591,42 @@ pub fn compare_handle(st: St) -> W {
                 }
                 let v = (start.get_untracked() + p.total.x / w).clamp(0.0, 1.0);
                 st.split.set(v);
-                offset.set(Point::new(x0 + v * w - HANDLE / 2.0, 0.0));
-                // в фильтр сразу; в настройки — по отпусканию (их смена перестроила бы ручку посреди жеста)
-                crate::dlss::set_opts(st);
-                redraw_paused(st);
+                offset.set(grip_at(v));
+                tags_offset.set(tags_at(v));
+                // в настройки — по отпусканию (их смена перестроила бы ручку посреди жеста)
             })
             .on_pan_end(move |_| {
                 let v = st.split.get_untracked();
-                crate::player::update(st, |s| s.dlss_split = v);
+                crate::player::update(st, |s| s.split = v);
             })
             .child(
                 Row::new()
                     .main_axis_alignment(MainAxisAlignment::Center)
                     .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(DecoratedBox::new().child(Icon::new(icons::COMPARE).class("flt-grip-icon")).class("flt-grip"))
+                    .child(
+                        DecoratedBox::new()
+                            .child(
+                                Row::new()
+                                    .main_axis_alignment(MainAxisAlignment::Center)
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .child(Icon::new(icons::COMPARE).class("flt-grip-icon"))
+                                    .class("flt-grip-in"),
+                            )
+                            .class("flt-grip"),
+                    )
                     .class("flt-grip-area"),
             );
-        vec![Box::new(Positioned::new(grip).offset_signal(offset).dimensions(HANDLE, vp.height))]
+        let tag = |text: &str, side| Row::new().main_axis_alignment(side).child(DecoratedBox::new().child(Text::new(text).max_lines(1)).class("flt-tag")).class("flt-tag-side");
+        let tags = Row::new()
+            .gap(TAGS_GAP)
+            .child(tag(&t!("До"), MainAxisAlignment::End))
+            .child(tag(&t!("После"), MainAxisAlignment::Start));
+        vec![Box::new(
+            Stack::new()
+                .fit(StackFit::Expand)
+                .child(Positioned::new(tags).offset_signal(tags_offset).dimensions(TAGS, TAG_H))
+                .child(Positioned::new(grip).offset_signal(offset).dimensions(HANDLE, vp.height)),
+        )]
     }))
 }
 

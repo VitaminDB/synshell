@@ -136,7 +136,9 @@
 "Не хватает видеопамяти — освободите её в карточке «Чёткость» или закройте программы на видеокарте." = "Video belleği yetersiz — “Netlik” kartında boşaltın veya ekran kartını kullanan programları kapatın."
 "Плавность · RIFE" = "Akıcılık · RIFE"
 "Слева от черты — исходный кадр, справа — с фильтрами. Черту можно тянуть прямо по кадру. Клавиша B." = "Çizginin solunda — özgün kare, sağında — filtreli. Çizgiyi doğrudan kare üzerinde sürükleyebilirsiniz. B tuşu."
-"Сравнение" = "Karşılaştırma"
+"Сравнение до/после" = "Önce/sonra karşılaştırma"
+"До" = "Önce"
+"После" = "Sonra"
 
 # src/interp.rs
 "Модели RIFE не установлены" = "RIFE modelleri yüklü değil"

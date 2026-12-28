@@ -55,8 +55,9 @@ fn filter() -> Result<Arc<DlssFilter>, String> {
     Ok(f)
 }
 
+/// Сравнение «до/после» — не здесь: оно общее для всей цепочки и рисуется при показе (`VideoView::compare`).
 fn opts_of(s: &crate::settings::Settings) -> Opts {
-    Opts { strength: s.dlss_strength.min(100) as f32 / 100.0, compare: s.dlss_compare, split: s.dlss_split }
+    Opts { strength: s.dlss_strength.min(100) as f32 / 100.0, ..Opts::default() }
 }
 
 /// Значения видеопрофиля модели из панели фильтров. Клиента ещё нет (DLSS 5 выключен) — только в файл.
@@ -73,13 +74,10 @@ pub fn profile_value(key: &str) -> Option<f32> {
     syn_dlss::config::video_value(key).and_then(|v| v.parse().ok())
 }
 
-/// Сменилась только черта или сила: без перестройки фильтра и перерисовки паузы через перемотку.
+/// Сменилась только сила: без перестройки фильтра и перерисовки паузы через перемотку.
 pub fn set_opts(st: crate::ui::St) {
     if let Some(f) = FILTER.lock().unwrap().as_ref() {
-        let mut o = opts_of(&st.settings.get_untracked());
-        // черту тянут по кадру — в настройки она попадёт по отпусканию
-        o.split = st.split.get_untracked();
-        f.set_opts(o);
+        f.set_opts(opts_of(&st.settings.get_untracked()));
     }
 }
 

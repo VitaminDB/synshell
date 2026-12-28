@@ -20,6 +20,10 @@ pub fn panel(_st: St) -> Box<dyn Widget> {
     Box::new(Row::new())
 }
 
+pub fn compare_at(_st: St) -> Option<f32> {
+    None
+}
+
 pub fn compare_handle(_st: St) -> Box<dyn Widget> {
     Box::new(Row::new())
 }

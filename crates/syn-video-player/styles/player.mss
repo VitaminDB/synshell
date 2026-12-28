@@ -99,4 +99,7 @@
 .flt-warn { color: #e0a030; }
 .flt-grip-area { flex-grow: 1; }
 .flt-grip { width: 30px; height: 30px; border-radius: 15px; background: #ebebebe6; box-shadow: 0px 2px 8px #00000066; }
+.flt-tag-side { width: 120px; }
+.flt-tag { padding: 4px 10px; border-radius: 14px; background: #000000a6; color: #ffffff; font-size: 13px; font-weight: 600; }
+.flt-grip-in { width: 30px; height: 30px; }
 .flt-grip-icon { font-size: 18px; color: #202020; }

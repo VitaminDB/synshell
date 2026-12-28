@@ -77,6 +77,8 @@ mod imp {
         failed: bool,
         gen: u64,
         prev_pts: Option<f64>,
+        /// Исходник прошлого кадра — он «до» для промежуточных.
+        prev_before: Option<Arc<VideoFrame>>,
         period_ms: f32,
         recent: VecDeque<f32>,
         frames: u32,
@@ -106,7 +108,7 @@ mod imp {
                 me: me.clone(),
                 model,
                 target,
-                inner: Mutex::new(Inner { rife: None, loading: false, failed: false, gen: u64::MAX, prev_pts: None, period_ms: 0.0, recent: VecDeque::new(), frames: 0, slow_gen: None, made: 0, cuts: 0 }),
+                inner: Mutex::new(Inner { rife: None, loading: false, failed: false, gen: u64::MAX, prev_pts: None, prev_before: None, period_ms: 0.0, recent: VecDeque::new(), frames: 0, slow_gen: None, made: 0, cuts: 0 }),
                 status: Mutex::new(Status::Loading),
             })
         }
@@ -220,6 +222,7 @@ mod imp {
             let t0 = Instant::now();
             let (w, h, gen) = (frame.width as usize, frame.height as usize, frame.seek_generation);
             let prev = inner.prev_pts;
+            let prev_before = std::mem::replace(&mut inner.prev_before, frame.before.clone());
             let times = prev.map(|p| self.times(p, frame.pts_sec)).unwrap_or_default();
             let mut mids: Vec<VideoFrame> = Vec::new();
             let mut cut = false;
@@ -237,7 +240,7 @@ mod imp {
                 let p = prev.unwrap();
                 for t in &times {
                     let px = rf.interpolate(*t)?;
-                    mids.push(VideoFrame { width: frame.width, height: frame.height, rgba: Arc::from(px), pts_sec: p + (frame.pts_sec - p) * *t as f64, seek_generation: gen, surface: None, yuv: None });
+                    mids.push(VideoFrame { width: frame.width, height: frame.height, rgba: Arc::from(px), pts_sec: p + (frame.pts_sec - p) * *t as f64, seek_generation: gen, surface: None, yuv: None, before: prev_before.clone() });
                 }
                 Ok(())
             })();

@@ -136,7 +136,9 @@
 "Не хватает видеопамяти — освободите её в карточке «Чёткость» или закройте программы на видеокарте." = "Not enough video memory — free it in the “Sharpness” card or close programs using the GPU."
 "Плавность · RIFE" = "Smoothness · RIFE"
 "Слева от черты — исходный кадр, справа — с фильтрами. Черту можно тянуть прямо по кадру. Клавиша B." = "Left of the line — the original frame, right — with filters. Drag the line right on the picture. Key B."
-"Сравнение" = "Compare"
+"Сравнение до/после" = "Compare before/after"
+"До" = "Before"
+"После" = "After"
 
 # src/interp.rs
 "Модели RIFE не установлены" = "No RIFE models installed"

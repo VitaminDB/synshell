@@ -613,6 +613,8 @@ impl FrameFilter for SmoothFilter {
                     let mut o = frame.clone();
                     o.rgba = px.into();
                     o.pts_sec = t_pts;
+                    // «до» промежуточного кадра — исходник, который ещё показывался бы
+                    o.before = p.frame.before.clone();
                     o.surface = None;
                     o.yuv = None;
                     emit(o);

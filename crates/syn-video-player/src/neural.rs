@@ -215,8 +215,8 @@ struct Inner {
     up: Option<Box<dyn synaptix_vfx::Upscaler>>,
     loading: bool,
     gen: u64,
-    /// pts кадров, ушедших в модель и ещё не вышедших.
-    queue: VecDeque<f64>,
+    /// pts и исходники кадров, ушедших в модель и ещё не вышедших.
+    queue: VecDeque<(f64, Option<Arc<VideoFrame>>)>,
     last_pts: Option<f64>,
     period_ms: f32,
     /// Время модели на кадр (сглаженное), мс.
@@ -357,13 +357,13 @@ impl FrameFilter for UpscaleFilter {
         }
         let (w, h, gen) = (frame.width, frame.height, frame.seek_generation);
         inner.anchor.get_or_insert((Instant::now(), frame.pts_sec));
-        inner.queue.push_back(frame.pts_sec);
+        inner.queue.push_back((frame.pts_sec, frame.before.clone()));
         let t0 = Instant::now();
         let mut outs: Vec<VideoFrame> = Vec::new();
         let Inner { up, queue, .. } = &mut *inner;
         let mut t_copy = 0f32;
         let r = up.as_mut().unwrap().push(&frame.rgba, w, h, &mut |f| {
-            let pts = queue.pop_front().unwrap_or(frame.pts_sec);
+            let (pts, before) = queue.pop_front().unwrap_or_else(|| (frame.pts_sec, frame.before.clone()));
             let tc = Instant::now();
             let k = shrink_factor(f.width, f.height);
             let (rgba, width, height): (Arc<[u8]>, u32, u32) = if k > 1 {
@@ -373,7 +373,7 @@ impl FrameFilter for UpscaleFilter {
                 (Arc::from(f.rgba), f.width, f.height)
             };
             t_copy += tc.elapsed().as_secs_f32() * 1000.0;
-            outs.push(VideoFrame { width, height, rgba, pts_sec: pts, seek_generation: gen, surface: None, yuv: None });
+            outs.push(VideoFrame { width, height, rgba, pts_sec: pts, seek_generation: gen, surface: None, yuv: None, before });
         });
         tracing::trace!("увеличение: кадр {:.1} мс, из них копия {:.1} мс", t0.elapsed().as_secs_f32() * 1000.0, t_copy);
         if let Err(e) = r {

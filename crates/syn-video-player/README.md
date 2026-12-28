@@ -19,7 +19,7 @@
 - **Audio tracks** — choose the dub; the choice carries over to the next episode (same track name, otherwise the same language).
 - **Subtitles** — embedded tracks (text and PGS) and files next to the video (`Movie.srt`, `Movie.rus.ass`, `Subs/…`) with encoding detection; timing shift, presets, font, size, colours, outline, shadow, box, position and animations with a live preview; keys C, Z/X.
 - **Editor** — cut at the playhead, remove and restore pieces, reorder, append other videos; save precisely (H.264 + AAC re-encode) or fast without re-encoding.
-- **Neural filters** (NVIDIA) — DLSS 5 enhancement (the `syn-wine-dlss5` helper), super-resolution and RIFE frame interpolation on synaptix models (x86_64); comparison with the original frame along a draggable line, and how much of the frame time the filters take.
+- **Neural filters** (NVIDIA) — DLSS 5 enhancement (the `syn-wine-dlss5` helper), super-resolution and RIFE frame interpolation on synaptix models (x86_64); before/after comparison of all enabled filters along a draggable line (key B), and how much of the frame time the filters take.
 - **HDR** — HDR video is tone-mapped for SDR screens and passed through as is when the monitor is in HDR mode under synwm.
 - **14 languages** — the UI follows the system or the language chosen in synshell.
 
