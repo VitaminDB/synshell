@@ -133,7 +133,7 @@ pub fn upscale(cx: &mut Cx) -> R {
     let src = cx.need_file("video")?;
     let want: u32 = cx.num("scale").map(|v| v as u32).filter(|v| matches!(v, 2 | 4)).unwrap_or(2);
     let hint = cx.str("model").unwrap_or_default().to_ascii_lowercase();
-    // nanovsr не берётся; офлайн-модели (Kandinsky 6 VSR — секунды на кадр) —
+    // nanovsr не берётся; офлайн-модели (Kandinsky 6 VSR, VOVR) —
     // только по явной подсказке `model`, по умолчанию — быстрые покадровые.
     let path = find_model(
         |id, arch| {

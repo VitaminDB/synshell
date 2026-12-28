@@ -10049,6 +10049,7 @@ dependencies = [
  "synaptix-kernels-cuda",
  "synaptix-ops",
  "synaptix-video-kandinsky-vsr",
+ "synaptix-video-vovr",
  "thiserror 2.0.21",
 ]
 
@@ -10098,6 +10099,19 @@ dependencies = [
  "synaptix-ops",
  "synaptix-tokenizer",
  "synaptix-vlm-qwen3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "synaptix-video-vovr"
+version = "0.1.1"
+dependencies = [
+ "rayon",
+ "serde_json",
+ "synaptix-core",
+ "synaptix-image-qwen",
+ "synaptix-nn",
+ "synaptix-ops",
  "thiserror 2.0.21",
 ]
 
