@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::audit::git_show_index;
+use crate::parse::is_test_path;
 
 #[derive(Debug, Default)]
 pub struct CrateSymbolIndex {
@@ -10,6 +11,7 @@ pub struct CrateSymbolIndex {
     pub code_loaded: bool,
     pub code_paths: HashSet<String>,
     pub code_names: HashSet<String>,
+    pub code_public: HashSet<String>,
     pub code_modules: HashSet<String>,
 }
 
@@ -64,7 +66,7 @@ impl CrateSymbolIndex {
 
     pub fn has_in_code(&self, target: &str) -> bool {
         if !target.contains("::") {
-            return self.code_names.contains(target) || self.code_modules.contains(target);
+            return self.code_public.contains(target) || self.code_modules.contains(target);
         }
         if self.code_paths.contains(target) || self.code_modules.contains(target) {
             return true;
@@ -109,7 +111,7 @@ impl CrateSymbolIndex {
             return;
         }
         self.code_loaded = true;
-        for rel in rs_files {
+        for rel in rs_files.iter().filter(|rel| !is_test_path(rel)) {
             let mod_path = file_to_module_path(crate_rel_root, rel);
             if !mod_path.is_empty() {
                 insert_module_prefixes(&mod_path, &mut self.code_modules, &mut self.code_names);
@@ -117,7 +119,7 @@ impl CrateSymbolIndex {
             let Some(src) = read_file(repo_root, rel, staged, diverged) else {
                 continue;
             };
-            index_rust_decls(&src, &mod_path, &mut self.code_paths, &mut self.code_names, &mut self.code_modules);
+            self.index_rust_decls(&src, &mod_path);
         }
     }
 }
@@ -176,107 +178,167 @@ fn insert_module_prefixes(
     }
 }
 
-pub fn index_rust_decls(
-    src: &str,
-    mod_path: &str,
-    paths: &mut HashSet<String>,
-    names: &mut HashSet<String>,
-    modules: &mut HashSet<String>,
-) {
-    let tokens = scan_decl_tokens(src);
-    let n = tokens.len();
-    let mut i = 0;
-    let mut brace_depth = 0usize;
-    let mut active_enum_depth: Option<usize> = None;
-    let mut enum_name = String::new();
-    let mut expect_variant = false;
-
-    while i < n {
-        let t = tokens[i];
-        if t == "{" {
-            brace_depth += 1;
-            if active_enum_depth == Some(brace_depth) {
-                expect_variant = true;
-            }
-            i += 1;
-            continue;
+impl CrateSymbolIndex {
+    fn declare(&mut self, mod_path: &str, name: &str, public: bool) {
+        insert_symbol(mod_path, name, &mut self.code_paths, &mut self.code_names);
+        if public {
+            self.code_public.insert(name.to_string());
         }
-        if t == "}" {
-            if active_enum_depth == Some(brace_depth) {
-                active_enum_depth = None;
-                enum_name.clear();
-                expect_variant = false;
-            }
-            brace_depth = brace_depth.saturating_sub(1);
-            i += 1;
-            continue;
-        }
+    }
 
-        if let Some(ed) = active_enum_depth {
-            if brace_depth == ed {
+    pub fn index_rust_decls(&mut self, src: &str, mod_path: &str) {
+        let tokens = scan_decl_tokens(src);
+        let n = tokens.len();
+        let mut i = 0;
+        let mut depth = 0usize;
+        let mut open_enum: Option<(usize, String, bool)> = None;
+        let mut open_trait: Option<usize> = None;
+        let mut expect_variant = false;
+
+        while i < n {
+            let t = tokens[i];
+            if let Some((end, test_only)) = attribute(&tokens, i) {
+                i = if test_only { item_end(&tokens, end) } else { end };
+                continue;
+            }
+            if t == "{" {
+                depth += 1;
+                expect_variant = open_enum.as_ref().is_some_and(|(d, _, _)| *d == depth);
+                i += 1;
+                continue;
+            }
+            if t == "}" {
+                if open_enum.as_ref().is_some_and(|(d, _, _)| *d == depth) {
+                    open_enum = None;
+                    expect_variant = false;
+                }
+                if open_trait == Some(depth) {
+                    open_trait = None;
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+
+            if let Some((_, enum_name, public)) = open_enum.as_ref().filter(|(d, _, _)| *d == depth) {
+                let (enum_name, public) = (enum_name.clone(), *public);
+                if t == "(" {
+                    i = group_end(&tokens, i);
+                    continue;
+                }
                 if t == "," {
                     expect_variant = true;
                     i += 1;
                     continue;
                 }
-                if expect_variant && is_ident(t) && !matches!(t, "pub" | "cfg" | "allow" | "doc") {
-                    insert_symbol(mod_path, t, paths, names);
-                    if !enum_name.is_empty() {
-                        insert_symbol(mod_path, &format!("{enum_name}::{t}"), paths, names);
-                    }
+                if expect_variant && is_ident(t) {
+                    self.declare(mod_path, t, public);
+                    self.declare(mod_path, &format!("{enum_name}::{t}"), public);
                     expect_variant = false;
                     i += 1;
                     continue;
                 }
             }
-        }
 
-        if matches!(t, "struct" | "trait" | "type" | "fn" | "const" | "static" | "union") && i + 1 < n {
-            let next = tokens[i + 1];
-            if is_ident(next) && !matches!(next, "fn" | "mut" | "unsafe" | "extern") {
-                insert_symbol(mod_path, next, paths, names);
-                i += 2;
-                continue;
+            let next = tokens.get(i + 1).copied().filter(|name| is_ident(name));
+            match (t, next) {
+                ("struct" | "trait" | "type" | "fn" | "const" | "static" | "union", Some(name)) if !matches!(name, "fn" | "mut" | "unsafe" | "extern" | "async") => {
+                    let public = is_public(&tokens, i) || open_trait == Some(depth);
+                    self.declare(mod_path, name, public);
+                    if t == "trait" && public {
+                        open_trait = Some(depth + 1);
+                    }
+                    i += 2;
+                }
+                ("enum", Some(name)) => {
+                    let public = is_public(&tokens, i);
+                    self.declare(mod_path, name, public);
+                    open_enum = Some((depth + 1, name.to_string(), public));
+                    i += 2;
+                }
+                ("mod", Some(name)) => {
+                    let full = if mod_path.is_empty() { name.to_string() } else { format!("{mod_path}::{name}") };
+                    insert_module_prefixes(&full, &mut self.code_modules, &mut self.code_names);
+                    self.declare(mod_path, name, is_public(&tokens, i));
+                    i += 2;
+                }
+                ("macro_rules", None) if i + 2 < n && tokens[i + 1] == "!" && is_ident(tokens[i + 2]) => {
+                    self.declare(mod_path, tokens[i + 2], true);
+                    i += 3;
+                }
+                ("use", _) => {
+                    let mut names = HashSet::new();
+                    let end = collect_use_exports(&tokens, i + 1, mod_path, &mut self.code_paths, &mut names);
+                    if is_public(&tokens, i) {
+                        self.code_public.extend(names.iter().cloned());
+                    }
+                    self.code_names.extend(names);
+                    i = end;
+                }
+                _ => i += 1,
             }
         }
-        if t == "enum" && i + 1 < n && is_ident(tokens[i + 1]) {
-            let en = tokens[i + 1];
-            insert_symbol(mod_path, en, paths, names);
-            let mut j = i + 2;
-            while j < n && tokens[j] != "{" && tokens[j] != ";" {
-                j += 1;
-            }
-            if j < n && tokens[j] == "{" {
-                active_enum_depth = Some(brace_depth + 1);
-                enum_name = en.to_string();
-            }
-            i += 2;
-            continue;
-        }
-        if t == "mod" && i + 1 < n && is_ident(tokens[i + 1]) {
-            let m = tokens[i + 1];
-            let full = if mod_path.is_empty() {
-                m.to_string()
-            } else {
-                format!("{mod_path}::{m}")
-            };
-            insert_module_prefixes(&full, modules, names);
-            insert_symbol(mod_path, m, paths, names);
-            i += 2;
-            continue;
-        }
-        if t == "macro_rules" && i + 2 < n && tokens[i + 1] == "!" && is_ident(tokens[i + 2]) {
-            insert_symbol(mod_path, tokens[i + 2], paths, names);
-            i += 3;
-            continue;
-        }
-        if t == "use" {
-            let end = collect_use_exports(&tokens, i + 1, mod_path, paths, names);
-            i = end;
-            continue;
-        }
-        i += 1;
     }
+}
+
+fn attribute(tokens: &[&str], at: usize) -> Option<(usize, bool)> {
+    if tokens[at] != "#" {
+        return None;
+    }
+    let open = if tokens.get(at + 1) == Some(&"!") { at + 2 } else { at + 1 };
+    if tokens.get(open) != Some(&"[") {
+        return Some((at + 1, false));
+    }
+    let end = group_end(tokens, open);
+    let inner = &tokens[open + 1..end.saturating_sub(1).max(open + 1)];
+    Some((end, matches!(inner, ["test"] | ["cfg", "(", "test", ")"])))
+}
+
+fn group_end(tokens: &[&str], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate().skip(open) {
+        match *t {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+fn item_end(tokens: &[&str], mut i: usize) -> usize {
+    while let Some((end, _)) = (i < tokens.len()).then(|| attribute(tokens, i)).flatten() {
+        i = end;
+    }
+    if tokens.get(i) == Some(&"pub") {
+        i += 1;
+        if tokens.get(i) == Some(&"(") {
+            i = group_end(tokens, i);
+        }
+    }
+    let first = tokens.get(i).copied().unwrap_or_default();
+    let item = matches!(first, "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "mod" | "use" | "impl" | "unsafe" | "async" | "extern" | "macro_rules");
+    while i < tokens.len() {
+        match tokens[i] {
+            ";" => return i + 1,
+            "," if !item => return i + 1,
+            "}" => return i,
+            "{" if first != "use" => return group_end(tokens, i),
+            "(" | "[" | "{" => i = group_end(tokens, i),
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn is_public(tokens: &[&str], at: usize) -> bool {
+    let before = tokens[..at].iter().rev().find(|t| !matches!(**t, "const" | "unsafe" | "async" | "extern"));
+    before == Some(&"pub")
 }
 
 fn collect_use_exports(
@@ -442,6 +504,11 @@ fn scan_decl_tokens(src: &str) -> Vec<&str> {
             b';' => out.push(";"),
             b',' => out.push(","),
             b'!' => out.push("!"),
+            b'#' => out.push("#"),
+            b'(' => out.push("("),
+            b')' => out.push(")"),
+            b'[' => out.push("["),
+            b']' => out.push("]"),
             _ => {}
         }
         i += 1;

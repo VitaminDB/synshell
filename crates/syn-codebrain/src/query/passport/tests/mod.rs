@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use super::check::{passport_check, PassportCheckOptions};
 use super::parse::{parse_passport, RefKind};
+use super::symbols::CrateSymbolIndex;
 
 #[test]
 fn parses_grouped_paths_and_dep_lines() {
@@ -119,4 +120,38 @@ fn verifies_cross_crate_trait_impl_hints_and_reexported_submodules() {
     let _ = std::fs::remove_dir_all(&dir);
     let keys: Vec<&str> = rep.violations.iter().map(|v| v.key.as_str()).collect();
     assert_eq!(keys, vec!["se-base:stale_symbol:MissingHook"]);
+}
+
+#[test]
+fn a_name_without_a_path_is_known_only_from_a_public_declaration() {
+    let src = r#"
+#[cfg(test)]
+pub fn only_in_tests(a: u8, b: [u8; 2]) -> u8 { a }
+#[cfg(test)]
+pub use helper::{one, two};
+#[cfg(test)]
+mod checks { pub fn inner() {} }
+#[test]
+fn a_case() {}
+fn private_one() {}
+pub(crate) fn crate_one() {}
+pub const unsafe fn open_one() {}
+pub trait Shape { fn area(&self) -> u32; }
+trait Hidden { fn secret(&self); }
+#[derive(Debug, Clone)]
+pub enum Kind { #[serde(rename = "x")] First(Inner, Outer), #[cfg(test)] Fake, Second { size: u8 } }
+pub struct Held { #[cfg(test)] pub probe: u8, pub kept: u8 }
+pub use other::Shown;
+impl Held { pub fn made() {} fn own() {} }
+"#;
+    let mut idx = CrateSymbolIndex::default();
+    idx.index_rust_decls(src, "place");
+    for name in ["open_one", "Shape", "area", "Kind", "First", "Second", "Held", "Shown", "made"] {
+        assert!(idx.has_in_code(name), "{name}");
+    }
+    for name in ["only_in_tests", "one", "two", "checks", "inner", "a_case", "private_one", "crate_one", "Hidden", "secret", "Fake", "Inner", "Outer", "serde", "own"] {
+        assert!(!idx.has_in_code(name), "{name}");
+    }
+    assert!(idx.has_in_code("place::private_one") && idx.has_in_code("Kind::Second") && idx.has_in_code("Held::own"));
+    assert!(!idx.has_in_code("place::only_in_tests"));
 }
