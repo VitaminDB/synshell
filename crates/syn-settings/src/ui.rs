@@ -385,6 +385,28 @@ pub fn color_field(p: P, value: &str, placeholder: impl AsRef<str>) -> impl Widg
         }))
 }
 
+/// QR-код на белой подложке; `None`, если данные не помещаются.
+pub fn qr(data: &str) -> Option<W> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    let (w, quiet, scale) = (code.width() as u32, 4u32, 5u32);
+    let side = (w + quiet * 2) * scale;
+    let mut px = vec![255u8; (side * side * 4) as usize];
+    for y in 0..w * scale {
+        for x in 0..w * scale {
+            if code[((x / scale) as usize, (y / scale) as usize)] == qrcode::Color::Dark {
+                let o = (((y + quiet * scale) * side + x + quiet * scale) * 4) as usize;
+                px[o..o + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    let mut h = DefaultHasher::new();
+    data.hash(&mut h);
+    Some(boxed(DecoratedBox::new().class("qr-card").child(
+        Image::from_rgba(format!("qr-{:x}", h.finish()), side, side, px).fit(ImageFit::Contain).class("qr-image"),
+    )))
+}
+
 pub fn button(label: impl AsRef<str>, on_click: impl FnMut() + Send + 'static) -> impl Widget {
     Button::new(tl(label)).class("btn").on_click(on_click)
 }

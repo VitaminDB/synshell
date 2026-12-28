@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod qr;
 
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;

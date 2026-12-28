@@ -8,37 +8,6 @@ use crate::pages::courier::{change, reload, req, Sigs};
 use crate::state;
 use crate::ui::*;
 
-fn qr(data: &str) -> Option<W> {
-    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
-    let (w, quiet, scale) = (code.width() as u32, 4u32, 5u32);
-    let side = (w + quiet * 2) * scale;
-    let mut px = vec![255u8; (side * side * 4) as usize];
-    for y in 0..w {
-        for x in 0..w {
-            if code[(x as usize, y as usize)] == qrcode::Color::Dark {
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        let o = ((((y + quiet) * scale + dy) * side + (x + quiet) * scale + dx)
-                            * 4) as usize;
-                        px[o..o + 3].copy_from_slice(&[0, 0, 0]);
-                    }
-                }
-            }
-        }
-    }
-    let key = format!(
-        "courier-qr-{}",
-        data.len() as u64 * 31 + data.bytes().map(|b| b as u64).sum::<u64>()
-    );
-    Some(boxed(
-        DecoratedBox::new().class("courier-qr").child(
-            Image::from_rgba(key, side, side, px)
-                .fit(ImageFit::Contain)
-                .class("courier-qr-image"),
-        ),
-    ))
-}
-
 fn hint(text: impl AsRef<str>) -> W {
     boxed(Text::new(tl(text)).class("row-hint pad"))
 }

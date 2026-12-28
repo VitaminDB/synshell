@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use syn_system::vpn::proton::qr::{signin_qr, QrCode, QrEvent, QrSignin};
 use syn_system::vpn::proton::{self as pvpn, ConnectTarget, ProtonCountry, ProtonState, NEED_2FA};
 use syngui::async_runtime::run_on_main_thread;
 use syngui::prelude::*;
@@ -78,7 +79,7 @@ pub(super) fn section(s: Sigs) -> W {
         }
 
         if !pst.signed_in {
-            return vec![signin_card(s, user, pass, show_pass, totp, busy)];
+            return vec![qr_card(s), signin_card(s, user, pass, show_pass, totp, busy)];
         }
 
         if dns_text.get_untracked().is_empty() && !pst.settings.custom_dns_ips.is_empty() {
@@ -93,6 +94,114 @@ pub(super) fn section(s: Sigs) -> W {
     });
 
     boxed(Column::new().gap(18.0).cross_axis_alignment(CrossAxisAlignment::Stretch).child(main_cards))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum QrStage {
+    Idle,
+    Loading,
+    Ready(QrCode),
+    Confirmed,
+    Expired,
+    Failed(String),
+}
+
+/// Идущий вход и его номер: события прежних попыток отбрасываются.
+static QR_SIGNIN: Mutex<(u64, Option<QrSignin>)> = Mutex::new((0, None));
+
+fn qr_next(run: Option<QrSignin>) -> u64 {
+    let mut g = QR_SIGNIN.lock().unwrap();
+    g.0 += 1;
+    g.1 = run;
+    g.0
+}
+
+fn qr_cancel(s: Sigs) {
+    qr_next(None);
+    s.qr.set(QrStage::Idle);
+}
+
+fn qr_start(s: Sigs) {
+    let id = qr_next(None);
+    s.qr.set(QrStage::Loading);
+    let started = signin_qr(move |ev| {
+        run_on_main_thread(move || {
+            if QR_SIGNIN.lock().unwrap().0 == id {
+                qr_event(s, ev);
+            }
+        });
+    });
+    match started {
+        Ok(run) => QR_SIGNIN.lock().unwrap().1 = Some(run),
+        Err(e) => s.qr.set(QrStage::Failed(e)),
+    }
+}
+
+fn qr_event(s: Sigs, ev: QrEvent) {
+    match ev {
+        QrEvent::Code(c) => s.qr.set(QrStage::Ready(c)),
+        QrEvent::Confirmed => s.qr.set(QrStage::Confirmed),
+        QrEvent::Expired => s.qr.set(QrStage::Expired),
+        QrEvent::Failed(e) => s.qr.set(QrStage::Failed(e)),
+        QrEvent::Done(st) => {
+            qr_cancel(s);
+            s.auth_err.set(None);
+            s.need_2fa.set(false);
+            s.proton.set(*st);
+            let cat = pvpn::catalog::load();
+            if !cat.countries.is_empty() {
+                s.catalog.set_always(cat);
+            }
+            state::toast(t!("Вход в Proton VPN выполнен"));
+        }
+    }
+}
+
+fn qr_card(s: Sigs) -> W {
+    let start = |label: String| primary_button(label, move || qr_start(s));
+    let rows = match s.qr.get() {
+        QrStage::Idle => vec![row_inline(
+            t!("Войти с телефона"),
+            t!("Пароль и код 2FA на этом компьютере вводить не нужно"),
+            start(t!("Показать QR-код")),
+        )],
+        QrStage::Loading => vec![note(t!("Запрашиваю код у Proton…"))],
+        QrStage::Confirmed => vec![note(t!("Подтверждено. Загружаю данные аккаунта…"))],
+        QrStage::Expired => vec![row_inline(t!("Код устарел"), t!("Он действует 10 минут"), start(t!("Новый код")))],
+        QrStage::Failed(e) => vec![row_inline(t!("Не удалось войти по QR"), e, start(t!("Повторить")))],
+        QrStage::Ready(c) => {
+            let transfer = s.qr_transfer.get();
+            let (data, hint) = if transfer {
+                (c.transfer(), t!("В приложении Proton Mail, Pass или Drive откройте настройки аккаунта → «Войти на другом устройстве» и наведите камеру."))
+            } else {
+                (c.link(), t!("Наведите камеру телефона и подтвердите вход в приложении Proton VPN или в браузере."))
+            };
+            vec![
+                boxed(
+                    Row::new()
+                        .gap(8.0)
+                        .class("setting-row")
+                        .child(chip(t!("Камера телефона"), !transfer, move || s.qr_transfer.set(false)))
+                        .child(chip(t!("Приложение Proton"), transfer, move || s.qr_transfer.set(true))),
+                ),
+                boxed(
+                    Column::new()
+                        .gap(12.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .class("setting-row")
+                        .children(qr(&data))
+                        .child(Text::new(c.code.clone()).class("hw-title"))
+                        .child(Text::new(hint).max_lines(3).class("row-hint")),
+                ),
+                row_inline(
+                    t!("Жду подтверждения…"),
+                    t!("Код действует {n} минут. Подтверждайте только код с этого экрана.", n = c.lifetime.as_secs() / 60),
+                    button(t!("Отмена"), move || qr_cancel(s)),
+                ),
+            ]
+        }
+    };
+    group(t!("Proton VPN — вход по QR"), rows)
 }
 
 fn signin_card(
@@ -115,6 +224,7 @@ fn signin_card(
         let p = pass.get_untracked();
         let code = totp.get_untracked();
         let code_opt = (!code.trim().is_empty()).then(|| code.trim().to_string());
+        qr_cancel(s);
         s.auth_err.set(None);
         s.busy.set(Some(t!("Вход в Proton VPN…")));
         std::thread::spawn(move || {
@@ -208,7 +318,7 @@ fn signin_card(
             }),
     ));
 
-    group("Proton VPN — вход", rows)
+    group(t!("Вход по паролю"), rows)
 }
 
 fn hero_card(s: Sigs, pst: &ProtonState, busy: Option<&str>) -> W {
