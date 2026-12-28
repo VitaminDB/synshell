@@ -25,9 +25,10 @@ pub fn config_dir() -> PathBuf {
     let base = xdg_config_home();
     let new = base.join("synshell");
     // Совместимость: до переименования проект звался syndesktop и хранил конфиг в
-    // ~/.config/syndesktop. Пока новый каталог не создан, читаем старый.
+    // ~/.config/syndesktop. Пока в новом каталоге нет config.toml, читаем старый: сам каталог
+    // мог создать кто угодно ради своего файла.
     let old = base.join("syndesktop");
-    if !new.exists() && old.exists() {
+    if !new.join("config.toml").exists() && old.exists() {
         return old;
     }
     new

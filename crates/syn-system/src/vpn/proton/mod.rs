@@ -105,11 +105,25 @@ pub fn installed() -> bool {
 }
 
 fn prefs_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("SYNSHELL_CONFIG_DIR") {
+        return PathBuf::from(p).join("protonvpn.json");
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("synshell").join("protonvpn.json")
+    config_dir_in(&base).join("protonvpn.json")
+}
+
+/// То же правило, что в `synshell_common::paths::config_dir`: пока настройки лежат в старом
+/// `syndesktop`, каталог `synshell` не создаётся — иначе оболочка перейдёт на пустые настройки.
+fn config_dir_in(base: &std::path::Path) -> PathBuf {
+    let (new, old) = (base.join("synshell"), base.join("syndesktop"));
+    if !new.join("config.toml").exists() && old.exists() {
+        old
+    } else {
+        new
+    }
 }
 
 pub fn load_prefs() -> ProtonPrefs {
@@ -638,6 +652,19 @@ mod tests {
         assert!(s.custom_dns);
         assert_eq!(s.custom_dns_ips, "1.1.1.1, 8.8.8.8");
         assert!(s.ipv6);
+    }
+
+    #[test]
+    fn prefs_stay_in_legacy_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (new, old) = (tmp.path().join("synshell"), tmp.path().join("syndesktop"));
+        assert_eq!(config_dir_in(tmp.path()), new);
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(config_dir_in(tmp.path()), old);
+        std::fs::create_dir(&new).unwrap();
+        assert_eq!(config_dir_in(tmp.path()), old);
+        std::fs::write(new.join("config.toml"), "").unwrap();
+        assert_eq!(config_dir_in(tmp.path()), new);
     }
 
     #[test]

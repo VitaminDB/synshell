@@ -27,7 +27,7 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| home().join(".config"));
     let new = base.join("synshell");
     let old = base.join("syndesktop");
-    if !new.exists() && old.exists() {
+    if !new.join("config.toml").exists() && old.exists() {
         old
     } else {
         new
