@@ -10,10 +10,21 @@ pub fn run() -> Result<()> {
     zbus::block_on(async_run())
 }
 
+/// Имя службы на шине — признак, что она уже работает.
+const DAEMON_NAME: &str = "dev.alexeyev.synpass.Daemon";
+
 async fn async_run() -> Result<()> {
+    let conn = zbus::Connection::session().await?;
+    // Службу запускают и D-Bus (по обращению за ключами), и автозапуск сеанса.
+    // Двух быть не должно: два значка в лотке и два хозяина у `secrets.enc`.
+    let _ = conn.object_server();
+    match conn.request_name_with_flags(DAEMON_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into()).await {
+        Ok(_) => {}
+        Err(zbus::Error::NameTaken) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
     let store = SecretStore::open_default()?;
     let state = SecretState::new(store);
-    let conn = zbus::Connection::session().await?;
     register_all(&conn, state.clone()).await?;
     register_sni(&conn, state).await?;
 

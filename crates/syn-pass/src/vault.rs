@@ -22,6 +22,20 @@ use syngui::{n_, t};
 
 const AAD: &[u8] = b"synpass/1";
 
+/// Своё поле записи: PIN, телефон, ключ API… Секретное скрывается и
+/// копируется как пароль (с очисткой буфера).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+/// Версия состава записи. Программа постарше групп и своих полей не знает,
+/// при записи теряет их и оставляет здесь 0 — [`merge`] их тогда сохраняет.
+pub const SCHEMA: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Entry {
@@ -38,35 +52,64 @@ pub struct Entry {
     /// Последнее копирование (для «Недавних»), только локально важно.
     pub used: i64,
     pub deleted: bool,
+    /// Группа («Работа», «Банки»); пусто — без группы.
+    pub group: String,
+    pub fields: Vec<Field>,
+    /// Сколько раз копировали (для «Частых»).
+    pub uses: u32,
+    pub schema: u32,
+    /// Поля из будущих версий — сохраняются как есть.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Entry {
     pub fn new() -> Self {
         let t = now_ms();
-        Self { id: new_id(), created: t, modified: t, ..Default::default() }
+        Self { id: new_id(), created: t, modified: t, schema: SCHEMA, ..Default::default() }
+    }
+
+    /// Отметить изменение: время и состав записи этой версии.
+    pub fn stamp(&mut self) {
+        self.modified = now_ms().max(self.modified + 1);
+        self.schema = SCHEMA;
+    }
+
+    /// Сколько раз пользовались: у записей до появления счётчика известно
+    /// лишь, что копировали хотя бы раз.
+    pub fn use_count(&self) -> u32 {
+        self.uses.max((self.used > 0) as u32)
     }
 
     /// Надгробие: удалено, данные стёрты.
     pub fn tombstone(&mut self) {
         let (id, created) = (std::mem::take(&mut self.id), self.created);
         self.zeroize_fields();
-        *self = Entry { id, created, modified: now_ms(), deleted: true, ..Default::default() };
+        *self = Entry { id, created, modified: now_ms(), deleted: true, schema: SCHEMA, ..Default::default() };
     }
 
     fn zeroize_fields(&mut self) {
         self.password.zeroize();
         self.notes.zeroize();
         self.username.zeroize();
+        for f in &mut self.fields {
+            f.value.zeroize();
+        }
     }
 
-    /// Строка для поиска.
+    /// Подходит под поиск: каждое слово запроса есть в названии, логине,
+    /// адресе, группе, заметках или своих полях (значения секретных не ищутся).
     pub fn matches(&self, q: &str) -> bool {
-        let q = q.trim().to_lowercase();
-        q.is_empty()
-            || self.title.to_lowercase().contains(&q)
-            || self.username.to_lowercase().contains(&q)
-            || self.url.to_lowercase().contains(&q)
-            || self.notes.to_lowercase().contains(&q)
+        let mut hay = [&self.title, &self.username, &self.url, &self.group, &self.notes].map(|s| s.to_lowercase()).join("\n");
+        for f in &self.fields {
+            hay.push('\n');
+            hay.push_str(&f.name.to_lowercase());
+            if !f.secret {
+                hay.push('\n');
+                hay.push_str(&f.value.to_lowercase());
+            }
+        }
+        q.to_lowercase().split_whitespace().all(|w| hay.contains(w))
     }
 
     /// Хост из адреса сайта (для подписи).
@@ -87,6 +130,13 @@ pub struct Data {
 impl Data {
     pub fn live(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| !e.deleted)
+    }
+
+    /// В `other` (файл, записанный старой программой) нет групп и полей,
+    /// которые есть у нас, — его надо перезаписать.
+    pub fn richer_than(&self, other: &Data) -> bool {
+        let m: HashMap<&str, u32> = other.entries.iter().map(|e| (e.id.as_str(), e.schema)).collect();
+        self.entries.iter().any(|e| m.get(e.id.as_str()).is_some_and(|s| *s < e.schema))
     }
 }
 
@@ -489,9 +539,17 @@ pub fn merge(into: &mut Data, other: &Data) -> bool {
             Some(&i) => {
                 let mine = &mut into.entries[i];
                 if e.modified > mine.modified && e != mine {
-                    let used = mine.used.max(e.used);
-                    *mine = e.clone();
+                    let (used, uses) = (mine.used.max(e.used), mine.uses.max(e.uses));
+                    let old = std::mem::replace(mine, e.clone());
                     mine.used = used;
+                    mine.uses = uses;
+                    // Правка со старой программы — группа и поля остаются наши.
+                    if !mine.deleted && mine.schema < old.schema {
+                        mine.group = old.group;
+                        mine.fields = old.fields;
+                        mine.extra = old.extra;
+                        mine.schema = old.schema;
+                    }
                     changed = true;
                 }
             }
@@ -677,6 +735,41 @@ mod tests {
         assert!(merge(&mut a, &c));
         assert!(a.entries[0].deleted);
         assert!(!merge(&mut a, &b));
+    }
+
+    /// Правка на устройстве со старой программой не стирает группу и поля.
+    #[test]
+    fn old_version_edit_keeps_group_and_fields() {
+        let mut a = Data::default();
+        let mut e = Entry::new();
+        e.group = "Работа".into();
+        e.fields.push(Field { name: "PIN".into(), value: "1234".into(), secret: true });
+        a.entries.push(e.clone());
+        let old = Data { entries: vec![Entry { password: "новый".into(), modified: e.modified + 5, group: String::new(), fields: vec![], schema: 0, ..e.clone() }] };
+        assert!(a.richer_than(&old));
+        assert!(merge(&mut a, &old));
+        assert_eq!((a.entries[0].password.as_str(), a.entries[0].group.as_str(), a.entries[0].fields.len()), ("новый", "Работа", 1));
+        // А правка с новой программы группу убрать может.
+        let new = Data { entries: vec![Entry { group: String::new(), modified: e.modified + 9, ..a.entries[0].clone() }] };
+        assert!(merge(&mut a, &new));
+        assert_eq!(a.entries[0].group, "");
+    }
+
+    /// Записи прежнего формата читаются, неизвестные поля не теряются.
+    #[test]
+    fn json_compat() {
+        let e: Entry = serde_json::from_str(r#"{"id":"a","title":"Почта","used":5,"будущее":[1,2]}"#).unwrap();
+        assert_eq!((e.use_count(), e.schema, e.group.as_str()), (1, 0, ""));
+        assert!(serde_json::to_string(&e).unwrap().contains("будущее"));
+    }
+
+    #[test]
+    fn search_words_fields_and_secrets() {
+        let mut e = Entry { title: "Банк".into(), group: "Финансы".into(), ..Entry::new() };
+        e.fields.push(Field { name: "Телефон".into(), value: "+7701".into(), secret: false });
+        e.fields.push(Field { name: "PIN".into(), value: "9876".into(), secret: true });
+        assert!(e.matches("") && e.matches("фин банк") && e.matches("7701") && e.matches("pin"));
+        assert!(!e.matches("9876") && !e.matches("банк почта"));
     }
 
     #[test]

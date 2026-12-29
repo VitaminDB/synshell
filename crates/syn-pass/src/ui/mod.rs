@@ -1,6 +1,13 @@
-//! Интерфейс «Паролей»: создание хранилища, разблокировка, список и
-//! запись, редактор с генератором, крупный просмотр пароля, настройки.
+//! Интерфейс «Паролей»: состояние, создание хранилища, разблокировка, каркас
+//! окна. Карточки — [`home`], запись — [`record`], редактор — [`editor`],
+//! настройки — [`settings`].
 
+mod editor;
+mod home;
+mod record;
+mod settings;
+
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -13,7 +20,10 @@ use syngui::widgets::{EventHook, KeyReply};
 use syngui::{GestureDetector, MultilineTextEdit};
 
 use crate::sync::{PeerState, PeerSync};
-use crate::vault::{self, Entry, Envelope, Session};
+use crate::vault::{self, Entry, Envelope, Field, Session};
+use editor::editor;
+use home::main_view;
+use settings::settings_view;
 use crate::Prefs;
 
 type W = Box<dyn Widget>;
@@ -51,6 +61,11 @@ mod ic {
     pub const SHIELD: &str = "\u{E32A}";
     pub const DEVICES: &str = "\u{E1B1}";
     pub const QUESTION: &str = "\u{E8FD}";
+    pub const FOLDER: &str = "\u{E2C7}";
+    pub const NEW_FOLDER: &str = "\u{E2CC}";
+    pub const HISTORY: &str = "\u{E889}";
+    pub const TREND: &str = "\u{E8E5}";
+    pub const LABEL: &str = "\u{E892}";
     pub const TRANSLATE: &str = "\u{E8E2}";
 }
 
@@ -72,15 +87,18 @@ enum Phase {
     Open,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Filter {
     All,
     Favorites,
+    /// Часто используемые.
+    Frequent,
     Recent,
+    Group(String),
 }
 
 #[derive(Clone, Copy)]
-struct St {
+pub struct St {
     phase: RwSignal<Phase>,
     entries: RwSignal<Vec<Entry>>,
     selected: RwSignal<Option<String>>,
@@ -90,7 +108,12 @@ struct St {
     draft_ver: RwSignal<u64>,
     query: RwSignal<String>,
     filter: RwSignal<Filter>,
-    reveal: RwSignal<bool>,
+    /// Раскрытые секреты: «id/pw» — пароль записи, «id/fN» — её поле N.
+    shown: RwSignal<HashSet<String>>,
+    /// Растёт — поле поиска берёт фокус (Ctrl+F).
+    search_focus: RwSignal<u64>,
+    /// Новое имя группы, открытой в фильтре (`None` — не переименовывается).
+    group_edit: RwSignal<Option<String>>,
     /// Крупный просмотр пароля записи.
     big: RwSignal<Option<String>>,
     toast: RwSignal<String>,
@@ -138,7 +161,9 @@ fn touch() {
     LAST_ACTIVE.store(vault::now_ms(), Ordering::Relaxed);
 }
 
-pub fn root(window: RwSignal<syngui::window::WindowState>) -> W {
+/// Состояние программы и фоновые потоки — один раз на процесс: спрятанное окно
+/// строится заново ([`root`]), а открытое хранилище остаётся.
+pub fn setup(window: RwSignal<syngui::window::WindowState>) -> St {
     let (cfg, _) = synshell_common::Config::load();
     let has_vault = vault::vault_path().exists();
     let mut st = state(has_vault, cfg.link.enabled && cfg.link.clipboard);
@@ -151,7 +176,56 @@ pub fn root(window: RwSignal<syngui::window::WindowState>) -> W {
     } else {
         load_question(st);
     }
+    create_effect(move || {
+        let t = st.toast.get();
+        if !t.is_empty() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(4500));
+                run_on_main_thread(move || {
+                    if st.toast.get_untracked() == t {
+                        st.toast.set(String::new());
+                    }
+                });
+            });
+        }
+    });
+    // Закрытие прячет окно, только пока хранилище открыто: на экране входа
+    // держать программу незачем.
+    create_effect(move || {
+        let hide = st.phase.get() == Phase::Open && st.prefs.get().keep_open;
+        syngui::app::set_hide_on_close(hide);
+    });
+    st
+}
+
+pub fn root(st: St) -> W {
+    touch();
     build_root(st)
+}
+
+/// Окно закрывают (или прячут): раскрытое на экране — скрыть.
+pub fn closing(st: St) -> bool {
+    hide_secrets(st);
+    st.settings.set(false);
+    true
+}
+
+fn hide_secrets(st: St) {
+    st.shown.set(HashSet::new());
+    st.big.set(None);
+    st.pw_show.set(false);
+}
+
+fn is_shown(st: St, key: &str) -> bool {
+    st.shown.get().contains(key)
+}
+
+fn toggle_shown(st: St, key: &str) {
+    st.shown.update(|s| {
+        if !s.remove(key) {
+            s.insert(key.to_string());
+        }
+    });
 }
 
 fn state(has_vault: bool, shared_clip: bool) -> St {
@@ -163,7 +237,9 @@ fn state(has_vault: bool, shared_clip: bool) -> St {
         draft_ver: use_signal(0),
         query: use_signal(String::new()),
         filter: use_signal(Filter::All),
-        reveal: use_signal(false),
+        shown: use_signal(HashSet::new()),
+        search_focus: use_signal(0),
+        group_edit: use_signal(None),
         big: use_signal(None),
         toast: use_signal(String::new()),
         busy: use_signal(false),
@@ -213,7 +289,48 @@ fn refresh(st: St) {
             st.selected.set(None);
         }
     }
+    // Группа, открытая в фильтре, опустела или переименована.
+    if let Filter::Group(g) = st.filter.get_untracked() {
+        if !v.iter().any(|e| e.group == g) {
+            st.filter.set(Filter::All);
+        }
+    }
     st.entries.set(v);
+}
+
+/// Группы по алфавиту с числом записей.
+fn groups(v: &[Entry]) -> Vec<(String, usize)> {
+    let mut m = std::collections::BTreeMap::<(String, String), usize>::new();
+    for e in v.iter().filter(|e| !e.group.is_empty()) {
+        *m.entry((e.group.to_lowercase(), e.group.clone())).or_default() += 1;
+    }
+    m.into_iter().map(|((_, g), n)| (g, n)).collect()
+}
+
+/// Перенести запись в группу (пусто — убрать из группы).
+fn set_group(st: St, id: &str, group: &str) {
+    mutate(st, |s| {
+        if let Some(e) = s.data.entries.iter_mut().find(|e| e.id == id && e.group != group) {
+            e.group = group.to_string();
+            e.stamp();
+        }
+    });
+}
+
+/// Переименовать группу во всех записях; пустое имя — распустить.
+fn rename_group(st: St, from: &str, to: &str) {
+    let to = to.trim();
+    st.group_edit.set(None);
+    if from == to {
+        return;
+    }
+    mutate(st, |s| {
+        for e in s.data.entries.iter_mut().filter(|e| !e.deleted && e.group == from) {
+            e.group = to.to_string();
+            e.stamp();
+        }
+    });
+    st.filter.set(if to.is_empty() { Filter::All } else { Filter::Group(to.to_string()) });
 }
 
 /// Записать хранилище на диск.
@@ -303,8 +420,10 @@ fn reload_from_disk(st: St) {
         if let Some(s) = g.as_mut() {
             if let Ok(Some(d)) = s.open_other(&env) {
                 changed = s.merge(&d);
+                // Файл записала старая программа — группы и поля вернуть.
+                let restore = s.data.richer_than(&d);
                 // Пришло с паролем, сменённым там, — у нас свой ключ: перешифровать.
-                if changed || !s.same_keys(&env) {
+                if changed || restore || !s.same_keys(&env) {
                     let _ = persist(s);
                 }
             }
@@ -332,6 +451,10 @@ fn ticker(st: St) {
                 let idle = vault::now_ms() - LAST_ACTIVE.load(Ordering::Relaxed);
                 if mins > 0 && idle > mins as i64 * 60_000 && st.phase.get_untracked() == Phase::Open {
                     lock(st);
+                    // Спрятанной программе с закрытым хранилищем делать нечего.
+                    if !syngui::app::main_window_visible() {
+                        std::process::exit(0);
+                    }
                     st.toast.set(t!("Заблокировано: долго без действий").into());
                 } else if n % 15 == 0 {
                     sync_now(st, false);
@@ -570,7 +693,10 @@ fn lock(st: St) {
     st.selected.set(None);
     st.draft.set(None);
     st.big.set(None);
-    st.reveal.set(false);
+    hide_secrets(st);
+    st.query.set(String::new());
+    st.filter.set(Filter::All);
+    st.group_edit.set(None);
     st.settings.set(false);
     st.confirm_delete.set(false);
     st.chg_open.set(false);
@@ -624,6 +750,7 @@ fn copy(st: St, id: Option<&str>, text: String, what: &str, secret: bool) {
         let mut g = SESSION.lock().unwrap();
         if let Some(s) = g.as_mut() {
             if let Some(e) = s.data.entries.iter_mut().find(|e| e.id == id) {
+                e.uses = e.use_count().saturating_add(1);
                 e.used = vault::now_ms();
             }
             let _ = persist(s);
@@ -637,6 +764,10 @@ fn start_new(st: St) {
     touch();
     let mut e = Entry::new();
     e.password = vault::generate(&st.prefs.get_untracked().generator);
+    // Новая запись — сразу в открытую группу.
+    if let Filter::Group(g) = st.filter.get_untracked() {
+        e.group = g;
+    }
     st.confirm_delete.set(false);
     st.gen_open.set(false);
     st.draft.set(Some(e));
@@ -669,20 +800,34 @@ fn save_draft(st: St) {
     }
     let id = d.id.clone();
     let existed = entry(st, &id).is_some();
-    mutate(st, move |s| {
-        d.modified = vault::now_ms();
-        match s.data.entries.iter_mut().find(|e| e.id == d.id) {
-            Some(e) => {
-                if e.title != d.title || e.username != d.username || e.password != d.password || e.url != d.url || e.notes != d.notes || e.favorite != d.favorite {
-                    *e = d;
-                }
+    d.group = d.group.trim().to_string();
+    d.fields.retain(|f| !f.name.trim().is_empty() || !f.value.is_empty());
+    for f in &mut d.fields {
+        f.name = f.name.trim().to_string();
+        if f.name.is_empty() {
+            f.name = t!("Поле").to_string();
+        }
+    }
+    mutate(st, move |s| match s.data.entries.iter_mut().find(|e| e.id == d.id) {
+        Some(e) => {
+            // Пока правили, запись могли копировать или изменить на устройстве.
+            d.used = d.used.max(e.used);
+            d.uses = d.uses.max(e.uses);
+            d.modified = e.modified;
+            d.schema = e.schema;
+            if *e != d {
+                d.stamp();
+                *e = d;
             }
-            None => s.data.entries.push(d),
+        }
+        None => {
+            d.stamp();
+            s.data.entries.push(d);
         }
     });
     st.draft.set(None);
     st.selected.set(Some(id));
-    st.reveal.set(false);
+    hide_secrets(st);
     st.toast.set(if existed { t!("Сохранено").into() } else { t!("Запись добавлена").into() });
 }
 
@@ -702,7 +847,7 @@ fn toggle_fav(st: St, id: String) {
     mutate(st, |s| {
         if let Some(e) = s.data.entries.iter_mut().find(|e| e.id == id) {
             e.favorite = !e.favorite;
-            e.modified = vault::now_ms();
+            e.stamp();
         }
     });
 }
@@ -837,13 +982,17 @@ fn go_back(st: St) -> bool {
         st.draft.set(None);
     } else if st.selected.get_untracked().is_some() {
         st.selected.set(None);
-        st.reveal.set(false);
+        hide_secrets(st);
+    } else if st.group_edit.get_untracked().is_some() {
+        st.group_edit.set(None);
     } else if st.adopt.get_untracked().is_some() {
         st.adopt.set(None);
         st.error.set(None);
     } else if st.recovering.get_untracked() {
         st.recovering.set(false);
         st.error.set(None);
+    } else if st.phase.get_untracked() == Phase::Open && st.filter.get_untracked() != Filter::All {
+        st.filter.set(Filter::All);
     } else {
         return false;
     }
@@ -892,19 +1041,6 @@ fn build_root(st: St) -> W {
             )]
         }))
         .class("toast-place");
-    create_effect(move || {
-        let t = st.toast.get();
-        if !t.is_empty() {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(4500));
-                run_on_main_thread(move || {
-                    if st.toast.get_untracked() == t {
-                        st.toast.set(String::new());
-                    }
-                });
-            });
-        }
-    });
     let overlays = Reactive::new(move || -> Vec<W> {
         let mut v: Vec<W> = Vec::new();
         if let Some(id) = st.big.get() {
@@ -920,7 +1056,7 @@ fn build_root(st: St) -> W {
     Box::new(
         EventHook::new()
             .on_mouse_move(|_| touch())
-            .capture_shortcuts(|k, m| m.ctrl && matches!(k, syngui::input::Key::N | syngui::input::Key::L))
+            .capture_shortcuts(|k, m| m.ctrl && matches!(k, syngui::input::Key::N | syngui::input::Key::L | syngui::input::Key::F))
             .on_key_down(move |k, m| {
                 touch();
                 use syngui::input::Key;
@@ -928,6 +1064,10 @@ fn build_root(st: St) -> W {
                     Key::Escape if go_back(st) => KeyReply::Handled,
                     Key::L if m.ctrl && st.phase.get_untracked() == Phase::Open => {
                         lock(st);
+                        KeyReply::Handled
+                    }
+                    Key::F if m.ctrl && st.phase.get_untracked() == Phase::Open => {
+                        st.search_focus.update(|n| *n += 1);
                         KeyReply::Handled
                     }
                     Key::N if m.ctrl && st.phase.get_untracked() == Phase::Open => {
@@ -988,40 +1128,27 @@ fn window_frame(st: St, inner: impl Widget + 'static) -> W {
     Box::new(WindowResizeRegion::new().over_content(true).inset(5.0).enabled(!phone).child(frame))
 }
 
-/// Заголовок окна. Широкое окно с открытым хранилищем: слева — шапка списка (название, синхронизация,
-/// замок, настройки) над колонкой списка; иначе — тонкая полоса. За пустое место окно перетаскивается.
+/// Заголовок окна. Открытое хранилище в широком окне — шапка программы (поиск,
+/// «Добавить», синхронизация, замок, настройки); иначе — тонкая полоса. За
+/// пустое место окно перетаскивается.
 fn titlebar(st: St, wide: bool) -> W {
     let controls = Reactive::new(move || -> Vec<W> {
         let w = st.window.get();
         vec![Box::new(SystemWindowControls::new(ControlsSide::Right).maximized(w.maximized).active(w.focused))]
     });
-    let drag = |child: W| -> W { Box::new(DecoratedBox::new().class("grow tb-drag").child(WindowDragRegion::new().child(DecoratedBox::new().class("tb-drag-space").child(child)))) };
-    let mut row = Row::new().cross_axis_alignment(CrossAxisAlignment::Stretch);
-    if wide {
-        row = row.child(DecoratedBox::new().class("tb-side").child(list_header(st, true)));
-    }
-    row = row.child(drag(Box::new(DecoratedBox::new()))).child(DecoratedBox::new().class("window-controls").child(controls));
+    let controls = DecoratedBox::new().class("window-controls").child(controls);
+    let row = Row::new().cross_axis_alignment(CrossAxisAlignment::Center);
+    let row = if wide {
+        row.child(DecoratedBox::new().class("grow").child(home::top_bar(st, true))).child(controls)
+    } else {
+        row.child(drag_area("tb-drag grow", Box::new(DecoratedBox::new()))).child(controls)
+    };
     Box::new(DecoratedBox::new().class(if wide { "titlebar wide" } else { "titlebar" }).child(row))
 }
 
-/// Шапка списка: название, синхронизация, замок, настройки (`drag` — за название окно перетаскивается).
-fn list_header(st: St, drag: bool) -> W {
-    let title = Text::new(t!("Пароли")).max_lines(1).elide(Elide::End).class("title list-title");
-    let title: W = if drag {
-        Box::new(DecoratedBox::new().class("grow tb-drag").child(WindowDragRegion::new().child(DecoratedBox::new().class("tb-title-space").child(title))))
-    } else {
-        Box::new(Row::new().class("grow").child(title))
-    };
-    Box::new(
-        Row::new()
-            .gap(4.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .child(title)
-            .child(sync_chip(st))
-            .child(icon_btn(ic::LOCK, "", move || lock(st)))
-            .child(icon_btn(ic::SETTINGS, "", move || st.settings.set(true)))
-            .class("bar"),
-    )
+/// Место, за которое окно перетаскивается (двойной щелчок — развернуть).
+fn drag_area(class: &str, child: W) -> W {
+    Box::new(DecoratedBox::new().class(class).child(WindowDragRegion::new().child(DecoratedBox::new().class("tb-drag-space").child(child))))
 }
 
 fn icon_btn(glyph: &str, class: &str, f: impl Fn() + Send + Sync + 'static) -> W {
@@ -1346,373 +1473,6 @@ fn gate(st: St) -> W {
     )
 }
 
-// ─── Главный экран ──────────────────────────────────────────────────────────
-
-fn main_view(st: St) -> W {
-    let narrow = syngui::viewport::viewport_below(760.0);
-    Box::new(Reactive::new(move || -> Vec<W> { vec![if narrow.get() { phone(st) } else { desktop(st) }] }))
-}
-
-fn phone(st: St) -> W {
-    Box::new(Reactive::new(move || -> Vec<W> {
-        let screen = if st.draft.get().is_some() {
-            3u64
-        } else if st.selected.get().is_some() {
-            2
-        } else {
-            1
-        };
-        vec![Box::new(
-            AnimatedSwitcher::new(screen, move || -> W {
-                if st.draft.get_untracked().is_some() {
-                    editor(st, true)
-                } else if let Some(id) = st.selected.get_untracked() {
-                    detail(st, id, true)
-                } else {
-                    list_view(st, true)
-                }
-            })
-            .directional(true)
-            .slide(48.0, 0.0)
-            .duration_ms(220)
-            .animate_size(false)
-            .class("grow"),
-        )]
-    }))
-}
-
-fn desktop(st: St) -> W {
-    let right = Reactive::new(move || -> Vec<W> {
-        let editing = st.draft.get().map(|d| d.id);
-        let sel = st.selected.get();
-        let key = match (&editing, &sel) {
-            (Some(id), _) => format!("e{id}"),
-            (None, Some(id)) => format!("d{id}"),
-            _ => "none".into(),
-        };
-        let k = key.bytes().fold(1469598103934665603u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
-        vec![Box::new(
-            AnimatedSwitcher::new(k, move || -> W {
-                if st.draft.get_untracked().is_some() {
-                    editor(st, false)
-                } else if let Some(id) = st.selected.get_untracked() {
-                    detail(st, id, false)
-                } else {
-                    empty_detail(st)
-                }
-            })
-            .fade(true)
-            .slide(0.0, 10.0)
-            .duration_ms(180)
-            .animate_size(false)
-            .class("grow"),
-        )]
-    });
-    Box::new(
-        Row::new()
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .child(DecoratedBox::new().child(list_view(st, false)).class("side"))
-            .child(DecoratedBox::new().child(right).class("grow main")),
-    )
-}
-
-fn empty_detail(st: St) -> W {
-    let n = st.entries.get_untracked().len();
-    Box::new(
-        Column::new()
-            .main_axis_alignment(MainAxisAlignment::Center)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .gap(10.0)
-            .child(Icon::new(ic::KEY).class("empty-icon"))
-            .child(Text::new(if n == 0 { t!("Пока ни одного пароля") } else { t!("Выберите запись") }).class("empty-title"))
-            .child(Text::new(if n == 0 { t!("Добавьте первый — пароль сгенерируется сам") } else { t!("Ctrl+N — новая запись, Ctrl+L — заблокировать") }).class("muted"))
-            .child(Row::new().main_axis_alignment(MainAxisAlignment::Center).child(if n == 0 { button(ic::ADD, &t!("Добавить пароль"), "btn-primary", move || start_new(st)) } else { Box::new(DecoratedBox::new()) }))
-            .class("grow empty-detail"),
-    )
-}
-
-/// Состояние синхронизации в шапке списка.
-fn sync_chip(st: St) -> W {
-    Box::new(Reactive::new(move || -> Vec<W> {
-        let peers = st.peers.get();
-        let linked = st.linked.get();
-        let syncing = st.syncing.get();
-        let (glyph, text, cls) = if syncing {
-            (ic::SYNC, t!("Синхронизация…").to_string(), "chip chip-busy")
-        } else if let Some(p) = peers.iter().find(|p| p.state == PeerState::OtherPassword) {
-            (ic::SYNC_PROBLEM, t!("{name}: другой мастер-пароль", name = p.name), "chip chip-warn")
-        } else if let Some(p) = peers.iter().find(|p| matches!(p.state, PeerState::Error(_))) {
-            (ic::SYNC_PROBLEM, t!("{name}: нет доступа", name = p.name), "chip chip-warn")
-        } else if !peers.is_empty() {
-            let n: Vec<String> = peers.iter().map(|p| p.name.clone()).collect();
-            (kind_icon(peers[0].kind), n.join(", "), "chip chip-ok")
-        } else if !linked.is_empty() {
-            (kind_icon(linked[0].1), linked.iter().map(|l| l.0.clone()).collect::<Vec<_>>().join(", "), "chip")
-        } else {
-            (ic::DEVICES, t!("Только здесь").to_string(), "chip")
-        };
-        vec![Box::new(
-            GestureDetector::new()
-                .on_click(move || {
-                    touch();
-                    sync_now(st, true)
-                })
-                .child(
-                    DecoratedBox::new()
-                        .child(Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center).child(Icon::new(glyph).class("chip-icon")).child(Text::new(text).max_lines(1).elide(Elide::End).class("chip-text")))
-                        .class(cls),
-                ),
-        )]
-    }))
-}
-
-fn list_view(st: St, phone: bool) -> W {
-    // в широком окне шапка списка — в заголовке окна (если своего заголовка нет — здесь)
-    let header: W = if phone || !synshell_common::window_controls(false) { list_header(st, false) } else { Box::new(DecoratedBox::new()) };
-    let search = Reactive::new(move || -> Vec<W> {
-        vec![Box::new(
-            TextField::with_text(st.query.get_untracked())
-                .placeholder(t!("Поиск"))
-                .prefix_icon(ic::SEARCH)
-                .autofocus(!phone)
-                .on_change(move |t| {
-                    touch();
-                    st.query.set(t.to_string())
-                })
-                .class("field search"),
-        )]
-    });
-    let filters = Reactive::new(move || -> Vec<W> {
-        let f = st.filter.get();
-        let all = st.entries.get();
-        let favs = all.iter().filter(|e| e.favorite).count();
-        let mut row = Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center);
-        for (k, label) in [(Filter::All, t!("Все · {n}", n = all.len())), (Filter::Favorites, t!("Избранное · {favs}", favs = favs)), (Filter::Recent, t!("Недавние").to_string())] {
-            row = row.child(
-                GestureDetector::new()
-                    .on_click(move || {
-                        touch();
-                        st.filter.set(k)
-                    })
-                    .child(DecoratedBox::new().child(Text::new(label).class("seg-text")).class(if f == k { "segbtn segbtn-on" } else { "segbtn" })),
-            );
-        }
-        vec![Box::new(row)]
-    });
-    let list = Reactive::new(move || -> Vec<W> {
-        let q = st.query.get();
-        let f = st.filter.get();
-        let sel = st.selected.get();
-        let mut v: Vec<Entry> = st.entries.get().into_iter().filter(|e| e.matches(&q)).collect();
-        match f {
-            Filter::All => {}
-            Filter::Favorites => v.retain(|e| e.favorite),
-            Filter::Recent => {
-                v.retain(|e| e.used > 0);
-                v.sort_by_key(|e| std::cmp::Reverse(e.used));
-                v.truncate(20);
-            }
-        }
-        if v.is_empty() {
-            let (glyph, text) = if !q.trim().is_empty() {
-                (ic::SEARCH, t!("Ничего не найдено"))
-            } else if f == Filter::Favorites {
-                (ic::STAR_OFF, t!("Отметьте записи звёздочкой"))
-            } else if f == Filter::Recent {
-                (ic::COPY, t!("Здесь появятся скопированные"))
-            } else {
-                (ic::KEY, t!("Нажмите «+», чтобы добавить пароль"))
-            };
-            return vec![Box::new(
-                Column::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Center).child(Icon::new(glyph).class("empty-icon")).child(Text::new(text).class("muted")).class("empty"),
-            )];
-        }
-        // Избранное — наверху «Всех».
-        if f == Filter::All && q.trim().is_empty() {
-            v.sort_by_key(|e| (!e.favorite, e.title.to_lowercase()));
-        }
-        vec![Box::new(Column::new().gap(2.0).children(v.into_iter().map(|e| row(st, e, sel.as_deref()))))]
-    });
-    let fab = GestureDetector::new()
-        .on_click(move || start_new(st))
-        .child(DecoratedBox::new().child(Icon::new(ic::ADD).class("fab-icon")).class("fab"));
-    Box::new(
-        Stack::new()
-            .fit(StackFit::Expand)
-            .child(
-                Column::new()
-                    .child(header)
-                    .child(DecoratedBox::new().child(Column::new().gap(10.0).child(search).child(filters)).class("tools"))
-                    .child(ScrollView::new().vertical().child(Column::new().child(list).class("list")).class("grow")),
-            )
-            .child(Column::new().main_axis_alignment(MainAxisAlignment::End).cross_axis_alignment(CrossAxisAlignment::End).child(fab).class("fab-place")),
-    )
-}
-
-fn row(st: St, e: Entry, sel: Option<&str>) -> W {
-    let on = sel == Some(e.id.as_str());
-    let id = e.id.clone();
-    let sub = if !e.username.is_empty() { e.username.clone() } else { e.host() };
-    let (id_u, user) = (e.id.clone(), e.username.clone());
-    let (id_p, pass) = (e.id.clone(), e.password.clone());
-    let mut title = Row::new().gap(6.0).cross_axis_alignment(CrossAxisAlignment::Center).child(Text::new(e.title.clone()).max_lines(1).class("row-title"));
-    if e.favorite {
-        title = title.child(Icon::new(ic::STAR).class("row-star"));
-    }
-    let mut actions = Row::new().gap(2.0).cross_axis_alignment(CrossAxisAlignment::Center);
-    if !e.username.is_empty() {
-        actions = actions.child(icon_btn(ic::PERSON, "ibtn-soft", move || copy(st, Some(&id_u), user.clone(), &t!("Логин"), false)));
-    }
-    if !e.password.is_empty() {
-        actions = actions.child(icon_btn(ic::COPY, "ibtn-accent", move || copy(st, Some(&id_p), pass.clone(), &t!("Пароль"), true)));
-    }
-    Box::new(
-        GestureDetector::new()
-            .on_click(move || {
-                touch();
-                st.reveal.set(false);
-                st.confirm_delete.set(false);
-                st.draft.set(None);
-                st.selected.set(Some(id.clone()));
-            })
-            .child(
-                DecoratedBox::new()
-                    .child(
-                        Row::new()
-                            .gap(12.0)
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .child(avatar(&e.title, "m"))
-                            .child(Column::new().gap(2.0).child(title).child(Text::new(sub).max_lines(1).class("row-sub")).class("grow"))
-                            .child(actions),
-                    )
-                    .class(if on { "row row-on" } else { "row" }),
-            ),
-    )
-}
-
-// ─── Запись ─────────────────────────────────────────────────────────────────
-
-fn field_card(label: &str, glyph: &str, value: W, actions: Vec<W>) -> W {
-    let mut right = Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center);
-    for a in actions {
-        right = right.child(a);
-    }
-    Box::new(
-        DecoratedBox::new()
-            .child(
-                Row::new()
-                    .gap(14.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .child(Icon::new(glyph).class("fc-icon"))
-                    .child(Column::new().gap(4.0).child(Text::new(label.to_string()).class("fc-label")).child(value).class("grow"))
-                    .child(right),
-            )
-            .class("fc"),
-    )
-}
-
-fn masked(p: &str) -> String {
-    "•".repeat(p.chars().count().clamp(8, 24))
-}
-
-fn detail(st: St, id: String, phone: bool) -> W {
-    let Some(e) = entry(st, &id) else { return empty_detail(st) };
-    let mut bar = Row::new().gap(4.0).cross_axis_alignment(CrossAxisAlignment::Center);
-    if phone {
-        bar = bar.child(icon_btn(ic::BACK, "", move || {
-            st.selected.set(None);
-            st.reveal.set(false);
-        }));
-    }
-    let (id_f, id_e) = (id.clone(), id.clone());
-    let bar = bar
-        .child(DecoratedBox::new().class("grow"))
-        .child(icon_btn(if e.favorite { ic::STAR } else { ic::STAR_OFF }, if e.favorite { "ibtn-star" } else { "" }, move || toggle_fav(st, id_f.clone())))
-        .child(icon_btn(ic::EDIT, "", move || start_edit(st, &id_e)))
-        .class("bar");
-
-    let host = e.host();
-    let hero = Column::new()
-        .gap(8.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .child(avatar(&e.title, "l"))
-        .child(Text::new(e.title.clone()).max_lines(2).class("hero-title"))
-        .child(Text::new(if host.is_empty() { " ".to_string() } else { host.clone() }).max_lines(1).class("hero-sub"))
-        .class("hero");
-
-    // Главные действия — крупно.
-    let mut main_actions = Row::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Center);
-    if !e.password.is_empty() {
-        let (i, p) = (id.clone(), e.password.clone());
-        main_actions = main_actions.child(DecoratedBox::new().child(button(ic::COPY, &t!("Копировать пароль"), "btn-primary btn-big", move || copy(st, Some(&i), p.clone(), &t!("Пароль"), true))).class("grow"));
-    }
-    if !e.username.is_empty() {
-        let (i, u) = (id.clone(), e.username.clone());
-        main_actions = main_actions.child(DecoratedBox::new().child(button(ic::PERSON, &t!("Логин"), "btn-tonal btn-big", move || copy(st, Some(&i), u.clone(), &t!("Логин"), false))).class(if e.password.is_empty() { "grow" } else { "" }));
-    }
-
-    let mut cards = Column::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Stretch);
-    if !e.username.is_empty() {
-        let (i, u) = (id.clone(), e.username.clone());
-        cards = cards.child(field_card(&t!("Логин"), ic::PERSON, Box::new(Text::new(e.username.clone()).max_lines(2).class("fc-value")), vec![icon_btn(ic::COPY, "", move || copy(st, Some(&i), u.clone(), &t!("Логин"), false))]));
-    }
-    if !e.password.is_empty() {
-        let pass = e.password.clone();
-        let value = Reactive::new(move || -> Vec<W> {
-            let shown = st.reveal.get();
-            vec![Box::new(Text::new(if shown { pass.clone() } else { masked(&pass) }).max_lines(4).class(if shown { "fc-value fc-pass" } else { "fc-value fc-dots" }))]
-        });
-        let (i, p) = (id.clone(), e.password.clone());
-        let i_big = id.clone();
-        let eye = Reactive::new(move || -> Vec<W> { vec![icon_btn(if st.reveal.get() { ic::HIDE } else { ic::SHOW }, "", move || st.reveal.set(!st.reveal.get_untracked()))] });
-        cards = cards.child(field_card(
-            &t!("Пароль"),
-            ic::KEY,
-            Box::new(Column::new().gap(8.0).child(value).child(strength_bar(&e.password))),
-            vec![Box::new(eye), icon_btn(ic::ZOOM, "", move || st.big.set(Some(i_big.clone()))), icon_btn(ic::COPY, "ibtn-accent", move || copy(st, Some(&i), p.clone(), &t!("Пароль"), true))],
-        ));
-    }
-    if !e.url.trim().is_empty() {
-        let url = e.url.trim().to_string();
-        let open_url = if url.contains("://") { url.clone() } else { format!("https://{url}") };
-        let (i, u) = (id.clone(), url.clone());
-        cards = cards.child(field_card(
-            &t!("Сайт"),
-            ic::WEB,
-            Box::new(Text::new(url.clone()).max_lines(2).class("fc-value fc-link")),
-            vec![
-                icon_btn(ic::OPEN, "", move || {
-                    let _ = std::process::Command::new("xdg-open").arg(&open_url).spawn();
-                }),
-                icon_btn(ic::COPY, "", move || copy(st, Some(&i), u.clone(), &t!("Адрес"), false)),
-            ],
-        ));
-    }
-    if !e.notes.trim().is_empty() {
-        let (i, n) = (id.clone(), e.notes.clone());
-        cards = cards.child(field_card(&t!("Заметки"), ic::NOTES, Box::new(Text::new(e.notes.clone()).class("fc-notes")), vec![icon_btn(ic::COPY, "", move || copy(st, Some(&i), n.clone(), &t!("Текст"), false))]));
-    }
-    let meta = Text::new(t!("Изменено {v} · создано {v2}", v = when(e.modified), v2 = when(e.created))).class("meta");
-
-    Box::new(
-        Column::new().child(bar).child(
-            ScrollView::new()
-                .vertical()
-                .child(
-                    Column::new()
-                        .gap(18.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .child(hero)
-                        .child(main_actions)
-                        .child(cards)
-                        .child(Row::new().main_axis_alignment(MainAxisAlignment::Center).child(meta))
-                        .class("detail"),
-                )
-                .class("grow"),
-        ),
-    )
-}
-
 /// «сегодня в 12:30», «3 окт. 2026».
 fn when(ms: i64) -> String {
     if ms <= 0 {
@@ -1791,417 +1551,52 @@ fn overlay(_st: St, content: W, close: impl Fn() + Send + Sync + 'static) -> W {
     )
 }
 
-// ─── Редактор ───────────────────────────────────────────────────────────────
-
-fn edit_field(st: St, label: &'static str, glyph: &'static str, get: fn(&Entry) -> String, set: fn(&mut Entry, String), autofocus: bool) -> W {
-    let f = Reactive::new(move || -> Vec<W> {
-        st.draft_ver.get();
-        let v = st.draft.get_untracked().map(|d| get(&d)).unwrap_or_default();
-        vec![Box::new(
-            TextField::with_text(v)
-                .placeholder(syngui::i18n::t(label))
-                .prefix_icon(glyph)
-                .autofocus(autofocus)
-                .on_change(move |t| {
-                    touch();
-                    let t = t.to_string();
-                    st.draft.update(|d| {
-                        if let Some(d) = d {
-                            set(d, t)
-                        }
-                    });
-                })
-                .on_submit(move |_| save_draft(st))
-                .class("field"),
-        )]
-    });
-    Box::new(Column::new().gap(6.0).child(Text::new(syngui::i18n::t(label)).class("ed-label")).child(f))
-}
-
-fn generator(st: St) -> W {
-    Box::new(Reactive::new(move || -> Vec<W> {
-        if !st.gen_open.get() {
-            return vec![];
-        }
-        let o = st.prefs.get().generator;
-        let regen = move || {
-            let p = vault::generate(&st.prefs.get_untracked().generator);
-            st.draft.update(|d| {
-                if let Some(d) = d {
-                    d.password = p
-                }
-            });
-            st.draft_ver.update(|v| *v += 1);
-        };
-        let chip = move |label: &'static str, on: bool, f: fn(&mut vault::GenOpts)| -> W {
-            Box::new(
-                GestureDetector::new()
-                    .on_click(move || {
-                        set_prefs(st, |p| f(&mut p.generator));
-                        regen();
-                    })
-                    .child(DecoratedBox::new().child(Text::new(syngui::i18n::t(label)).class("seg-text")).class(if on { "segbtn segbtn-on" } else { "segbtn" })),
-            )
-        };
-        let len = Row::new()
-            .gap(6.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .child(Text::new(t!("Длина")).class("ed-label grow"))
-            .child(icon_btn(ic::REMOVE, "ibtn-soft", move || {
-                set_prefs(st, |p| p.generator.length = p.generator.length.saturating_sub(2).max(8));
-                regen();
-            }))
-            .child(Text::new(o.length.to_string()).class("gen-len"))
-            .child(icon_btn(ic::ADD, "ibtn-soft", move || {
-                set_prefs(st, |p| p.generator.length = (p.generator.length + 2).min(64));
-                regen();
-            }));
-        let opts = Flex::row()
-            .gap(6.0)
-            .wrap()
-            .child(chip("A–Z", o.upper, |g| g.upper = !g.upper))
-            .child(chip("0–9", o.digits, |g| g.digits = !g.digits))
-            .child(chip("!@#", o.symbols, |g| g.symbols = !g.symbols))
-            .child(chip(n_!("Без похожих"), o.no_similar, |g| g.no_similar = !g.no_similar));
-        vec![Box::new(
-            DecoratedBox::new()
-                .child(Column::new().gap(10.0).child(len).child(opts).child(button(ic::REFRESH, &t!("Ещё вариант"), "btn-tonal", regen)))
-                .class("gen"),
-        )]
-    }))
-}
-
-fn editor(st: St, _phone: bool) -> W {
-    let Some(d) = st.draft.get_untracked() else { return empty_detail(st) };
-    let is_new = entry(st, &d.id).is_none();
-    let bar = Row::new()
-        .gap(6.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .child(icon_btn(ic::CLOSE, "", move || st.draft.set(None)))
-        .child(Text::new(if is_new { t!("Новая запись") } else { t!("Изменить") }).class("bar-title grow"))
-        .child(button(ic::CHECK, &t!("Сохранить"), "btn-primary", move || save_draft(st)))
-        .class("bar");
-
-    let pass = Reactive::new(move || -> Vec<W> {
-        st.draft_ver.get();
-        let shown = st.pw_show.get();
-        let v = st.draft.get_untracked().map(|d| d.password).unwrap_or_default();
-        vec![Box::new(
-            TextField::with_text(v)
-                .placeholder(t!("Пароль"))
-                .prefix_icon(ic::KEY)
-                .obscure(!shown)
-                .suffix_icon(if shown { ic::HIDE } else { ic::SHOW })
-                .on_suffix_click(move || st.pw_show.set(!st.pw_show.get_untracked()))
-                .on_change(move |t| {
-                    touch();
-                    let t = t.to_string();
-                    st.draft.update(|d| {
-                        if let Some(d) = d {
-                            d.password = t
-                        }
-                    });
-                })
-                .class("field field-pass"),
-        )]
-    });
-    let pass_block = Column::new()
-        .gap(8.0)
-        .child(
-            Row::new()
-                .gap(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .child(Text::new(t!("Пароль")).class("ed-label grow"))
-                .child(Reactive::new(move || -> Vec<W> {
-                    let open = st.gen_open.get();
-                    vec![button(ic::REFRESH, &if open { t!("Скрыть генератор") } else { t!("Генератор") }, "btn-flat btn-small", move || st.gen_open.set(!st.gen_open.get_untracked()))]
-                })),
-        )
-        .child(pass)
-        .child(Reactive::new(move || -> Vec<W> { vec![strength_bar(&st.draft.get().map(|d| d.password).unwrap_or_default())] }))
-        .child(generator(st));
-
-    let notes = Reactive::new(move || -> Vec<W> {
-        st.draft_ver.get();
-        let v = st.draft.get_untracked().map(|d| d.notes).unwrap_or_default();
-        vec![Box::new(
-            MultilineTextEdit::new()
-                .text(v)
-                .placeholder(t!("Ответы на секретные вопросы, PIN, коды…"))
-                .rows(4)
-                .on_change(move |t| {
-                    touch();
-                    let t = t.to_string();
-                    st.draft.update(|d| {
-                        if let Some(d) = d {
-                            d.notes = t
-                        }
-                    });
-                })
-                .class("notes"),
-        )]
-    });
-
-    let id = d.id.clone();
-    let danger = Reactive::new(move || -> Vec<W> {
-        if is_new {
-            return vec![];
-        }
-        let id = id.clone();
-        if st.confirm_delete.get() {
-            return vec![Box::new(
-                DecoratedBox::new()
-                    .child(
-                        Column::new()
-                            .gap(10.0)
-                            .child(Text::new(t!("Удалить запись? Она исчезнет и на связанных устройствах.")).max_lines(3).class("danger-text"))
-                            .child(
-                                Row::new()
-                                    .gap(8.0)
-                                    .child(DecoratedBox::new().child(button("", &t!("Отмена"), "btn-flat btn-wide", move || st.confirm_delete.set(false))).class("grow"))
-                                    .child(DecoratedBox::new().child(button(ic::DELETE, &t!("Удалить"), "btn-danger btn-wide", move || delete(st, id.clone()))).class("grow")),
-                            ),
-                    )
-                    .class("danger-box"),
-            )];
-        }
-        vec![button(ic::DELETE, &t!("Удалить запись"), "btn-flat btn-danger-flat", move || st.confirm_delete.set(true))]
-    });
-
-    Box::new(
-        Column::new().child(bar).child(
-            ScrollView::new()
-                .vertical()
-                .child(
-                    Column::new()
-                        .gap(16.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .child(edit_field(st, n_!("Название"), ic::KEY, |d| d.title.clone(), |d, v| d.title = v, is_new))
-                        .child(edit_field(st, n_!("Логин"), ic::PERSON, |d| d.username.clone(), |d, v| d.username = v, false))
-                        .child(pass_block)
-                        .child(edit_field(st, n_!("Сайт"), ic::WEB, |d| d.url.clone(), |d, v| d.url = v, false))
-                        .child(Column::new().gap(6.0).child(Text::new(t!("Заметки")).class("ed-label")).child(notes))
-                        .child(danger)
-                        .class("editor"),
-                )
-                .class("grow"),
-        ),
-    )
-}
-
-// ─── Настройки ──────────────────────────────────────────────────────────────
-
-/// «Язык» программы: «Как в системе» или свой — выбор сразу применяется.
-fn language_row() -> W {
-    let r = synshell_common::i18n::language_row();
-    Box::new(
-        DecoratedBox::new()
-            .child(
-                Column::new()
-                    .gap(10.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .child(
-                        Row::new()
-                            .gap(12.0)
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .child(Icon::new(ic::TRANSLATE).class("dev-icon"))
-                            .child(Column::new().gap(2.0).child(Text::new(r.title).max_lines(1).class("dev-name")).child(Text::new(r.hint).max_lines(2).class("dev-sub")).class("grow")),
-                    )
-                    .child(synshell_common::i18n::language_dropdown()),
-            )
-            .class("dev-card"),
-    )
-}
-
-fn settings_view(st: St) -> W {
-    let choice = move |title: String, sub: String, opts: Vec<(u32, String)>, cur: u32, f: fn(&mut Prefs, u32)| -> W {
-        let mut row = Flex::row().gap(6.0).wrap();
-        for (v, label) in opts {
-            row = row.child(
-                GestureDetector::new()
-                    .on_click(move || set_prefs(st, |p| f(p, v)))
-                    .child(DecoratedBox::new().child(Text::new(label).class("seg-text")).class(if cur == v { "segbtn segbtn-on" } else { "segbtn" })),
-            );
-        }
-        Box::new(Column::new().gap(8.0).child(Text::new(title).class("set-title")).child(Text::new(sub).max_lines(2).class("set-sub")).child(row))
-    };
-    let body = Reactive::new(move || -> Vec<W> {
-        let p = st.prefs.get();
-        let mut col = Column::new()
-            .gap(20.0)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .child(language_row())
-            .child(choice(t!("Автоблокировка"), t!("Закрыть хранилище, если долго ничего не делать"), vec![(1, t!("1 мин")), (5, t!("5 мин")), (15, t!("15 мин")), (60, t!("1 ч")), (0, t!("Никогда"))], p.autolock_min, |p, v| p.autolock_min = v))
-            .child(choice(
-                t!("Очистка буфера обмена"),
-                t!("Скопированный пароль стирается — здесь и на связанных устройствах"),
-                vec![(15, t!("15 с")), (30, t!("30 с")), (60, t!("1 мин")), (0, t!("Не очищать"))],
-                p.clear_secs,
-                |p, v| p.clear_secs = v,
-            ));
-        // Устройства.
-        let peers = st.peers.get();
-        let mut devs = Column::new().gap(8.0).child(Text::new(t!("Синхронизация через synlink")).class("set-title"));
-        if peers.is_empty() {
-            devs = devs.child(Text::new(t!("Нет соединённых устройств. Подключите телефон кабелем или спарьте по Wi-Fi — пароли синхронизируются сами, если там тот же мастер-пароль.")).max_lines(4).class("set-sub"));
-        }
-        for p in peers {
-            let (state, cls) = match &p.state {
-                PeerState::Synced => (t!("Синхронизировано").to_string(), "dev-sub"),
-                PeerState::Copied => (t!("Хранилище скопировано туда").to_string(), "dev-sub"),
-                PeerState::OtherPassword => (t!("Там хранилище с другим мастер-паролем").to_string(), "dev-sub dev-warn"),
-                PeerState::Error(e) => (e.clone(), "dev-sub dev-warn"),
-            };
-            devs = devs.child(
-                DecoratedBox::new()
-                    .child(
-                        Row::new()
-                            .gap(12.0)
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .child(Icon::new(kind_icon(p.kind)).class("dev-icon"))
-                            .child(Column::new().gap(2.0).child(Text::new(p.name.clone()).max_lines(1).class("dev-name")).child(Text::new(state).max_lines(2).class(cls)).class("grow")),
-                    )
-                    .class("dev-card"),
-            );
-        }
-        if !st.shared_clip {
-            devs = devs.child(Text::new(t!("Общий буфер обмена выключен: Параметры → Связь с устройствами.")).max_lines(2).class("set-sub dev-warn"));
-        }
-        devs = devs.child(button(ic::SYNC, &t!("Синхронизировать сейчас"), "btn-tonal", move || sync_now(st, true)));
-        col = col.child(devs);
-        // Секретный вопрос.
-        let question = SESSION.lock().unwrap().as_ref().and_then(|s| s.question());
-        let mut qcol = Column::new().gap(8.0).cross_axis_alignment(CrossAxisAlignment::Stretch).child(Text::new(t!("Секретный вопрос")).class("set-title"));
-        if st.q_open.get() {
-            let shake = st.shake.get();
-            let err = st.error.get();
-            let fields = Column::new()
-                .gap(10.0)
-                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .child(question_form(st, save_question))
-                .child(pw_field(st, st.chg_old, n_!("Мастер-пароль для подтверждения"), false, save_question));
-            let cls = if err.is_some() && shake % 2 == 1 { "fields shake-a" } else if err.is_some() { "fields shake-b" } else { "fields" };
-            qcol = qcol.child(DecoratedBox::new().child(fields).class(cls));
-            if let Some(e) = err {
-                qcol = qcol.child(Text::new(e).max_lines(2).class("gate-error"));
-            }
-            qcol = qcol.child(
-                Row::new()
-                    .gap(8.0)
-                    .child(DecoratedBox::new().child(button("", &t!("Отмена"), "btn-flat btn-wide", move || {
-                        st.q_open.set(false);
-                        st.error.set(None);
-                        st.chg_old.set(String::new());
-                        clear_question_form(st);
-                    })).class("grow"))
-                    .child(DecoratedBox::new().child(button(ic::CHECK, &if st.busy.get() { t!("Шифрование…") } else { t!("Сохранить") }, "btn-primary btn-wide", move || save_question(st))).class("grow")),
-            );
-        } else {
-            qcol = qcol.child(
-                Text::new(match &question {
-                    Some(q) => t!("«{q}» — если забудете мастер-пароль, ответ позволит задать новый (экран входа → «Забыли мастер-пароль?»).", q = syngui::i18n::t(q)),
-                    None => t!("Не задан. Без него забытый мастер-пароль не восстановить — записи будут потеряны.").to_string(),
-                })
-                .max_lines(4)
-                .class(if question.is_some() { "set-sub" } else { "set-sub dev-warn" }),
-            );
-            let mut row = Row::new().gap(8.0).child(DecoratedBox::new().child(button(ic::QUESTION, &if question.is_some() { t!("Изменить вопрос") } else { t!("Задать вопрос") }, "btn-tonal btn-wide", move || {
-                st.error.set(None);
-                st.chg_open.set(false);
-                st.chg_old.set(String::new());
-                clear_question_form(st);
-                st.q_open.set(true)
-            })).class("grow"));
-            if question.is_some() {
-                row = row.child(DecoratedBox::new().child(button(ic::DELETE, &t!("Убрать"), "btn-flat btn-wide btn-danger-flat", move || remove_question(st))).class("grow"));
-            }
-            qcol = qcol.child(row);
-        }
-        col = col.child(qcol);
-        // Мастер-пароль.
-        if st.chg_open.get() {
-            let shake = st.shake.get();
-            let err = st.error.get();
-            let fields = Column::new()
-                .gap(10.0)
-                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .child(pw_field(st, st.chg_old, n_!("Текущий мастер-пароль или ответ на вопрос"), true, change_password))
-                .child(pw_field(st, st.chg_new, n_!("Новый мастер-пароль"), false, change_password))
-                .child(Reactive::new(move || -> Vec<W> { vec![strength_bar(&st.chg_new.get())] }))
-                .child(pw_field(st, st.chg_new2, n_!("Повторите новый"), false, change_password));
-            let cls = if err.is_some() && shake % 2 == 1 { "fields shake-a" } else if err.is_some() { "fields shake-b" } else { "fields" };
-            let mut c = Column::new().gap(10.0).cross_axis_alignment(CrossAxisAlignment::Stretch).child(Text::new(t!("Смена мастер-пароля")).class("set-title")).child(DecoratedBox::new().child(fields).class(cls));
-            if let Some(e) = err {
-                c = c.child(Text::new(e).max_lines(2).class("gate-error"));
-            }
-            c = c.child(
-                Row::new()
-                    .gap(8.0)
-                    .child(DecoratedBox::new().child(button("", &t!("Отмена"), "btn-flat btn-wide", move || {
-                        st.chg_open.set(false);
-                        st.error.set(None);
-                    })).class("grow"))
-                    .child(DecoratedBox::new().child(button(ic::CHECK, &if st.busy.get() { t!("Шифрование…") } else { t!("Сменить") }, "btn-primary btn-wide", move || change_password(st))).class("grow")),
-            );
-            col = col.child(c);
-        } else {
-            col = col.child(
-                Row::new()
-                    .gap(8.0)
-                    .child(DecoratedBox::new().child(button(ic::KEY, &t!("Сменить мастер-пароль"), "btn-tonal btn-wide", move || {
-                        st.error.set(None);
-                        st.q_open.set(false);
-                        st.chg_old.set(String::new());
-                        st.chg_open.set(true)
-                    })).class("grow"))
-                    .child(DecoratedBox::new().child(button(ic::LOCK, &t!("Заблокировать"), "btn-tonal btn-wide", move || lock(st))).class("grow")),
-            );
-        }
-        vec![Box::new(col)]
-    });
-    let card = Column::new()
-        .gap(16.0)
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-        .child(
-            Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .child(Text::new(t!("Настройки")).class("bar-title grow"))
-                .child(icon_btn(ic::CLOSE, "", move || {
-                    st.settings.set(false);
-                    st.chg_open.set(false);
-                    st.error.set(None);
-                })),
-        )
-        .child(ScrollView::new().vertical().child(body).class("set-scroll"));
-    overlay(st, Box::new(DecoratedBox::new().child(card).class("sheet")), move || {
-        st.settings.set(false);
-        st.chg_open.set(false);
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use syngui::testing::TestHarness;
 
-    /// Две записи в списке — две строки одна под другой, а не друг на друге.
+    fn mk(t: &str, u: &str) -> Entry {
+        Entry { title: t.into(), username: u.into(), password: "x".into(), ..Entry::new() }
+    }
+
+    fn lay(st: St, w: f32) -> Vec<Rect> {
+        let mut h = TestHarness::new(home::cards(st, false));
+        h.apply_mss(include_str!("../../styles/synpass.mss"));
+        for _ in 0..2 {
+            h.rebuild();
+            h.layout(w, 900.0);
+        }
+        h.find_by_class("card").iter().map(|&id| h.element_bounds(id)).collect()
+    }
+
+    /// Карточки не накладываются, помещаются по ширине; узкое окно — одна
+    /// колонка, широкое — несколько.
     #[test]
-    fn list_rows_do_not_overlap() {
+    fn cards_fit_and_do_not_overlap() {
         syngui::signal::allow_signal_reads_on_this_thread();
         let st = state(true, false);
-        let mk = |t: &str, u: &str| Entry { title: t.into(), username: u.into(), password: "x".into(), ..Entry::new() };
-        st.entries.set(vec![mk("Gandex account", "vitamin@gmail.com"), mk("Yandex account", "yandex@gsdf")]);
+        st.entries.set(vec![mk("Очень длинное название записи, которое не помещается", "very.long.address@some.example.com"), mk("Yandex", "y@x"), mk("Банк", "b")]);
         st.phase.set(Phase::Open);
-        let mut h = TestHarness::new(list_view(st, false));
-        h.apply_mss(include_str!("../styles/synpass.mss"));
-        h.rebuild();
-        h.layout(460.0, 800.0);
-        h.rebuild();
-        h.layout(460.0, 800.0);
-        let rows: Vec<_> = h.find_by_class("row").iter().map(|&id| h.element_bounds(id)).collect();
-        eprintln!("{rows:?}");
-        assert_eq!(rows.len(), 2);
-        assert!(rows[1].origin.y >= rows[0].origin.y + rows[0].size.height, "строки наложены: {rows:?}");
+        for (w, cols) in [(400.0, 1), (1300.0, 3)] {
+            let c = lay(st, w);
+            assert_eq!(c.len(), 3, "{w}");
+            for (i, a) in c.iter().enumerate() {
+                assert!(a.origin.x >= 0.0 && a.origin.x + a.size.width <= w + 0.5, "вылезла за край: {a:?}");
+                for b in &c[i + 1..] {
+                    let apart = a.origin.x + a.size.width <= b.origin.x || b.origin.x + b.size.width <= a.origin.x || a.origin.y + a.size.height <= b.origin.y || b.origin.y + b.size.height <= a.origin.y;
+                    assert!(apart, "наложены: {a:?} {b:?}");
+                }
+            }
+            assert_eq!(c.iter().filter(|r| (r.origin.y - c[0].origin.y).abs() < 1.0).count(), cols, "колонок при {w}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn groups_are_counted_and_sorted() {
+        let g = |t: &str, g: &str| Entry { group: g.into(), ..mk(t, "") };
+        let v = [g("1", "Работа"), g("2", "банки"), g("3", "Работа"), g("4", "")];
+        assert_eq!(groups(&v), [("банки".to_string(), 1), ("Работа".to_string(), 2)]);
     }
 }
 
@@ -2224,8 +1619,8 @@ mod make_vault {
 /// Вид для `synpass --screenshot`: демо-хранилище с придуманными записями
 /// только в памяти — файл хранилища не читается и не пишется, синхронизации,
 /// наблюдения за synlink и автоблокировки нет.
-/// `view`: `locked` (вход), `list` (список и запись), `edit` (редактор с
-/// генератором), `big` (крупный пароль), `settings`.
+/// `view`: `locked` (вход), `list` (карточки), `detail` (карточки и запись),
+/// `edit` (редактор с генератором), `big` (крупный пароль), `settings`.
 pub fn shot_root(view: &str) -> W {
     let st = state(view == "locked", false);
     if view == "locked" {
@@ -2253,19 +1648,30 @@ pub fn shot_root(view: &str) -> W {
         e.password = pw.to_string();
         e.notes = notes.to_string();
         e.favorite = *fav;
+        let (ru_g, en_g) = [("Личное", "Personal"), ("Финансы", "Finance"), ("Личное", "Personal"), ("Дом", "Home"), ("Личное", "Personal"), ("", ""), ("Дом", "Home"), ("Работа", "Work")][i];
+        e.group = if ru { ru_g } else { en_g }.to_string();
+        e.uses = [14, 9, 4, 0, 2, 0, 1, 6][i];
         e.created = now - age * day - 400 * day;
         e.modified = now - age * day;
-        e.used = if i < 3 { now - (i as i64 + 1) * 3_600_000 } else { 0 };
+        e.used = if e.uses > 0 { now - (i as i64 + 1) * 3_600_000 } else { 0 };
+        if i == 1 {
+            e.fields = vec![
+                Field { name: "PIN".into(), value: "4821".into(), secret: true },
+                Field { name: if ru { "Телефон банка" } else { "Bank phone" }.into(), value: "+1 555 010 0199".into(), secret: false },
+            ];
+        }
         s.data.entries.push(e);
     }
     if let Some(e) = s.data.entries.first_mut() {
         e.notes = if ru { "Резервные коды — в сейфе.".into() } else { "Backup codes are in the safe.".into() };
     }
-    let first = s.data.entries.first().map(|e| e.id.clone());
+    let first = s.data.entries.get(1).map(|e| e.id.clone());
     *SESSION.lock().unwrap() = Some(s);
     st.phase.set(Phase::Open);
     refresh(st);
-    st.selected.set(first.clone());
+    if view != "list" {
+        st.selected.set(first.clone());
+    }
     match view {
         "edit" => {
             if let Some(id) = &first {

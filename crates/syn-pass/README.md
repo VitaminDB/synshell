@@ -13,12 +13,14 @@
 ## Features
 
 - **Encryption** — the vault is one file (`~/.local/share/synpass/vault.json`): the key is derived from the master password with Argon2id, entries are encrypted with XChaCha20-Poly1305.
-- **Entries** — title, username, password, website and notes; favorites, recently copied, search; copy the password or username in one click, open the website.
+- **Entries** — cards that fill the window: username, password, website, custom fields (PIN, phone, API key… — hidden or visible), notes, strength and a reused-password warning; a click on a line copies it.
+- **Finding** — search on top (Enter copies the first match), favorites, frequently used, recent and your own groups.
 - **Generator** — length, uppercase letters, digits, symbols, no look-alike characters (0/O, 1/l/I); a strength meter.
 - **Large view** — the password character by character with numbering and character classes, easy to type on another device.
 - **Sync** — entries are merged with devices linked through synlink (phone, other computer) in both directions; deletions reach the other devices too. A copied password goes to the shared clipboard of linked devices.
-- **Safety** — auto-lock after a period of inactivity, clipboard cleared after a set time (here and on linked devices), change of master password, an optional security question to recover access.
-- **Computer and phone** — two columns on a wide window, list → entry on a phone; 14 languages.
+- **Safety** — auto-lock after a configurable period of inactivity (12 hours by default), clipboard cleared after a set time (here and on linked devices), change of master password, an optional security question to recover access.
+- **Tray** — a click on the icon shows the window; closing it hides the window and keeps the vault unlocked until auto-lock (can be turned off).
+- **Computer and phone** — a card grid with a side panel on a wide window, one column on a phone; 14 languages.
 
 | Editing with the generator | Large view | Settings |
 |---|---|---|
@@ -44,7 +46,7 @@ synpass                                             # open the window
 SYNPASS_VAULT=~/other-vault.json synpass            # use another vault file
 synpass --screenshot shot.png --size 1400x900 --view edit
                                                     # snapshot on a demo vault in memory
-                                                    # (views: locked, list, edit, big, settings)
+                                                    # (views: locked, list, detail, edit, big, settings)
 ```
 
 ## Part of synshell
