@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/synshell-common",
     "crates/syn-courier-panel",
+    "crates/syn-courier-app",
     "crates/synaptix-graph",
     "crates/synaptix-flow",
     "crates/syn-node-editor",

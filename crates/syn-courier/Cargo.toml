@@ -8,13 +8,19 @@ license.workspace = true
 
 [features]
 default = ["daemon"]
-# Сама служба; оболочке и Параметрам нужен только протокол.
-daemon = ["dep:tokio", "dep:whatsapp-rust", "dep:anyhow", "dep:tracing", "dep:tracing-subscriber", "dep:zbus", "dep:qrcode", "dep:synshell-common", "dep:reqwest", "dep:hmac", "dep:sha2", "dep:synaptixd", "dep:syn-assist"]
+relay-proto = ["dep:tokio", "dep:hmac", "dep:sha2", "dep:anyhow"]
+relay = ["relay-proto", "dep:tracing", "dep:tracing-subscriber"]
+daemon = ["relay-proto", "dep:whatsapp-rust", "dep:tracing", "dep:tracing-subscriber", "dep:zbus", "dep:qrcode", "dep:synshell-common", "dep:reqwest", "dep:synaptixd", "dep:syn-assist"]
 
 [[bin]]
 name = "syncourier"
 path = "src/bin/syncourier/main.rs"
 required-features = ["daemon"]
+
+[[bin]]
+name = "syncourier-relay"
+path = "src/bin/syncourier_relay/main.rs"
+required-features = ["relay"]
 
 [dependencies]
 serde.workspace = true

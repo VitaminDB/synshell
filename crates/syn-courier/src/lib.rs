@@ -1,6 +1,7 @@
 pub mod client;
 pub mod config;
 pub mod protocol;
+pub mod relay;
 
 pub use client::{models, request, sessions, status, usage};
 pub use config::{
@@ -13,6 +14,7 @@ pub use protocol::{
     ChannelState, ChannelStatus, ChatEntry, LocalResourceUsage, ModelOption, Recent, Request,
     Response, SessionInfo, SessionKey, SessionState, Status, UsageBucket, UsageReport,
 };
+pub use relay::{PeerInfo, PeerRole, RelayFrame, DEFAULT_RELAY_PORT, RELAY_PROTOCOL_VERSION};
 
 #[cfg(test)]
 mod tests {
