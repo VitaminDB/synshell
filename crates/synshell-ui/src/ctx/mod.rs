@@ -32,7 +32,6 @@ pub enum PopupKind {
     DesktopMenu,
     HomeAppMenu(String),
     Link,
-    Courier,
     Record,
     Clipboard,
     LinkPair(String),

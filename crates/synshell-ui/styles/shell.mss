@@ -2086,65 +2086,6 @@ MultilineTextEdit.assist-input { background-color: #00000000; color: var(--fg); 
 .agent-sub { font-size: 12px; color: var(--muted); }
 .agent-stop { padding: 6px 14px; border-radius: 14px; background-color: #A855F7; color: #ffffff; }
 
-/* Курьер: QR-код привязки на белом поле, пузыри последних сообщений. */
-.courier-qr { padding: 6px; border-radius: 14px; background-color: #ffffff; }
-.courier-qr-image { width: 236px; height: 236px; }
-.courier-msg { padding: 6px 10px; border-radius: 14px; max-width: 290px; background-color: var(--surface-alt); }
-.courier-msg-in { background-color: var(--accent-soft); }
-.courier-msg-text { font-size: 12px; color: var(--fg); }
-.courier-applet-on { icon-color: var(--accent); }
-.courier-busy-dot { width: 6px; height: 6px; border-radius: 999px; background-color: var(--accent); }
-
-/* Курьер: значки каналов в фирменных цветах, поле «написать Claude» таблеткой. */
-.courier-avatar { padding: 9px; border-radius: 999px; background-color: var(--hover); transition: background-color 240ms ease-out; }
-.courier-avatar-icon { icon-size: 22px; icon-color: var(--muted); }
-.courier-wa { background-color: #25D36622; }
-.courier-wa .courier-avatar-icon { icon-color: #25D366; }
-.courier-wa.courier-on { background-color: #25D366; box-shadow: 0 4px 16px #25D36644; }
-.courier-claude { background-color: #D9775722; }
-.courier-claude .courier-avatar-icon { icon-color: #D97757; }
-.courier-claude.courier-on { background-color: #D97757; box-shadow: 0 4px 16px #D9775744; }
-.courier-agy { background-color: #4F9CF922; }
-.courier-agy .courier-avatar-icon { icon-color: #4F9CF9; }
-.courier-agy.courier-on { background-color: #4F9CF9; box-shadow: 0 4px 16px #4F9CF944; }
-.courier-local { background-color: #31C45A22; }
-.courier-local .courier-avatar-icon { icon-color: #31C45A; }
-.courier-local.courier-on { background-color: #31C45A; box-shadow: 0 4px 16px #31C45A44; }
-.courier-session-row { padding: 7px 9px; border-radius: 12px; background-color: var(--surface-alt); }
-.courier-session-row.courier-session-active { border-width: 1px; border-color: var(--accent); background-color: var(--accent-soft); }
-.courier-usage-bar { padding: 6px 10px; border-radius: 12px; background-color: var(--surface-alt); }
-.courier-stop-btn { padding: 4px 8px; border-radius: 999px; background-color: #ec394222; }
-.courier-stop-text { font-size: 11px; font-weight: 600; color: #ec3942; }
-.courier-on .courier-avatar-icon { icon-color: #ffffff; }
-.courier-composer {
-    padding: 4px 4px 4px 14px;
-    border-radius: 999px;
-    background-color: var(--surface-alt);
-    border-width: 1px;
-    border-color: var(--border);
-}
-.courier-ask {
-    background-color: #00000000;
-    border-width: 0px;
-    padding: 6px 0px;
-    font-size: 13px;
-    color: var(--fg);
-    caret-color: var(--accent);
-}
-.courier-send { padding: 7px; border-radius: 999px; background-color: var(--accent); transition: scale 120ms ease-out; }
-.courier-send:hover { opacity: 0.9; }
-.courier-send:active { scale: 0.92; }
-.courier-send-icon { icon-size: 17px; icon-color: var(--accent-fg); }
-.courier-wa-card { background-color: #25D36614; border-color: #25D36640; }
-.courier-ask-field { width: 100%; }
-.courier-tg { background-color: #2AABEE22; }
-.courier-tg .courier-avatar-icon { icon-color: #2AABEE; }
-.courier-tg.courier-on { background-color: #2AABEE; box-shadow: 0 4px 16px #2AABEE44; }
-.courier-tg-card { background-color: #2AABEE14; border-color: #2AABEE40; }
-.courier-chip { padding: 1px 7px; border-radius: 999px; background-color: var(--hover); }
-.courier-chip-text { font-size: 10px; font-weight: 600; color: var(--muted); }
-.courier-tg.courier-on .courier-avatar-icon, .courier-wa.courier-on .courier-avatar-icon { icon-color: #ffffff; }
-
 .applet-record .record-idle { icon-color: var(--muted); }
 .record-on { background-color: #e5393522; }
 .record-on:hover { background-color: #e5393533; }
